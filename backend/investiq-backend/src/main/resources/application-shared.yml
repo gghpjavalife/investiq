@@ -4,14 +4,18 @@ investiq:
     oidc-enabled: true
     allowed-origins: "${INVESTIQ_ALLOWED_ORIGINS:}"
     frontend-url: "${INVESTIQ_FRONTEND_URL:}"
+    session:
+      absolute-timeout: "${INVESTIQ_SESSION_ABSOLUTE_TIMEOUT:8h}"
 
 server:
   servlet:
     session:
-      timeout: 30m
-      tracking-modes: cookie
+      timeout: "${INVESTIQ_SESSION_IDLE_TIMEOUT:30m}"
+      tracking-modes:
+        - cookie
       cookie:
         name: INVESTIQSESSION
+        path: /
         http-only: true
         secure: true
         same-site: "${INVESTIQ_SESSION_COOKIE_SAME_SITE:Lax}"

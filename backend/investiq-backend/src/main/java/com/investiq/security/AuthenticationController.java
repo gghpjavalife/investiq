@@ -1,7 +1,9 @@
 package com.investiq.security;
 
 import com.investiq.shared.dto.ApiResponse;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.CacheControl;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.web.csrf.CsrfToken;
@@ -22,8 +24,10 @@ public class AuthenticationController {
 
     @GetMapping("/session")
     public ApiResponse<AuthenticationSessionResponse> session(
-        Authentication authentication
+        Authentication authentication,
+        HttpServletResponse response
     ) {
+        response.setHeader("Cache-Control", CacheControl.noStore().getHeaderValue());
         boolean authenticated = authentication != null
             && authentication.isAuthenticated()
             && !(authentication instanceof AnonymousAuthenticationToken);
@@ -38,7 +42,11 @@ public class AuthenticationController {
     }
 
     @GetMapping("/csrf")
-    public ApiResponse<CsrfTokenResponse> csrf(CsrfToken csrfToken) {
+    public ApiResponse<CsrfTokenResponse> csrf(
+        CsrfToken csrfToken,
+        HttpServletResponse response
+    ) {
+        response.setHeader("Cache-Control", CacheControl.noStore().getHeaderValue());
         return ApiResponse.success(new CsrfTokenResponse(
             csrfToken.getHeaderName(),
             csrfToken.getToken()

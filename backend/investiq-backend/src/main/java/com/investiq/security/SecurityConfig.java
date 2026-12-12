@@ -16,9 +16,11 @@ import org.springframework.security.oauth2.client.web.DefaultOAuth2Authorization
 import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequestCustomizers;
 import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequestResolver;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.AuthenticationSuccessHandler;
 import org.springframework.security.web.authentication.LoginUrlAuthenticationEntryPoint;
 import org.springframework.security.web.authentication.AnonymousAuthenticationFilter;
 import org.springframework.security.web.authentication.HttpStatusEntryPoint;
+import org.springframework.security.web.authentication.SavedRequestAwareAuthenticationSuccessHandler;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
@@ -70,6 +72,7 @@ public class SecurityConfig {
     @org.springframework.core.annotation.Order(2)
     SecurityFilterChain sharedBrowserSecurityFilterChain(
         HttpSecurity http,
+        OidcSessionLifecycle sessionLifecycle,
         OAuth2AuthorizationRequestResolver authorizationRequestResolver,
         @org.springframework.beans.factory.annotation.Value("${investiq.security.frontend-url}")
         String frontendUrl
@@ -81,6 +84,10 @@ public class SecurityConfig {
             .sessionManagement(session -> session
                 .sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED)
                 .sessionFixation(fixation -> fixation.migrateSession()))
+            .addFilterBefore(
+                sessionLifecycle.absoluteTimeoutFilter(),
+                AnonymousAuthenticationFilter.class
+            )
             .authorizeHttpRequests(authorize -> authorize
                 .requestMatchers("/error", "/oauth2/**", "/login/**").permitAll()
                 .requestMatchers(
@@ -101,7 +108,10 @@ public class SecurityConfig {
             .oauth2Login(login -> login
                 .authorizationEndpoint(endpoint -> endpoint
                     .authorizationRequestResolver(authorizationRequestResolver))
-                .defaultSuccessUrl(frontendUrl, true)
+                .successHandler(oidcAuthenticationSuccessHandler(
+                    frontendUrl,
+                    sessionLifecycle
+                ))
                 .failureHandler((request, response, exception) ->
                     response.sendRedirect(failureUrl)))
             .oauth2Client(Customizer.withDefaults())
@@ -113,6 +123,20 @@ public class SecurityConfig {
                 .logoutSuccessHandler((request, response, authentication) ->
                     response.setStatus(HttpStatus.NO_CONTENT.value())))
             .build();
+    }
+
+    private AuthenticationSuccessHandler oidcAuthenticationSuccessHandler(
+        String frontendUrl,
+        OidcSessionLifecycle sessionLifecycle
+    ) {
+        SavedRequestAwareAuthenticationSuccessHandler delegate =
+            new SavedRequestAwareAuthenticationSuccessHandler();
+        delegate.setDefaultTargetUrl(frontendUrl);
+        delegate.setAlwaysUseDefaultTargetUrl(true);
+        return (request, response, authentication) -> {
+            sessionLifecycle.markAuthenticated(request);
+            delegate.onAuthenticationSuccess(request, response, authentication);
+        };
     }
 
     @Bean

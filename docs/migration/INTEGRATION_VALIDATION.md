@@ -339,6 +339,10 @@ synthetic accounts.
 | Browser storage/token exposure | **PASS**; localStorage and sessionStorage key lists were empty. OAuth access/ID tokens were not returned to Angular; the only client-held secret-like value was the transient CSRF token in service memory. |
 | Untrusted Origin | **PASS**; the Spring CORS integration test rejected an untrusted Origin with HTTP 403 and emitted no allow-origin header. |
 
+No repository-owned Playwright configuration or authentication spec is present.
+The browser evidence above is the prior manual Chromium smoke; the session
+absolute-timeout regression is covered by the Spring Security integration test.
+
 ### Security regression coverage
 
 The loopback OIDC integration suite verifies successful login, valid issuer
@@ -356,6 +360,17 @@ display-name changes do not change the resolved owner ID.
   invalidation policy, secure TLS termination, and operational cookie settings.
 - The configured `SameSite` default is `Lax`; use `None` only when a genuinely
   cross-site frontend/API deployment requires it and HTTPS is enforced.
+- Shared sessions now use a 30-minute idle timeout and an eight-hour absolute
+  authenticated lifetime by default. The absolute deadline is not extended by
+  activity and is enforced on the next authenticated request.
+- The application validates HTTPS-facing OIDC/frontend/callback configuration,
+  host-only cookie settings, cookie-only tracking, and positive compatible
+  session lifetimes. It cannot verify TLS termination or network ingress from
+  application configuration alone.
+- Production deployment must terminate TLS at the app or trusted ingress,
+  redirect HTTP to HTTPS, emit HSTS, strip untrusted forwarding headers, and
+  prevent public direct access to the backend. No deployment/ingress manifest
+  exists in this repository; these controls remain deployment blockers.
 - Application logout invalidates the InvestIQ session but does not terminate
   the identity provider's SSO session.
 - Current backend personal-data calculations are stateless. The broker OAuth
@@ -372,14 +387,20 @@ display-name changes do not change the resolved owner ID.
 
 ### Validation results
 
-- Maven `clean verify`: **PASS**; 120 tests, 0 failures, 0 errors, 0 skipped.
+- Latest Maven `clean verify`: **PASS**; 122 tests, 0 failures, 0 errors,
+  0 skipped. The focused session-hardening selection also passed: 39 tests,
+  0 failures, 0 errors, 0 skipped.
 - Angular unit tests: **PASS**; 27 test files and 67 tests.
 - Angular production build: **PASS**.
-- Playwright Chromium browser authentication smoke: **PASS** for the synthetic
-  loopback OIDC flow, session cookie, CSRF, logout, cross-tab account switching,
-  token non-exposure, and protected API behavior.
-- `git diff --check`: **PASS** after removing an extra blank line at EOF.
+- Session regression coverage verifies post-login session-ID rotation,
+  absolute-timeout invalidation, no-store session/CSRF responses, and startup
+  rejection of URL tracking, cookie domains, and invalid timeout relationships.
+- No repository-owned Playwright config/spec exists. The previously documented
+  manual Chromium smoke remains evidence for login, cookies, CSRF, logout,
+  account switching, token non-exposure, and protected API behavior; it was
+  not rerun for absolute timeout in this task.
+- `git diff --check`: **PASS** for this hardening change.
 
 Overall readiness: **PARTIAL**. Mock OIDC validation is not a substitute for
-real provider registration and production operational requirements listed
-above. No changes were committed or pushed.
+real provider registration or confirmation of public TLS/ingress controls.
+No changes were committed or pushed for this hardening task.

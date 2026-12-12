@@ -18,11 +18,17 @@
   JWK metadata. OAuth access/refresh credentials are retained server-side;
   they are not returned to Angular.
 - Shared browser APIs use a backend-managed HttpSession and the
-  `INVESTIQSESSION` cookie (`HttpOnly`, `Secure`, cookie-only tracking, and
-  configurable `SameSite`, default `Lax`). Session fixation protection is
-  enabled. The default idle timeout is 30 minutes. CSRF protection is enabled
-  for browser mutations; `GET /api/v1/auth/csrf` provides the in-memory token
-  contract consumed by Angular.
+  host-only `INVESTIQSESSION` cookie (`Path=/`, `HttpOnly`, `Secure`,
+  cookie-only tracking, and configurable `SameSite`, default `Lax`). The
+  application does not configure a cookie `Domain`. Session fixation
+  protection rotates the identifier after authentication. The default idle
+  timeout is 30 minutes and the default absolute authenticated lifetime is
+  eight hours; the absolute deadline is recorded at successful login and
+  checked on each authenticated request. Expired sessions are invalidated and
+  their security context is cleared. Session and CSRF responses use
+  `Cache-Control: no-store`. CSRF protection is enabled for browser mutations;
+  `GET /api/v1/auth/csrf` provides the in-memory token contract consumed by
+  Angular.
 - `POST /api/v1/auth/logout` is CSRF-protected, invalidates the session, clears
   authentication, and expires the session cookie. This is application logout;
   it does not terminate the identity provider's own browser session.
@@ -40,18 +46,25 @@
 
 Startup requires exactly one supported security profile and rejects unsafe
 binding, missing OIDC configuration, unapproved origins, insecure production
-callbacks, and insecure cookie settings. A test-only exception accepts HTTP
-only for loopback OIDC fixtures when both the `test` profile and explicit
-`investiq.security.mock-oidc-enabled=true` flag are active; production
-configuration continues to require HTTPS.
+callbacks, insecure cookie settings, URL-based session tracking, any configured
+cookie `Domain`, and invalid idle/absolute timeout values. A test-only
+exception accepts HTTP only for loopback OIDC fixtures when both the `test`
+profile and explicit `investiq.security.mock-oidc-enabled=true` flag are
+active; production configuration continues to require HTTPS.
 
 The servlet session implementation is currently in-memory and single-instance.
 Before horizontal scaling, configure a durable shared session store, session
-revocation/invalidation behavior, and secure proxy/TLS settings. Production
-readiness also requires a real provider registration, approved issuer/audience,
-secret-manager-backed confidential client credentials, and registered HTTPS
-callback/origins. Mock-provider tests do not establish production IdP
-readiness.
+revocation/invalidation behavior, and secure proxy/TLS settings. Such a store
+will contain Spring Security authentication and authorized-client state and
+must have access controls, encryption at rest, expiration, and a revocation
+policy. Production HTTPS requires TLS at the app or trusted ingress, HTTP to
+HTTPS redirects, HSTS at the public edge, removal of inbound client-supplied
+forwarding headers, and network restrictions preventing direct public access
+to the backend. The current repository has no ingress/deployment manifests and
+cannot verify those network controls. Production readiness also requires a
+real provider registration, approved issuer/audience, secret-manager-backed
+confidential client credentials, and registered HTTPS callback/origins.
+Mock-provider tests do not establish production IdP or ingress readiness.
 
 ## Frontend
 
@@ -115,6 +128,8 @@ requires explicit deployment configuration:
 - `INVESTIQ_OIDC_REDIRECT_URI` (fixed HTTPS callback ending in
   `/login/oauth2/code/investiq`)
 - `INVESTIQ_FRONTEND_URL` (one approved HTTPS origin)
+- `INVESTIQ_SESSION_IDLE_TIMEOUT` (default `30m`)
+- `INVESTIQ_SESSION_ABSOLUTE_TIMEOUT` (default `8h`, must exceed idle timeout)
 - `INVESTIQ_SESSION_COOKIE_SAME_SITE` (`Lax` by default; `None` only for
   explicitly approved cross-site HTTPS deployments)
 

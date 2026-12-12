@@ -11,6 +11,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -48,6 +50,7 @@ import org.springframework.web.bind.annotation.RestController;
 @AutoConfigureMockMvc
 @Import(SharedModeBffIntegrationTests.TestEndpoints.class)
 class SharedModeBffIntegrationTests {
+    private static final Duration ABSOLUTE_SESSION_TIMEOUT = Duration.ofHours(8);
     private static final LoopbackMockOidcProvider PROVIDER;
 
     static {
@@ -92,6 +95,7 @@ class SharedModeBffIntegrationTests {
     void browserBffRequiresLoginAndProtectsStateChangingRequestsWithCsrf() throws Exception {
         mockMvc.perform(get("/api/v1/auth/session"))
             .andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control", "no-store"))
             .andExpect(jsonPath("$.data.authenticated").value(false))
             .andExpect(jsonPath("$.data.mode").value("oidc"));
         mockMvc.perform(get("/api/v1/test/owner/scope"))
@@ -108,6 +112,7 @@ class SharedModeBffIntegrationTests {
 
         MvcResult csrfResult = mockMvc.perform(get("/api/v1/auth/csrf").session(session))
             .andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control", "no-store"))
             .andReturn();
         String csrfToken = com.jayway.jsonpath.JsonPath.read(
             csrfResult.getResponse().getContentAsString(),
@@ -137,6 +142,26 @@ class SharedModeBffIntegrationTests {
         mockMvc.perform(get("/api/v1/auth/session").session(session))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.authenticated").value(false));
+    }
+
+    @Test
+    void rotatesSessionIdAndInvalidatesAuthenticatedSessionAtAbsoluteLifetime() throws Exception {
+        LoginAttempt attempt = beginLogin(
+            "absolute-timeout-user",
+            LoopbackMockOidcProvider.TokenVariant.VALID
+        );
+        MockHttpSession session = completeLogin(attempt);
+
+        assertThat(session.getId()).isNotEqualTo(attempt.sessionId());
+        assertThat(session.getAttribute(OidcSessionLifecycle.AUTHENTICATED_AT_ATTRIBUTE))
+            .isInstanceOf(Instant.class);
+
+        session.setAttribute(
+            OidcSessionLifecycle.AUTHENTICATED_AT_ATTRIBUTE,
+            Instant.now().minus(ABSOLUTE_SESSION_TIMEOUT).minusSeconds(1)
+        );
+        mockMvc.perform(get("/api/v1/test/owner/scope").session(session))
+            .andExpect(status().isUnauthorized());
     }
 
     @Test
@@ -204,6 +229,12 @@ class SharedModeBffIntegrationTests {
 
     private MockHttpSession login(String subject) throws Exception {
         LoginAttempt attempt = beginLogin(subject, LoopbackMockOidcProvider.TokenVariant.VALID);
+        MockHttpSession authenticatedSession = completeLogin(attempt);
+        assertThat(authenticatedSession.getId()).isNotEqualTo(attempt.sessionId());
+        return authenticatedSession;
+    }
+
+    private MockHttpSession completeLogin(LoginAttempt attempt) throws Exception {
         Map<String, String> parameters = queryParameters(attempt.callbackUri());
         MvcResult result = mockMvc.perform(get("/login/oauth2/code/investiq")
                 .param("code", parameters.get("code"))
@@ -228,10 +259,11 @@ class SharedModeBffIntegrationTests {
             .andReturn();
         MockHttpSession session = (MockHttpSession) initiation.getRequest().getSession(false);
         assertThat(session).isNotNull();
+        String sessionId = session.getId();
         String callbackUri = PROVIDER.authorizationCodeCallback(
             initiation.getResponse().getRedirectedUrl()
         );
-        return new LoginAttempt(session, callbackUri);
+        return new LoginAttempt(session, sessionId, callbackUri);
     }
 
     private String storageScope(MockHttpSession session) throws Exception {
@@ -254,7 +286,11 @@ class SharedModeBffIntegrationTests {
             ));
     }
 
-    private record LoginAttempt(MockHttpSession session, String callbackUri) {
+    private record LoginAttempt(
+        MockHttpSession session,
+        String sessionId,
+        String callbackUri
+    ) {
     }
 
     @TestConfiguration(proxyBeanMethods = false)

@@ -77,9 +77,14 @@ class SecurityDeploymentValidatorTests {
                 "spring.security.oauth2.client.registration.investiq.redirect-uri",
                 "https://api.investiq.example.com/login/oauth2/code/investiq"
             )
+            .withProperty("server.servlet.session.timeout", "30m")
+            .withProperty("server.servlet.session.tracking-modes[0]", "cookie")
             .withProperty("server.servlet.session.cookie.secure", "true")
             .withProperty("server.servlet.session.cookie.http-only", "true")
-            .withProperty("server.servlet.session.cookie.same-site", "Lax");
+            .withProperty("server.servlet.session.cookie.name", "INVESTIQSESSION")
+            .withProperty("server.servlet.session.cookie.path", "/")
+            .withProperty("server.servlet.session.cookie.same-site", "Lax")
+            .withProperty("investiq.security.session.absolute-timeout", "8h");
 
         assertThatCode(() -> new SecurityDeploymentValidator(environment)
             .validateDeployment()).doesNotThrowAnyException();
@@ -125,6 +130,33 @@ class SecurityDeploymentValidatorTests {
             .validateDeployment())
             .isInstanceOf(IllegalStateException.class)
             .hasMessageContaining("exactly one supported security profile");
+    }
+
+    @Test
+    void sharedModeRequiresCookieOnlySessionsAndValidIdleAndAbsoluteLifetimes() {
+        assertThatCode(() -> new SecurityDeploymentValidator(sharedOidcEnvironment())
+            .validateDeployment()).doesNotThrowAnyException();
+
+        MockEnvironment domainConfigured = sharedOidcEnvironment()
+            .withProperty("server.servlet.session.cookie.domain", ".example.com");
+        assertThatThrownBy(() -> new SecurityDeploymentValidator(domainConfigured)
+            .validateDeployment())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("cookie-only session settings");
+
+        MockEnvironment urlTracking = sharedOidcEnvironment()
+            .withProperty("server.servlet.session.tracking-modes[1]", "url");
+        assertThatThrownBy(() -> new SecurityDeploymentValidator(urlTracking)
+            .validateDeployment())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("cookie-only session settings");
+
+        MockEnvironment excessiveIdleTimeout = sharedOidcEnvironment()
+            .withProperty("investiq.security.session.absolute-timeout", "20m");
+        assertThatThrownBy(() -> new SecurityDeploymentValidator(excessiveIdleTimeout)
+            .validateDeployment())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("idle and absolute lifetime");
     }
 
     @Test
@@ -187,9 +219,56 @@ class SecurityDeploymentValidatorTests {
                 "spring.security.oauth2.client.registration.investiq.redirect-uri",
                 redirectUri
             )
+            .withProperty("server.servlet.session.timeout", "30m")
+            .withProperty("server.servlet.session.tracking-modes[0]", "cookie")
             .withProperty("server.servlet.session.cookie.secure", "true")
             .withProperty("server.servlet.session.cookie.http-only", "true")
-            .withProperty("server.servlet.session.cookie.same-site", "Lax");
+            .withProperty("server.servlet.session.cookie.name", "INVESTIQSESSION")
+            .withProperty("server.servlet.session.cookie.path", "/")
+            .withProperty("server.servlet.session.cookie.same-site", "Lax")
+            .withProperty("investiq.security.session.absolute-timeout", "8h");
+    }
+
+    private MockEnvironment sharedOidcEnvironment() {
+        return environment("shared")
+            .withProperty("investiq.security.mode", "oidc")
+            .withProperty("investiq.security.oidc-enabled", "true")
+            .withProperty(
+                "spring.security.oauth2.resourceserver.jwt.issuer-uri",
+                "https://identity.example.com/issuer"
+            )
+            .withProperty(
+                "spring.security.oauth2.resourceserver.jwt.audiences[0]",
+                "investiq-api"
+            )
+            .withProperty(
+                "spring.security.oauth2.client.registration.investiq.client-id",
+                "synthetic-client"
+            )
+            .withProperty(
+                "spring.security.oauth2.client.registration.investiq.client-secret",
+                "test-only-secret"
+            )
+            .withProperty(
+                "spring.security.oauth2.client.provider.investiq.issuer-uri",
+                "https://identity.example.com/issuer"
+            )
+            .withProperty(
+                "investiq.security.frontend-url",
+                "https://investiq.example.com"
+            )
+            .withProperty(
+                "spring.security.oauth2.client.registration.investiq.redirect-uri",
+                "https://api.investiq.example.com/login/oauth2/code/investiq"
+            )
+            .withProperty("server.servlet.session.timeout", "30m")
+            .withProperty("server.servlet.session.tracking-modes[0]", "cookie")
+            .withProperty("server.servlet.session.cookie.secure", "true")
+            .withProperty("server.servlet.session.cookie.http-only", "true")
+            .withProperty("server.servlet.session.cookie.name", "INVESTIQSESSION")
+            .withProperty("server.servlet.session.cookie.path", "/")
+            .withProperty("server.servlet.session.cookie.same-site", "Lax")
+            .withProperty("investiq.security.session.absolute-timeout", "8h");
     }
 
     private MockEnvironment environment(String... profiles) {

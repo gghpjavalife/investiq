@@ -2,12 +2,14 @@ package com.investiq.security;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.convert.DurationStyle;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
@@ -108,10 +110,31 @@ public class SecurityDeploymentValidator implements InitializingBean {
             Boolean.class,
             false
         );
+        String cookieName = environment.getProperty(
+            "server.servlet.session.cookie.name",
+            ""
+        );
+        String cookiePath = environment.getProperty(
+            "server.servlet.session.cookie.path",
+            ""
+        );
+        String cookieDomain = environment.getProperty(
+            "server.servlet.session.cookie.domain",
+            ""
+        );
         String sameSite = environment.getProperty(
             "server.servlet.session.cookie.same-site",
             ""
         );
+        List<String> trackingModes = Binder.get(environment)
+            .bind(
+                "server.servlet.session.tracking-modes",
+                Bindable.listOf(String.class)
+            )
+            .orElse(List.of());
+        Duration idleTimeout = configuredDuration("server.servlet.session.timeout");
+        Duration absoluteTimeout =
+            configuredDuration("investiq.security.session.absolute-timeout");
         if (!"oidc".equals(mode)
             || !oidcEnabled
             || !isValidSharedIssuer(issuer)
@@ -123,14 +146,43 @@ public class SecurityDeploymentValidator implements InitializingBean {
             || !isSecureOidcRedirectUri(redirectUri)
             || !secureCookie
             || !httpOnlyCookie
-            || !Set.of("lax", "strict", "none").contains(sameSite.toLowerCase(Locale.ROOT))) {
+            || !"INVESTIQSESSION".equals(cookieName)
+            || !"/".equals(cookiePath)
+            || (cookieDomain != null && !cookieDomain.isBlank())
+            || !Set.of("lax", "strict", "none").contains(sameSite.toLowerCase(Locale.ROOT))
+            || trackingModes.size() != 1
+            || !"cookie".equalsIgnoreCase(trackingModes.get(0))
+            || !isPositive(idleTimeout)
+            || !isLongerThan(absoluteTimeout, idleTimeout)) {
             throw new IllegalStateException(
                 "Shared mode requires OIDC enabled with an HTTPS JWT issuer URI "
                     + "and a JWT audience, a configured confidential OIDC client, an approved "
                     + "frontend URL, a fixed secure callback, and secure HttpOnly "
-                    + "session-cookie settings."
+                    + "cookie-only session settings with a valid idle and absolute lifetime."
             );
         }
+    }
+
+    private Duration configuredDuration(String property) {
+        String value = environment.getProperty(property, "");
+        if (value.isBlank()) {
+            return null;
+        }
+        try {
+            return DurationStyle.detectAndParse(value);
+        } catch (IllegalArgumentException exception) {
+            return null;
+        }
+    }
+
+    private boolean isPositive(Duration duration) {
+        return duration != null && !duration.isZero() && !duration.isNegative();
+    }
+
+    private boolean isLongerThan(Duration absoluteTimeout, Duration idleTimeout) {
+        return isPositive(absoluteTimeout)
+            && isPositive(idleTimeout)
+            && absoluteTimeout.compareTo(idleTimeout) > 0;
     }
 
     private boolean isValidSharedIssuer(String issuer) {
@@ -233,6 +285,7 @@ public class SecurityDeploymentValidator implements InitializingBean {
         return "https".equals(uri.getScheme())
             && uri.getHost() != null
             && uri.getUserInfo() == null
+            && uri.getQuery() == null
             && uri.getFragment() == null;
     }
 

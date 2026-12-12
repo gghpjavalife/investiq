@@ -9,7 +9,7 @@
 | Turso shared market data | Confirmed | Shared database for market data |
 | IndexedDB personal portfolio data | Confirmed | Local-first browser persistence |
 | Local and shared application authentication | Confirmed | Local no-login access is bound to loopback and an approved browser origin; shared browser access uses verified OIDC identity and server-managed sessions |
-| Browser OIDC login / BFF session | Adopted | Spring Security OAuth2 Login Authorization Code + PKCE, HttpOnly Secure session cookies, CSRF-protected mutations, and server-side authorization; bearer JWT clients remain separately scoped to `/api/non-browser/**` |
+| Browser OIDC login / BFF session | Adopted | Spring Security OAuth2 Login Authorization Code + PKCE, host-only HttpOnly Secure cookie sessions, CSRF-protected mutations, 30-minute idle and eight-hour absolute limits by default, and server-side authorization; bearer JWT clients remain separately scoped to `/api/non-browser/**` |
 | Shared session persistence | Deferred for multi-instance deployment | The current servlet session is single-instance; shared deployments need a durable session store, revocation strategy, and operational policy before horizontal scaling |
 | IdP single logout | Not implemented | InvestIQ logout invalidates the application session; provider-session termination is separate and requires an approved OIDC end-session design |
 | Spring Scheduling | Confirmed | Spring Boot owns application scheduling |

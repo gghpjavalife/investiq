@@ -83,7 +83,10 @@ state, logout invalidates the application session, and session expiry is
 detected on the next session check or protected API response. OAuth tokens are
 never returned to Angular. `GET /api/v1/auth/session` reports status and a
 non-secret storage scope; the CSRF endpoint returns a session-bound CSRF value
-that Angular keeps only in service memory.
+that Angular keeps only in service memory. Authenticated sessions rotate their
+identifier at login, expire after 30 minutes idle or eight hours absolute by
+default, and are tracked only by a host-only cookie. Session and CSRF responses
+are marked `Cache-Control: no-store`.
 
 The shared browser chain authenticates `/api/**` and `/actuator/**`, except
 the narrowly scoped session/CSRF and OAuth protocol endpoints. Stateless
@@ -107,6 +110,15 @@ provider with ephemeral signing keys, discovery/JWKS, authorization code,
 PKCE, and negative ID-token cases. The test-only HTTP exception is available
 only with the `test` profile and explicit mock-provider flag, and is restricted
 to loopback URIs. Production shared mode requires HTTPS.
+
+Shared deployment configuration rejects non-HTTPS frontend, issuer, and
+callback URLs; URL-based session tracking; configured cookie domains; insecure
+cookies; and invalid idle/absolute timeout settings. TLS must be terminated by
+the application or a trusted ingress that redirects HTTP to HTTPS, emits HSTS,
+strips client-supplied forwarding headers, and restricts direct access to the
+backend. No ingress/deployment manifests are part of this repository, so these
+network controls remain deployment prerequisites rather than app-verified
+facts.
 
 The browser profile is not a security boundary between mutually untrusted
 same-origin scripts or users sharing a browser profile: IndexedDB databases
