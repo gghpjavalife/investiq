@@ -1,6 +1,7 @@
 package com.investiq;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -9,6 +10,8 @@ import org.springframework.context.ApplicationContext;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.test.web.servlet.MockMvc;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import org.springframework.security.test.context.support.WithMockUser;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -44,6 +47,87 @@ class InvestiqBackendApplicationTests {
     void brokerApiRequiresAuthentication() throws Exception {
         mockMvc.perform(get("/api/v1/brokers"))
             .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void approvedLocalBrowserOriginCanAuthenticateWithoutCredentials() throws Exception {
+        mockMvc.perform(get("/api/v1/auth/session")
+                .with(request -> {
+                    request.setRemoteAddr("127.0.0.1");
+                    request.setServerName("127.0.0.1");
+                    return request;
+                })
+                .header("Host", "127.0.0.1:8080")
+                .header("Origin", "http://localhost:4200"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.authenticated").value(true))
+            .andExpect(jsonPath("$.data.mode").value("local"))
+            .andExpect(header().doesNotExist("Set-Cookie"));
+
+        mockMvc.perform(get("/api/v1/market-data/status")
+                .with(request -> {
+                    request.setRemoteAddr("127.0.0.1");
+                    request.setServerName("127.0.0.1");
+                    return request;
+                })
+                .header("Host", "127.0.0.1:8080")
+                .header("Origin", "http://localhost:4200"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.mode").value("MOCK"));
+    }
+
+    @Test
+    void localAuthenticationRejectsNonLoopbackClientsAndUntrustedHosts() throws Exception {
+        mockMvc.perform(get("/api/v1/auth/session")
+                .with(request -> {
+                    request.setRemoteAddr("192.0.2.10");
+                    request.setServerName("127.0.0.1");
+                    return request;
+                })
+                .header("Host", "127.0.0.1:8080")
+                .header("Origin", "http://localhost:4200"))
+            .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/v1/auth/session")
+                .with(request -> {
+                    request.setRemoteAddr("127.0.0.1");
+                    request.setServerName("attacker.example");
+                    return request;
+                })
+                .header("Host", "attacker.example")
+                .header("Origin", "http://localhost:4200"))
+            .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void localAuthenticationRejectsUntrustedBrowserOrigins() throws Exception {
+        mockMvc.perform(get("/api/v1/auth/session")
+                .with(request -> {
+                    request.setRemoteAddr("127.0.0.1");
+                    request.setServerName("127.0.0.1");
+                    return request;
+                })
+                .header("Host", "127.0.0.1:8080")
+                .header("Origin", "https://attacker.example"))
+            .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void localBrowserAllowsApprovedJsonPreflight() throws Exception {
+        mockMvc.perform(options("/api/v1/portfolio/calculate")
+                .header("Origin", "http://localhost:4200")
+                .header("Access-Control-Request-Method", "POST")
+                .header("Access-Control-Request-Headers", "content-type"))
+            .andExpect(status().isOk())
+            .andExpect(header().string(
+                "Access-Control-Allow-Origin",
+                "http://localhost:4200"
+            ))
+            .andExpect(header().string(
+                "Access-Control-Allow-Methods",
+                containsString("POST")
+            ));
     }
 
     @Test

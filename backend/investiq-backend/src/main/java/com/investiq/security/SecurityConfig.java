@@ -1,38 +1,48 @@
 package com.investiq.security;
 
 import java.util.List;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Profile;
+import org.springframework.core.env.Environment;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.AnonymousAuthenticationFilter;
+import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 @Configuration
 public class SecurityConfig {
-    @Value("${investiq.security.allowed-origins:http://localhost:4200}")
-    private List<String> allowedOrigins;
+    private final List<String> allowedOrigins;
 
-    @Bean
-    @ConditionalOnProperty(
-        name = "investiq.security.oidc-enabled",
-        havingValue = "false",
-        matchIfMissing = true
-    )
-    SecurityFilterChain localSecurityFilterChain(HttpSecurity http) throws Exception {
-        return buildFilterChain(http).httpBasic(Customizer.withDefaults()).build();
+    public SecurityConfig(Environment environment) {
+        this.allowedOrigins = Binder.get(environment)
+            .bind("investiq.security.allowed-origins", Bindable.listOf(String.class))
+            .orElse(List.of());
     }
 
     @Bean
-    @ConditionalOnProperty(
-        name = "investiq.security.oidc-enabled",
-        havingValue = "true"
-    )
+    @Profile("local")
+    SecurityFilterChain localSecurityFilterChain(HttpSecurity http) throws Exception {
+        return buildFilterChain(http)
+            .addFilterBefore(
+                new LocalLoopbackAuthenticationFilter(allowedOrigins),
+                AnonymousAuthenticationFilter.class
+            )
+            .exceptionHandling(exceptions -> exceptions
+                .authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
+            .build();
+    }
+
+    @Bean
+    @Profile("shared")
     SecurityFilterChain oidcSecurityFilterChain(HttpSecurity http) throws Exception {
         return buildFilterChain(http)
             .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults()))

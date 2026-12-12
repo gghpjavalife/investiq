@@ -1,3 +1,15 @@
+export interface TradeResearchRequest {
+  ticker: string;
+  currentPrice: number;
+  entryPrice: number;
+  targetPrice: number;
+  stopLoss: number;
+  suppliedRiskRewardRatio: number;
+  confidenceScore: number;
+  holdingPeriod: string;
+  allocatableCash: number;
+}
+
 export interface TradeResearchResponse {
   ticker: string;
   currentPrice: number | null;

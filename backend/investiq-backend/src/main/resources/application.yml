@@ -1,6 +1,8 @@
 spring:
   application:
     name: investiq-backend
+  profiles:
+    default: local
   datasource:
     url: jdbc:h2:mem:investiq;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
     driver-class-name: org.h2.Driver
@@ -36,11 +38,6 @@ investiq:
       market-data-refresh:
         enabled: false
         max-attempts: 3
-  security:
-    oidc-enabled: false
-    allowed-origins:
-      - http://localhost:4200
-      - http://127.0.0.1:4200
   risk:
     market-exit:
       atr-multiplier: 3.0

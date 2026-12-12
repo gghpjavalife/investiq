@@ -1,4 +1,10 @@
-import { ApplicationConfig, isDevMode, provideBrowserGlobalErrorListeners } from '@angular/core';
+import {
+  ApplicationConfig,
+  inject,
+  isDevMode,
+  provideAppInitializer,
+  provideBrowserGlobalErrorListeners
+} from '@angular/core';
 import { provideRouter } from '@angular/router';
 import { provideHttpClient, withInterceptors } from '@angular/common/http';
 import { provideEffects } from '@ngrx/effects';
@@ -6,7 +12,10 @@ import { provideStore } from '@ngrx/store';
 import { provideStoreDevtools } from '@ngrx/store-devtools';
 import { routes } from './app.routes';
 import { apiErrorInterceptor } from './core/http/api-error.interceptor';
-import { AUTHENTICATION, AnonymousAuthenticationService } from './core/auth/authentication';
+import {
+  AUTHENTICATION,
+  ApplicationAuthenticationService
+} from './core/auth/authentication';
 import { PERSONAL_DATA_STORE } from './core/persistence/personal-data-store';
 import { IndexedDbPersonalDataStore } from './core/persistence/indexeddb-personal-data-store';
 import { portfolioReducer } from './features/portfolio/store/portfolio.reducer';
@@ -41,8 +50,14 @@ export const appConfig: ApplicationConfig = {
     provideBrowserGlobalErrorListeners(),
     provideRouter(routes),
     provideHttpClient(withInterceptors([apiErrorInterceptor])),
-    { provide: AUTHENTICATION, useExisting: AnonymousAuthenticationService },
-    AnonymousAuthenticationService,
+    provideAppInitializer(() =>
+      inject(ApplicationAuthenticationService).initialize()
+    ),
+    {
+      provide: AUTHENTICATION,
+      useExisting: ApplicationAuthenticationService
+    },
+    ApplicationAuthenticationService,
     IndexedDbPersonalDataStore,
     { provide: PERSONAL_DATA_STORE, useExisting: IndexedDbPersonalDataStore },
     provideStore({

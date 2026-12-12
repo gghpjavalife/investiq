@@ -69,9 +69,14 @@ and no production credentials or existing database were used.
 ## Step 4 security and local-first foundation
 
 The backend uses Spring Security in stateless API mode. The API and Actuator
-require authentication. Local development may use HTTP Basic, while shared
-deployment may enable JWT/OIDC. CORS is restricted to configured frontend
-origins. CSRF is disabled only for stateless API authentication.
+require authentication. The default local profile binds only to `127.0.0.1`
+and authenticates the single local user only when the request peer and `Host`
+are loopback and its `Origin` is explicitly allowlisted. Shared deployments
+must activate the `shared` profile with OIDC JWT, an HTTPS issuer, and explicit
+HTTPS frontend origins. Startup rejects unsafe profile or binding
+configuration. Local access uses no browser secret or cookie session; the
+loopback and browser-origin checks are its access-control boundary, not
+per-operating-system-user identity.
 
 Backend infrastructure includes secure CORS, reusable `ApiResponse` and
 `ApiError` contracts, Bean Validation, and centralized exception handling.
@@ -79,9 +84,12 @@ Secrets belong in environment variables or secret managers, never source
 control or browser state.
 
 The frontend provides Angular HttpClient and a reusable HTTP error interceptor.
-Authentication is abstracted and defaults to anonymous mode; login remains
-optional. Personal data uses an IndexedDB store interface with an external-
-free in-memory test implementation.
+Application authentication initializes from a protected local session-status
+endpoint and stores only status/mode in Angular state. Local browser requests
+use the loopback backend URL and the configured frontend origin; no credentials
+or tokens enter NgRx or IndexedDB. Login remains optional in local mode.
+Personal data uses an IndexedDB store interface with an external-free
+in-memory test implementation.
 
 ## Step 5G broker integration boundary
 

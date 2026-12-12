@@ -8,6 +8,7 @@
 | Modular monolith | Confirmed | Appropriate initial deployment without microservice overhead |
 | Turso shared market data | Confirmed | Shared database for market data |
 | IndexedDB personal portfolio data | Confirmed | Local-first browser persistence |
+| Local and shared application authentication | Confirmed | Local single-user access is bound to loopback and an approved browser origin; shared deployment requires OIDC JWT |
 | Spring Scheduling | Confirmed | Spring Boot owns application scheduling |
 | No Docker setup in Step 1 | Confirmed | Docker-ready configuration is deferred |
 | No backend or frontend implementation | Confirmed | This step establishes only the foundation |

@@ -1,5 +1,22 @@
-<main class="app-shell">
+<mat-toolbar class="app-toolbar">
   <h1>{{ title }}</h1>
-  <p>Investment analytics foundation</p>
+  <nav aria-label="Primary navigation">
+    @for (link of navigationLinks; track link.path) {
+      <a mat-button [routerLink]="link.path" routerLinkActive="active">
+        {{ link.label }}
+      </a>
+    }
+  </nav>
+    <span class="auth-status" role="status">
+      @if (authenticationState().status === 'authenticated') {
+        API access active
+      } @else if (authenticationState().status === 'checking') {
+        Checking backend access…
+      } @else {
+        Backend access unavailable
+      }
+    </span>
+</mat-toolbar>
+<main class="app-content">
+  <router-outlet />
 </main>
-<router-outlet />

@@ -4,6 +4,7 @@ import { map, Observable } from 'rxjs';
 import { environment } from '../../../../environments/environment';
 import {
   QuantityValidationResponse,
+  TradeResearchRequest,
   TradeResearchResponse
 } from '../model/trading.models';
 
@@ -16,7 +17,7 @@ interface ApiEnvelope<T> {
 export class TradingApiService {
   private readonly http = inject(HttpClient);
 
-  research(request: object): Observable<TradeResearchResponse> {
+  research(request: TradeResearchRequest): Observable<TradeResearchResponse> {
     return this.http
       .post<ApiEnvelope<TradeResearchResponse>>(
         `${environment.apiUrl}/api/v1/trading/research`,

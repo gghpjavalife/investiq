@@ -1,21 +1,9 @@
 import { createAction, props } from '@ngrx/store';
-import { TradeResearchResponse } from '../model/trading.models';
-
-export interface TradeResearchParams {
-  ticker: string;
-  currentPrice: number;
-  entryPrice: number;
-  targetPrice: number;
-  stopLoss: number;
-  suppliedRiskRewardRatio: number;
-  confidenceScore: number;
-  holdingPeriod: string;
-  allocatableCash: number;
-}
+import { TradeResearchRequest, TradeResearchResponse } from '../model/trading.models';
 
 export const researchTrade = createAction(
   '[Trading] Research',
-  props<{ params: TradeResearchParams }>()
+  props<{ params: TradeResearchRequest }>()
 );
 export const researchTradeSuccess = createAction(
   '[Trading] Research Success',

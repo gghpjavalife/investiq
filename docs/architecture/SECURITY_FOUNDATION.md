@@ -4,13 +4,24 @@
 
 - Spring Security is enabled in stateless mode.
 - `/api/**` and `/actuator/**` require authentication.
-- Local HTTP Basic is the development authentication mode.
-- OIDC JWT resource-server support is optional via
-  `investiq.security.oidc-enabled=true` and Spring OAuth2 issuer configuration.
+- The default `local` profile binds only to the literal loopback address
+  `127.0.0.1`. It creates a local single-user authenticated principal only for
+  requests from a loopback peer with a loopback `Host` and an exact configured
+  local frontend `Origin`.
+- Local access is an origin- and loopback-bound access control, not a
+  per-operating-system-user identity. The local machine is the trust boundary;
+  it does not protect against malicious software running as that local user.
+- The `shared` profile requires OIDC JWT authentication, an HTTPS issuer URI,
+  and explicit HTTPS frontend origins. Startup fails unless exactly one
+  supported profile is active and its binding/authentication settings are
+  valid.
 - CORS allows only configured frontend origins.
 - Sensitive configuration is read from environment variables or secret stores.
 - Actuator details are not exposed.
-- Stateless API authentication does not use cookie-session CSRF assumptions.
+- Local mode uses no browser credential, bearer token, or session cookie.
+  Requests are authenticated only after the loopback, `Host`, and `Origin`
+  checks; shared mode uses stateless bearer JWTs. Neither mode relies on
+  ambient cookie credentials.
 - Centralized exception handling returns a stable API error shape.
 - Bean Validation rejects invalid request values.
 - Structured logs exclude request bodies and secret values.
@@ -19,18 +30,27 @@
 
 - Angular HttpClient is centrally configured.
 - HTTP failures are normalized through a reusable interceptor.
-- Authentication state is abstracted and defaults to anonymous.
+- Application authentication initializes from the protected
+  `GET /api/v1/auth/session` endpoint. Local state contains only authentication
+  status and mode, never credentials, cookies, or API tokens.
+- The local API base URL uses `127.0.0.1`; browser requests must originate from
+  an explicitly allowed local frontend origin.
 - NgRx stores application state only, never credentials or API tokens.
 - IndexedDB stores only local-first personal data.
 - API URLs are environment-specific.
 
-## Local secrets
+## Configuration
 
-No secret values are committed. Environment variables may include:
+Local mode requires no username, password, API key, or session secret. Its
+frontend origins are configured in `application-local.yml`. Shared mode
+requires explicit deployment configuration:
 
-- `INVESTIQ_LOCAL_USERNAME`
-- `INVESTIQ_LOCAL_PASSWORD`
+- `INVESTIQ_ALLOWED_ORIGINS` (comma-separated HTTPS origins)
 - `SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI`
+
+Unsafe local binding, wildcard/non-local local origins, missing OIDC
+configuration, and unknown or conflicting security profiles cause startup to
+fail. No OIDC provider login flow is implemented in Angular yet.
 
 The H2 development database is isolated in memory and is not Turso.
 
@@ -39,6 +59,9 @@ The H2 development database is isolated in memory and is not Turso.
 Broker API routes remain behind the existing authentication policy. Read
 operations receive the authenticated principal's owner identifier; broker
 credentials and tokens are never returned by REST or put in Angular/NgRx.
+The local principal is the single local user; shared owner isolation uses the
+authenticated OIDC principal. Broker OAuth state and provider authorization
+remain separate from application authentication.
 The credential-vault interface is not backed by a storage implementation in
 this step, and the default read-only client performs no network requests.
 
