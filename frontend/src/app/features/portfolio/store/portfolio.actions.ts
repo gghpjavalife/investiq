@@ -2,6 +2,7 @@ import { createAction, props } from '@ngrx/store';
 import { Holding, PortfolioResponse } from '../model/portfolio.models';
 
 export const loadPortfolio = createAction('[Portfolio] Load');
+export const clearPortfolio = createAction('[Portfolio] Clear Personal State');
 export const portfolioLoaded = createAction(
   '[Portfolio] Loaded',
   props<{ holdings: Holding[] }>()

@@ -1,7 +1,34 @@
 import 'fake-indexeddb/auto';
+import { signal } from '@angular/core';
+import {
+  Authentication,
+  AuthenticationState,
+  PersonalDataScope
+} from '../auth/authentication';
 import { IndexedDbPersonalDataStore } from './indexeddb-personal-data-store';
 
 describe('IndexedDbPersonalDataStore', () => {
+  function accountScope(): PersonalDataScope {
+    const suffix = crypto.randomUUID().replace(/-/g, '');
+    return { kind: 'account', id: `account-${suffix}${suffix}` };
+  }
+
+  function authenticationFor(scope: PersonalDataScope): Authentication {
+    const state = signal<AuthenticationState>({
+      authenticated: true,
+      displayName: scope.kind === 'local' ? 'Local user' : null,
+      mode: scope.kind === 'local' ? 'local' : 'oidc',
+      storageScope: scope,
+      status: 'authenticated',
+      error: null
+    });
+    return { state, initialize: async () => undefined };
+  }
+
+  function databaseFor(scope: PersonalDataScope): string {
+    return scope.kind === 'local' ? 'investiq-local' : `investiq-${scope.id}`;
+  }
+
   async function deleteDatabase(database: string): Promise<void> {
     await new Promise<void>((resolve, reject) => {
       const request = indexedDB.deleteDatabase(database);
@@ -24,6 +51,29 @@ describe('IndexedDbPersonalDataStore', () => {
     });
   }
 
+  async function databaseValue<T>(
+    database: string,
+    store: string,
+    key: IDBValidKey
+  ): Promise<T | undefined> {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open(database);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    return new Promise<T | undefined>((resolve, reject) => {
+      const request = db.transaction(store, 'readonly').objectStore(store).get(key);
+      request.onsuccess = () => {
+        db.close();
+        resolve(request.result as T | undefined);
+      };
+      request.onerror = () => {
+        db.close();
+        reject(request.error);
+      };
+    });
+  }
+
   async function addStoreAtNextVersion(
     database: string,
     storeName: string
@@ -40,26 +90,27 @@ describe('IndexedDbPersonalDataStore', () => {
   }
 
   it('creates new object stores without losing existing store data', async () => {
-    const database = `investiq-test-${crypto.randomUUID()}`;
-    const store = new IndexedDbPersonalDataStore();
+    const scope = accountScope();
+    const database = databaseFor(scope);
+    const store = new IndexedDbPersonalDataStore(authenticationFor(scope));
 
     try {
-      await store.put(database, 'portfolio', { symbol: 'ABC' }, 'holdings');
-      await store.put(database, 'research-cart', [{ ticker: 'ABC' }], 'items');
-      await store.put(database, 'settings', {
+      await store.put('portfolio', { symbol: 'ABC' }, 'holdings');
+      await store.put('research-cart', [{ ticker: 'ABC' }], 'items');
+      await store.put('settings', {
         inAppMarketExitAlertsEnabled: true,
         emailAlertsEnabled: false,
         whatsappAlertsEnabled: false
       }, 'application-preferences');
 
       await expect(
-        store.get(database, 'portfolio', 'holdings')
+        store.get('portfolio', 'holdings')
       ).resolves.toEqual({ symbol: 'ABC' });
       await expect(
-        store.get(database, 'research-cart', 'items')
+        store.get('research-cart', 'items')
       ).resolves.toEqual([{ ticker: 'ABC' }]);
       await expect(
-        store.get(database, 'settings', 'application-preferences')
+        store.get('settings', 'application-preferences')
       ).resolves.toEqual({
         inAppMarketExitAlertsEnabled: true,
         emailAlertsEnabled: false,
@@ -71,43 +122,64 @@ describe('IndexedDbPersonalDataStore', () => {
   });
 
   it('reopens stored data after an external schema upgrade and simulated reload', async () => {
-    const database = `investiq-test-${crypto.randomUUID()}`;
-    const store = new IndexedDbPersonalDataStore();
+    const scope = accountScope();
+    const database = databaseFor(scope);
+    const authentication = authenticationFor(scope);
+    const store = new IndexedDbPersonalDataStore(authentication);
     const holding = [{ symbol: 'ABC', quantity: 2 }];
 
     try {
-      await store.put(database, 'portfolio', holding, 'holdings');
+      await store.put('portfolio', holding, 'holdings');
       await addStoreAtNextVersion(database, 'future-feature');
 
-      await expect(store.get(database, 'portfolio', 'holdings')).resolves.toEqual(holding);
-      const reloadedStore = new IndexedDbPersonalDataStore();
+      await expect(store.get('portfolio', 'holdings')).resolves.toEqual(holding);
+      const reloadedStore = new IndexedDbPersonalDataStore(authentication);
       await expect(
-        reloadedStore.get(database, 'portfolio', 'holdings')
+        reloadedStore.get('portfolio', 'holdings')
       ).resolves.toEqual(holding);
-      await reloadedStore.put(database, 'future-feature', { ready: true }, 'state');
+      await reloadedStore.put('future-feature', { ready: true }, 'state');
       await expect(
-        reloadedStore.get(database, 'future-feature', 'state')
+        reloadedStore.get('future-feature', 'state')
       ).resolves.toEqual({ ready: true });
     } finally {
       await deleteDatabase(database);
     }
   });
 
-  it('keeps records isolated between local database namespaces', async () => {
-    const firstDatabase = `investiq-test-${crypto.randomUUID()}`;
-    const secondDatabase = `investiq-test-${crypto.randomUUID()}`;
-    const store = new IndexedDbPersonalDataStore();
+  it('keeps authenticated account records isolated and switches scopes without migration', async () => {
+    const firstScope = accountScope();
+    const secondScope = accountScope();
+    const firstDatabase = databaseFor(firstScope);
+    const secondDatabase = databaseFor(secondScope);
+    const authentication = authenticationFor(firstScope);
+    const store = new IndexedDbPersonalDataStore(authentication);
 
     try {
-      await store.put(firstDatabase, 'portfolio', { symbol: 'ABC' }, 'holdings');
-      await store.put(secondDatabase, 'portfolio', { symbol: 'XYZ' }, 'holdings');
+      await store.put('portfolio', { owner: 'A', symbol: 'ABC' }, 'holdings');
+      authentication.state.set({
+        ...authentication.state(),
+        mode: 'oidc',
+        storageScope: secondScope
+      });
+      await expect(store.get('portfolio', 'holdings')).resolves.toBeUndefined();
+      await store.put('portfolio', { owner: 'B', symbol: 'XYZ' }, 'holdings');
 
+      authentication.state.set({
+        ...authentication.state(),
+        mode: 'oidc',
+        storageScope: firstScope
+      });
       await expect(
-        store.get(firstDatabase, 'portfolio', 'holdings')
-      ).resolves.toEqual({ symbol: 'ABC' });
+        store.get('portfolio', 'holdings')
+      ).resolves.toEqual({ owner: 'A', symbol: 'ABC' });
+      authentication.state.set({
+        ...authentication.state(),
+        mode: 'oidc',
+        storageScope: secondScope
+      });
       await expect(
-        store.get(secondDatabase, 'portfolio', 'holdings')
-      ).resolves.toEqual({ symbol: 'XYZ' });
+        store.get('portfolio', 'holdings')
+      ).resolves.toEqual({ owner: 'B', symbol: 'XYZ' });
     } finally {
       await Promise.all([
         deleteDatabase(firstDatabase),
@@ -116,9 +188,62 @@ describe('IndexedDbPersonalDataStore', () => {
     }
   });
 
+  it('preserves the existing local database and rejects an in-flight read after switching accounts', async () => {
+    const localAuthentication = authenticationFor({ kind: 'local' });
+    const localStore = new IndexedDbPersonalDataStore(localAuthentication);
+    const key = `scope-test-${crypto.randomUUID()}`;
+    const localValue = { symbol: 'LOCAL', quantity: 2 };
+    const localDatabase = databaseFor({ kind: 'local' });
+    const firstAccount = accountScope();
+    const accountDatabase = databaseFor(firstAccount);
+
+    try {
+      await localStore.put('portfolio', localValue, key);
+      await expect(databaseValue(localDatabase, 'portfolio', key))
+        .resolves.toEqual(localValue);
+      const reloadedLocalStore = new IndexedDbPersonalDataStore(localAuthentication);
+      await expect(reloadedLocalStore.get('portfolio', key)).resolves.toEqual(localValue);
+
+      const accountAuthentication = authenticationFor(firstAccount);
+      const accountStore = new IndexedDbPersonalDataStore(accountAuthentication);
+      await accountStore.put('portfolio', { symbol: 'ACCOUNT-A' }, key);
+      const pendingRead = accountStore.get('portfolio', key);
+      const nextScope = accountScope();
+      accountAuthentication.state.set({
+        ...accountAuthentication.state(),
+        storageScope: nextScope
+      });
+
+      await expect(pendingRead).rejects.toThrow('authenticated account changed');
+      await expect(accountStore.get('portfolio', key)).resolves.toBeUndefined();
+    } finally {
+      await localStore.delete('portfolio', key);
+      await deleteDatabase(accountDatabase);
+    }
+  });
+
+  it('refuses personal-data access while authentication has no verified scope', async () => {
+    const state = signal<AuthenticationState>({
+      authenticated: false,
+      displayName: null,
+      mode: null,
+      storageScope: null,
+      status: 'unavailable',
+      error: 'Backend authentication is unavailable.'
+    });
+    const store = new IndexedDbPersonalDataStore({
+      state,
+      initialize: async () => undefined
+    });
+
+    await expect(store.get('portfolio', 'holdings'))
+      .rejects.toThrow('authenticated storage scope');
+  });
+
   it('reopens a cached connection after the database is unexpectedly closed', async () => {
-    const database = `investiq-test-${crypto.randomUUID()}`;
-    const store = new IndexedDbPersonalDataStore();
+    const scope = accountScope();
+    const database = databaseFor(scope);
+    const store = new IndexedDbPersonalDataStore(authenticationFor(scope));
     const originalTransaction = IDBDatabase.prototype.transaction;
     let connection: IDBDatabase | undefined;
     const transactionSpy = vi.spyOn(
@@ -135,7 +260,7 @@ describe('IndexedDbPersonalDataStore', () => {
     });
 
     try {
-      await store.put(database, 'portfolio', { symbol: 'ABC' }, 'holdings');
+      await store.put('portfolio', { symbol: 'ABC' }, 'holdings');
       if (!connection) {
         throw new Error('The IndexedDB connection was not captured.');
       }
@@ -143,7 +268,7 @@ describe('IndexedDbPersonalDataStore', () => {
       transactionSpy.mockRestore();
 
       await expect(
-        store.get(database, 'portfolio', 'holdings')
+        store.get('portfolio', 'holdings')
       ).resolves.toEqual({ symbol: 'ABC' });
     } finally {
       transactionSpy.mockRestore();
@@ -152,8 +277,9 @@ describe('IndexedDbPersonalDataStore', () => {
   });
 
   it('rejects a write when its IndexedDB transaction aborts after request success', async () => {
-    const database = `investiq-test-${crypto.randomUUID()}`;
-    const store = new IndexedDbPersonalDataStore();
+    const scope = accountScope();
+    const database = databaseFor(scope);
+    const store = new IndexedDbPersonalDataStore(authenticationFor(scope));
     const originalPut = IDBObjectStore.prototype.put;
     const putSpy = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(
       function (this: IDBObjectStore, value: unknown, key?: IDBValidKey) {
@@ -169,10 +295,10 @@ describe('IndexedDbPersonalDataStore', () => {
 
     try {
       await expect(
-        store.put(database, 'portfolio', { symbol: 'ABC' }, 'holdings')
+        store.put('portfolio', { symbol: 'ABC' }, 'holdings')
       ).rejects.toThrow();
       await expect(
-        store.get(database, 'portfolio', 'holdings')
+        store.get('portfolio', 'holdings')
       ).resolves.toBeUndefined();
     } finally {
       putSpy.mockRestore();

@@ -351,15 +351,19 @@ Trading, and Mutual Fund calculations. Regression tests characterize existing
 Python fixtures and separately pin InvestIQ's explicit decimal boundaries;
 Python pytest is not run as part of this migration.
 
-The browser stores personal data in origin-scoped `investiq-local` IndexedDB
-object stores; it is not isolated by OS user or application account. Store
-creation is additive and preserves existing stores. Cached database
-connections close and are invalidated on `versionchange`; an unexpectedly
-closed cached connection is reopened on the next operation. Writes resolve
-only after transaction completion, and request/transaction errors reject
-instead of reporting a successful save. Tests use uniquely named synthetic
-databases to verify external version upgrades, reopen through a new store
-instance, record preservation, abort behavior, closed-connection recovery,
-and database-name isolation. No application database is cleared or
-automatically reset. Recovery from browser storage eviction/corruption and
-per-account separation remain unresolved.
+The browser stores local single-user data in the existing origin-scoped
+`investiq-local` IndexedDB object stores. Authenticated OIDC users receive
+separate account-scoped databases using an opaque scope derived by the backend
+from the verified issuer and subject. Storage APIs do not accept a
+caller-supplied account id or database name. Local data is not migrated or
+deleted. This is application-level isolation only: same-origin JavaScript and
+other accounts sharing the browser profile can still open the origin's
+databases. Store creation is additive and preserves existing stores. Cached
+database connections close and are invalidated on `versionchange`; an
+unexpectedly closed cached connection is reopened on the next operation.
+Writes resolve only after transaction completion, and request/transaction
+errors reject instead of reporting a successful save. Tests cover external
+version upgrades, record preservation, abort behavior, closed-connection
+recovery, account switching, stale operations, and namespace isolation. No
+application database is cleared or automatically reset. Recovery from
+browser storage eviction/corruption remains unresolved.

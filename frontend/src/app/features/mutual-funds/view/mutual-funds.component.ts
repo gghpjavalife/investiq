@@ -19,6 +19,7 @@ import { MatCardModule } from '@angular/material/card';
 import { Store } from '@ngrx/store';
 import { ErrorMessageComponent } from '../../../shared/error-message/error-message.component';
 import { LoadingComponent } from '../../../shared/loading/loading.component';
+import { AUTHENTICATION, PersonalDataScope } from '../../../core/auth/authentication';
 import {
   MutualFundHolding,
   MutualFundValuation
@@ -57,6 +58,7 @@ interface MutualFundDisplayRow extends MutualFundHolding {
   styleUrl: './mutual-funds.component.scss'
 })
 export class MutualFundsComponent implements OnInit {
+  private readonly authentication = inject(AUTHENTICATION);
   private readonly store = inject(Store);
   private readonly api = inject(MutualFundApiService);
   private readonly storage = inject(MutualFundStorageService);
@@ -190,10 +192,17 @@ export class MutualFundsComponent implements OnInit {
   }
 
   private async valueHoldings(holdings: MutualFundHolding[]): Promise<void> {
+    const storageScope = this.authentication.state().storageScope;
+    if (storageScope === null) {
+      return;
+    }
     this.loading.set(true);
     this.error.set(null);
     try {
       const valuation = await firstValueFrom(this.api.value(holdings));
+      if (!this.isCurrentScope(storageScope)) {
+        return;
+      }
       this.valuation.set(valuation);
       this.store.dispatch(setMutualFundSummary({
         summary: {
@@ -225,5 +234,20 @@ export class MutualFundsComponent implements OnInit {
       && valuation.averageNav === holding.averageNav
       && valuation.latestNav === holding.latestNav
       && valuation.navDate === holding.navDate;
+  }
+
+  private isCurrentScope(expected: PersonalDataScope): boolean {
+    const state = this.authentication.state();
+    const current = state.storageScope;
+    if (
+      state.status !== 'authenticated'
+      || !state.authenticated
+      || current === null
+      || current.kind !== expected.kind
+    ) {
+      return false;
+    }
+    return current.kind === 'local'
+      || (expected.kind === 'account' && current.id === expected.id);
   }
 }

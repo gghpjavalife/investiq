@@ -1,7 +1,12 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Store, provideStore } from '@ngrx/store';
 import { Observable, Subject, of, throwError } from 'rxjs';
 import { vi } from 'vitest';
+import {
+  AUTHENTICATION,
+  AuthenticationState
+} from '../../../core/auth/authentication';
 import {
   MutualFundHolding,
   MutualFundValuation
@@ -57,6 +62,20 @@ describe('MutualFundsComponent', () => {
       imports: [MutualFundsComponent],
       providers: [
         provideStore({ mutualFunds: mutualFundsReducer }),
+        {
+          provide: AUTHENTICATION,
+          useValue: {
+            state: signal<AuthenticationState>({
+              authenticated: true,
+              displayName: 'Local user',
+              mode: 'local',
+              storageScope: { kind: 'local' },
+              status: 'authenticated',
+              error: null
+            }),
+            initialize: async () => undefined
+          }
+        },
         { provide: MutualFundStorageService, useValue: storage },
         { provide: MutualFundApiService, useValue: api }
       ]

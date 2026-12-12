@@ -1,6 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { Actions, createEffect, ofType } from '@ngrx/effects';
-import { catchError, from, map, switchMap } from 'rxjs';
+import { catchError, from, map, switchMap, takeUntil } from 'rxjs';
 import { PortfolioApiService } from '../service/portfolio-api.service';
 import { PortfolioStorageService } from '../service/portfolio-storage.service';
 import * as actions from './portfolio.actions';
@@ -16,7 +16,8 @@ export class PortfolioEffects {
       ofType(actions.loadPortfolio),
       switchMap(() =>
         from(this.storage.getHoldings()).pipe(
-          map(holdings => actions.portfolioLoaded({ holdings }))
+          map(holdings => actions.portfolioLoaded({ holdings })),
+          takeUntil(this.actions$.pipe(ofType(actions.clearPortfolio)))
         )
       ),
       catchError(error =>
@@ -37,6 +38,7 @@ export class PortfolioEffects {
               map(portfolio => actions.calculatePortfolioSuccess({ portfolio }))
             )
           ),
+          takeUntil(this.actions$.pipe(ofType(actions.clearPortfolio))),
           catchError(error =>
             [actions.portfolioFailure({
               message: error?.message ?? 'Could not calculate portfolio'

@@ -1,18 +1,32 @@
-import { Injectable } from '@angular/core';
+import { Inject, Injectable } from '@angular/core';
+import {
+  AUTHENTICATION,
+  Authentication,
+  PersonalDataScope
+} from '../auth/authentication';
 import { PersonalDataStore } from './personal-data-store';
+
+interface ResolvedPersonalDataScope {
+  key: string;
+  database: string;
+}
 
 @Injectable()
 export class IndexedDbPersonalDataStore implements PersonalDataStore {
   private readonly stores = new Map<string, Promise<IDBDatabase>>();
 
-  get<T>(database: string, store: string, key: IDBValidKey): Promise<T | undefined> {
-    return this.withStore(database, store, 'readonly', transaction =>
+  constructor(
+    @Inject(AUTHENTICATION) private readonly authentication: Authentication
+  ) {}
+
+  get<T>(store: string, key: IDBValidKey): Promise<T | undefined> {
+    return this.withStore(store, 'readonly', transaction =>
       this.request<T | undefined>(transaction.objectStore(store).get(key))
     );
   }
 
-  put(database: string, store: string, value: unknown, key?: IDBValidKey): Promise<IDBValidKey> {
-    return this.withStore(database, store, 'readwrite', transaction =>
+  put(store: string, value: unknown, key?: IDBValidKey): Promise<IDBValidKey> {
+    return this.withStore(store, 'readwrite', transaction =>
       this.request(
         key === undefined
           ? transaction.objectStore(store).put(value)
@@ -21,36 +35,98 @@ export class IndexedDbPersonalDataStore implements PersonalDataStore {
     );
   }
 
-  delete(database: string, store: string, key: IDBValidKey): Promise<void> {
-    return this.withStore(database, store, 'readwrite', transaction =>
+  delete(store: string, key: IDBValidKey): Promise<void> {
+    return this.withStore(store, 'readwrite', transaction =>
       this.request<undefined>(transaction.objectStore(store).delete(key))
     );
   }
 
-  clear(database: string, store: string): Promise<void> {
-    return this.withStore(database, store, 'readwrite', transaction =>
+  clear(store: string): Promise<void> {
+    return this.withStore(store, 'readwrite', transaction =>
       this.request<undefined>(transaction.objectStore(store).clear())
     );
   }
 
   private withStore<T>(
-    database: string,
     store: string,
     mode: IDBTransactionMode,
     operation: (transaction: IDBTransaction) => Promise<T>
   ): Promise<T> {
-    return this.open(database, store).then(db => {
+    let scope: ResolvedPersonalDataScope;
+    try {
+      scope = this.resolveScope();
+    } catch (error: unknown) {
+      return Promise.reject(error);
+    }
+
+    return this.open(scope.database, store).then(db => {
+      this.assertScope(scope);
       try {
-        return this.execute(db, store, mode, operation);
+        return this.executeScoped(db, scope, store, mode, operation);
       } catch (error: unknown) {
         if (!(error instanceof DOMException) || error.name !== 'InvalidStateError') {
           throw error;
         }
-        return this.evictConnection(database, store, db)
-          .then(() => this.open(database, store))
-          .then(reopened => this.execute(reopened, store, mode, operation));
+        return this.evictConnection(scope.database, store, db)
+          .then(() => this.open(scope.database, store))
+          .then(reopened => {
+            this.assertScope(scope);
+            return this.executeScoped(reopened, scope, store, mode, operation);
+          });
       }
     });
+  }
+
+  private executeScoped<T>(
+    db: IDBDatabase,
+    scope: ResolvedPersonalDataScope,
+    store: string,
+    mode: IDBTransactionMode,
+    operation: (transaction: IDBTransaction) => Promise<T>
+  ): Promise<T> {
+    return this.execute(db, store, mode, operation).then(result => {
+      this.assertScope(scope);
+      return result;
+    });
+  }
+
+  private resolveScope(): ResolvedPersonalDataScope {
+    const state = this.authentication.state();
+    const scope = state.storageScope;
+    if (
+      state.status !== 'authenticated'
+      || !state.authenticated
+      || scope === null
+    ) {
+      throw new Error('Personal data is unavailable without an authenticated storage scope.');
+    }
+    if (state.mode === 'local' && scope.kind === 'local') {
+      return { key: 'local', database: 'investiq-local' };
+    }
+    if (
+      state.mode === 'oidc'
+      && scope.kind === 'account'
+      && /^account-[a-f0-9]{64}$/.test(scope.id)
+    ) {
+      return { key: scope.id, database: `investiq-${scope.id}` };
+    }
+    throw new Error('The authenticated personal-data scope is invalid.');
+  }
+
+  private assertScope(expected: ResolvedPersonalDataScope): void {
+    let current: ResolvedPersonalDataScope;
+    try {
+      current = this.resolveScope();
+    } catch {
+      throw new Error(
+        'Personal data access was interrupted because the authenticated account changed.'
+      );
+    }
+    if (current.key !== expected.key || current.database !== expected.database) {
+      throw new Error(
+        'Personal data access was interrupted because the authenticated account changed.'
+      );
+    }
   }
 
   private execute<T>(

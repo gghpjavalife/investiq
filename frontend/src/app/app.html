@@ -18,5 +18,15 @@
     </span>
 </mat-toolbar>
 <main class="app-content">
-  <router-outlet />
+  @if (authenticationState().status === 'authenticated') {
+    <router-outlet />
+  } @else {
+    <p role="status">
+      @if (authenticationState().status === 'checking') {
+        Checking backend access…
+      } @else {
+        Backend access unavailable. Personal data remains hidden until authentication succeeds.
+      }
+    </p>
+  }
 </main>

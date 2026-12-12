@@ -8,12 +8,11 @@ import { SettingsStorageService } from './settings-storage.service';
 class InMemoryDataStore implements PersonalDataStore {
   readonly values = new Map<string, unknown>();
 
-  get<T>(_database: string, store: string, key: IDBValidKey): Promise<T | undefined> {
+  get<T>(store: string, key: IDBValidKey): Promise<T | undefined> {
     return Promise.resolve(this.values.get(`${store}:${String(key)}`) as T | undefined);
   }
 
   put(
-    _database: string,
     store: string,
     value: unknown,
     key?: IDBValidKey
@@ -23,12 +22,12 @@ class InMemoryDataStore implements PersonalDataStore {
     return Promise.resolve(resolvedKey);
   }
 
-  delete(_database: string, store: string, key: IDBValidKey): Promise<void> {
+  delete(store: string, key: IDBValidKey): Promise<void> {
     this.values.delete(`${store}:${String(key)}`);
     return Promise.resolve();
   }
 
-  clear(_database: string, store: string): Promise<void> {
+  clear(store: string): Promise<void> {
     for (const key of this.values.keys()) {
       if (key.startsWith(`${store}:`)) {
         this.values.delete(key);

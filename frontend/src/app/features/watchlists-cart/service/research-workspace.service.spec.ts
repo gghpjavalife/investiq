@@ -6,11 +6,11 @@ import { ResearchWorkspaceService } from './research-workspace.service';
 describe('ResearchWorkspaceService', () => {
   const values = new Map<string, unknown>();
   const storage: PersonalDataStore = {
-    get: vi.fn((database, store, key) =>
-      Promise.resolve(values.get(`${database}:${store}:${String(key)}`) as never)
+    get: vi.fn((store, key) =>
+      Promise.resolve(values.get(`${store}:${String(key)}`) as never)
     ),
-    put: vi.fn((database, store, value, key) => {
-      const storageKey = `${database}:${store}:${String(key ?? 'generated')}`;
+    put: vi.fn((store, value, key) => {
+      const storageKey = `${store}:${String(key ?? 'generated')}`;
       values.set(storageKey, value);
       return Promise.resolve(key ?? storageKey);
     }),

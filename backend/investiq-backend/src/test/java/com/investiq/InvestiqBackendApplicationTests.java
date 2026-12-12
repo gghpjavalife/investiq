@@ -63,6 +63,7 @@ class InvestiqBackendApplicationTests {
             .andExpect(jsonPath("$.success").value(true))
             .andExpect(jsonPath("$.data.authenticated").value(true))
             .andExpect(jsonPath("$.data.mode").value("local"))
+            .andExpect(jsonPath("$.data.storageScope").value("local"))
             .andExpect(header().doesNotExist("Set-Cookie"));
 
         mockMvc.perform(get("/api/v1/market-data/status")

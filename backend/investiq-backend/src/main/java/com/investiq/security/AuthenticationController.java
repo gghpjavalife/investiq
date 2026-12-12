@@ -23,11 +23,16 @@ public class AuthenticationController {
     public ApiResponse<AuthenticationSessionResponse> session(
         Authentication authentication
     ) {
+        boolean authenticated = authentication != null
+            && authentication.isAuthenticated()
+            && !(authentication instanceof AnonymousAuthenticationToken);
+        String storageScope = authenticated
+            ? AuthenticationStorageScope.resolve(mode, authentication)
+            : null;
         return ApiResponse.success(new AuthenticationSessionResponse(
-            authentication != null
-                && authentication.isAuthenticated()
-                && !(authentication instanceof AnonymousAuthenticationToken),
-            mode
+            authenticated,
+            mode,
+            storageScope
         ));
     }
 }

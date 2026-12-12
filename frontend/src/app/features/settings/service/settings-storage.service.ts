@@ -9,13 +9,11 @@ import {
 @Injectable()
 export class SettingsStorageService {
   private readonly store = inject(PERSONAL_DATA_STORE);
-  private readonly database = 'investiq-local';
   private readonly storeName = 'settings';
   private readonly preferencesKey = 'application-preferences';
 
   async getPreferences(): Promise<ApplicationPreferences> {
     const stored = await this.store.get<unknown>(
-      this.database,
       this.storeName,
       this.preferencesKey
     );
@@ -33,7 +31,6 @@ export class SettingsStorageService {
       return Promise.reject(new Error('Application preferences are invalid.'));
     }
     return this.store.put(
-      this.database,
       this.storeName,
       this.copyPreferences(value),
       this.preferencesKey

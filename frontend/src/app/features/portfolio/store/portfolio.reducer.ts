@@ -28,6 +28,7 @@ export const initialPortfolioState: PortfolioState = {
 
 export const portfolioReducer = createReducer(
   initialPortfolioState,
+  on(actions.clearPortfolio, () => initialPortfolioState),
   on(actions.loadPortfolio, state => ({ ...state, loading: true, error: null })),
   on(actions.portfolioLoaded, (state, { holdings }) => ({
     ...state,

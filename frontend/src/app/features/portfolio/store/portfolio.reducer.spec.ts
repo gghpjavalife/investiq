@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { calculatePortfolioSuccess } from './portfolio.actions';
+import { calculatePortfolioSuccess, clearPortfolio } from './portfolio.actions';
 import { initialPortfolioState, portfolioReducer } from './portfolio.reducer';
 
 describe('portfolioReducer', () => {
@@ -26,5 +26,24 @@ describe('portfolioReducer', () => {
 
     expect(state.grossExposure).toBe(1200);
     expect(state.calculatedHoldings).toHaveLength(1);
+  });
+
+  it('clears personal holdings and calculations when the storage scope changes', () => {
+    const state = portfolioReducer(
+      {
+        ...initialPortfolioState,
+        holdings: [{
+          symbol: 'AAA',
+          quantity: 1,
+          averageCost: 100,
+          marketPrice: 100
+        }],
+        grossExposure: 100,
+        error: 'stale'
+      },
+      clearPortfolio()
+    );
+
+    expect(state).toEqual(initialPortfolioState);
   });
 });

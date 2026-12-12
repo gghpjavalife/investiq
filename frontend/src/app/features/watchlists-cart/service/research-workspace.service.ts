@@ -10,19 +10,17 @@ import {
 @Injectable()
 export class ResearchWorkspaceService {
   private readonly store = inject(PERSONAL_DATA_STORE);
-  private readonly database = 'investiq-local';
   private readonly watchlistStore = 'watchlists';
   private readonly cartStore = 'research-cart';
 
   getWatchlist(): Promise<string[]> {
     return this.store
-      .get<string[]>(this.database, this.watchlistStore, 'scannerSymbols')
+      .get<string[]>(this.watchlistStore, 'scannerSymbols')
       .then(symbols => symbols ?? [...DEFAULT_WATCHLIST_SYMBOLS]);
   }
 
   saveWatchlist(symbols: string[]): Promise<IDBValidKey> {
     return this.store.put(
-      this.database,
       this.watchlistStore,
       symbols,
       'scannerSymbols'
@@ -31,12 +29,12 @@ export class ResearchWorkspaceService {
 
   getCart(): Promise<ResearchCartItem[]> {
     return this.store
-      .get<ResearchCartItem[]>(this.database, this.cartStore, 'items')
+      .get<ResearchCartItem[]>(this.cartStore, 'items')
       .then(items => this.normalizeCart(items ?? []));
   }
 
   saveCart(items: ResearchCartItem[]): Promise<IDBValidKey> {
-    return this.store.put(this.database, this.cartStore, items, 'items');
+    return this.store.put(this.cartStore, items, 'items');
   }
 
   private async addSymbolsToWatchlist(

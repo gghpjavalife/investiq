@@ -59,8 +59,12 @@ capabilities and connection status only; it does not contain OAuth state,
 access tokens, refresh tokens, or provider credentials.
 
 Portfolio holdings, Mutual Fund holdings, watchlists, cart items, and
-preferences use separate object stores in the `investiq-local` IndexedDB
-database. The persistence regression suite verifies that writes resolve only
+preferences retain their existing object stores in `investiq-local` for the
+fixed local single-user scope. OIDC account scopes use separate databases
+named from a backend-generated opaque scope; feature callers cannot supply a
+database or account identifier. The storage layer rejects operations when no
+verified scope is active or when the scope changes during an operation. The
+persistence regression suite verifies that writes resolve only
 after transaction commit, aborted writes reject, old stores survive an
 external version upgrade, a new store instance can read data after the
 simulated reload, and separate test database names remain isolated. Upgrade
@@ -76,6 +80,66 @@ metrics. Mutual Fund valuation delegates to the existing Portfolio calculation
 service. Trading research delegates whole-share sizing to Risk. Watchlist/cart
 estimates are a separate display-only calculation, explicitly marked as
 approximate in the migration reference.
+
+### Real-browser IndexedDB validation (2026-12-12)
+
+Playwright ran in the integrated Chromium browser (Chrome 150.0.7871.250,
+Electron 43.8.13) on Windows against an isolated fixture origin,
+`http://127.0.0.1:43179`. The fixture served the current
+`IndexedDbPersonalDataStore` implementation transpiled from source with only
+its Angular decorator/type imports removed. It did not load the InvestIQ app
+origin or open the application's `investiq-local` database. All records used
+the unique synthetic database
+`investiq-browser-1797074176006-7cb68910377cf8`; that database and its
+synthetic backup database were deleted after validation.
+
+| Scenario | Result |
+| --- | --- |
+| Reload persistence | **PASS**; a synthetic portfolio record was written, the page was reloaded, and a newly instantiated store read the same value. |
+| Schema upgrades | **PASS**; adding a store via an external version-2 upgrade preserved the existing portfolio value. The application store then added another object store (version 3); prior values and both new stores remained readable. |
+| Multiple tabs / concurrent writes | **PASS**; two same-origin tabs each committed eight writes concurrently; all 16 distinct records were subsequently readable. |
+| Transaction abort / recovery | **PASS**; a write was aborted after its request succeeded, the store rejected the operation and the aborted key was absent; a subsequent write/read succeeded. |
+| Quota error / recovery | **PASS, simulated**; `put` was made to throw a `QuotaExceededError`; the store rejected it and a subsequent write/read succeeded. Actual browser quota exhaustion was not forced because it would require consuming unpredictable storage. `navigator.storage.estimate()` was available at the fixture origin (15,784 bytes used of an estimated 3,136,929,538-byte quota at test time). |
+| Per-account isolation at the time of this earlier check | **NOT PROVIDED**; a synthetic record labelled as account A was readable from a peer tab in the same origin. The account-aware implementation is validated separately below. |
+| Export/import feasibility | **PASS for JSON-compatible records**; a JSON snapshot of three synthetic object stores (20 records, including one empty store) was restored to a fresh synthetic database. Store names and all key/value records matched; the serialized snapshot was 839 bytes. A production backup format still needs versioned metadata, validation, integrity checks, and policy for future schema migrations. |
+
+No existing browser data was read, cleared, or modified. The browser test server
+was stopped after cleanup. No production application behavior was changed for
+this validation.
+
+### Account-aware IndexedDB validation (2026-12-12)
+
+Playwright ran in the integrated Chromium build against a fresh, isolated
+fixture origin at `http://127.0.0.1:43227`. It loaded the current
+`IndexedDbPersonalDataStore` source with Angular DI metadata removed and a
+test-only authentication provider. Account scopes were synthetic values in
+the exact format accepted from the backend; backend unit tests separately
+verify that production OIDC scopes derive from the verified issuer and
+subject. No production origin or pre-existing browser database was opened.
+
+| Scenario | Result |
+| --- | --- |
+| Local compatibility and reload | **PASS**; a unique synthetic key in the legacy `investiq-local` database remained readable after reload, then was removed. |
+| Legacy schema upgrade | **PASS**; a synthetic record survived an external version-1-to-2 upgrade; the cached connection closed and reopened. The key was then removed. |
+| Account switching | **PASS**; A and B used distinct `investiq-account-<opaque-id>` databases. Switching A→B did not return A's record; switching back returned A's data, while B retained only B's record. |
+| Stale operation during switch | **PASS**; a read started under A and completed after changing to B rejected instead of returning a value. |
+| Two-tab isolation and concurrent writes | **PASS**; two same-origin tabs held different account scopes; B could not read A's record, and each tab committed five concurrent writes to its own account database. |
+| Cleanup | **PASS**; all five synthetic account databases were deleted and the local synthetic key was removed. Only empty synthetic schema stores remained in the isolated test origin. |
+
+This prevents accidental cross-account reads through application storage
+APIs; it is not protection against malicious same-origin JavaScript, which can
+open any IndexedDB database for the origin. Users sharing one browser profile
+also share origin storage. Local mode remains single-user. The Angular OIDC
+login flow is not implemented, so shared-account browser login and
+end-to-end account switching remain unverified.
+
+### Account-scope regression validation (2026-12-12)
+
+- Backend `mvn clean verify`: **PASS**, 106 tests, 0 failures, 0 errors,
+  0 skipped; package completed successfully.
+- Angular `npm test -- --watch=false`: **PASS**, 26 test files and 62 tests.
+- Angular production `npm run build`: **PASS**.
+- `git diff --check`: **PASS** after the final documentation edits.
 
 ## Python parity coverage and known numeric differences
 
@@ -132,9 +196,11 @@ previously characterized reference behavior and the Java regression coverage.
 - Spring Security requires authentication for `/api/**` and `/actuator/**`.
   The default local profile binds to `127.0.0.1` and authenticates a
   credential-free local principal only when the peer address and `Host` are
-  loopback and the request `Origin` is allowlisted. Angular initializes from
-  the protected `GET /api/v1/auth/session` endpoint and stores status/mode only;
-  no credentials, tokens, or session cookies are used. Shared mode requires
+  loopback and the request `Origin` is allowlisted. The protected
+  `GET /api/v1/auth/session` returns `local` for the fixed local identity or an
+  opaque scope derived server-side from a verified OIDC JWT issuer and
+  subject. Angular validates the scope and stores no credentials or tokens.
+  Shared mode requires
   OIDC JWT, an HTTPS issuer, and explicit HTTPS origins. The Angular OIDC login
   provider is not implemented yet.
 - Unsafe local network binding, non-local origins, missing OIDC configuration,
@@ -143,17 +209,19 @@ previously characterized reference behavior and the Java regression coverage.
   was changed to `permitAll`.
 - Local access is an equivalent loopback-and-origin access control, not
   per-operating-system-user authentication. The local machine is the trust
-  boundary. Personal IndexedDB data is likewise not separated between multiple
-  operating-system users sharing one browser profile.
+  boundary. Local personal data remains shared by the single local identity.
 - Broker connect, callback, and sync use the authenticated principal as the
   owner identifier. A valid OAuth callback remains
   `ACCEPTED_EXCHANGE_DEFERRED`; no provider exchange or secure token vault is
   enabled. Other current calculation APIs are stateless and do not persist
   user records.
-- Personal IndexedDB data is local to the browser origin and is not namespaced
-  by an application account. Multi-account separation on a shared browser
-  profile remains unimplemented and must be addressed with the authentication
-  design before shared-account deployment.
+- Authenticated local-first records are routed to account-specific IndexedDB
+  databases using the server-issued opaque scope; local records remain in
+  `investiq-local` without migration. This prevents accidental cross-account
+  reads through application storage APIs, but is not a security boundary
+  against same-origin JavaScript. Separate accounts sharing the same browser
+  profile can inspect each other's IndexedDB databases. Shared deployment must
+  keep backend owner checks authoritative.
 - AI, broker, and market-data adapters remain fixture/mock-only. Email and
   WhatsApp delivery remain disabled. Scheduling requires global and per-job
   enablement, both defaulting to false; there are no active cron triggers or
