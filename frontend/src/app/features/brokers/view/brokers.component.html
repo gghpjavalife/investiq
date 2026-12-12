@@ -1,0 +1,63 @@
+<main class="brokers">
+  <header>
+    <h1>Broker Connections</h1>
+    <p>Read-only account, holdings, and positions capabilities.</p>
+  </header>
+
+  <app-loading [visible]="loading()" />
+  <app-error-message [message]="error()" />
+
+  @if (!brokers().length && !loading() && !error()) {
+    <section class="empty" role="status">
+      <h2>No broker adapters available</h2>
+    </section>
+  }
+
+  <section class="broker-grid" aria-label="Available broker adapters">
+    @for (broker of brokers(); track broker.id) {
+      <mat-card class="broker-card">
+        <mat-card-header>
+          <mat-card-title>{{ broker.displayName }}</mat-card-title>
+          <mat-card-subtitle>{{ statusLabel(broker) }}</mat-card-subtitle>
+        </mat-card-header>
+        <mat-card-content>
+          <p>Authentication: {{ broker.authMethod.replaceAll('_', ' ').toLowerCase() }}</p>
+          <ul>
+            @for (capability of broker.capabilities; track capability) {
+              <li>{{ capability.toLowerCase() }}</li>
+            }
+          </ul>
+          @if (initiations()[brokerId(broker)]; as initiation) {
+            <p class="notice" role="status">{{ initiation.message }}</p>
+          }
+          @if (syncResults()[brokerId(broker)]; as sync) {
+            <p class="notice" role="status">
+              Last read-only sync: {{ sync.fetchedAt }}
+            </p>
+          }
+        </mat-card-content>
+        <mat-card-actions>
+          <button
+            mat-button
+            type="button"
+            [disabled]="!canStartConnection(broker) || loading()"
+            (click)="connect(broker)">
+            Prepare connection
+          </button>
+          <button
+            mat-button
+            type="button"
+            [disabled]="broker.connectionStatus !== 'CONNECTED' || loading()"
+            (click)="sync(broker)">
+            Sync read-only data
+          </button>
+        </mat-card-actions>
+      </mat-card>
+    }
+  </section>
+
+  <p class="safety-note" role="note">
+    Live broker calls, token exchange, and credential storage are disabled in this environment.
+    No order execution is available.
+  </p>
+</main>

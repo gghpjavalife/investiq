@@ -1,0 +1,23 @@
+.portfolio {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 1.5rem;
+}
+
+.summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 1rem;
+  margin-bottom: 1.5rem;
+}
+
+.table-container {
+  overflow-x: auto;
+  background: #fff;
+  border-radius: 0.5rem;
+}
+
+.holdings-table {
+  width: 100%;
+  min-width: 760px;
+}

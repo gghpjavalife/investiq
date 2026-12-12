@@ -1,0 +1,76 @@
+<main class="equities">
+  <header>
+    <h1>Equity Scanner</h1>
+  </header>
+
+  <mat-card class="filters" aria-label="Scanner filters">
+    <mat-card-title>Filters</mat-card-title>
+    <mat-card-content>
+      <button mat-raised-button color="primary" (click)="scan()">Run scanner</button>
+      <button mat-raised-button (click)="runPipeline()">Run Stage 0–4 pipeline</button>
+    </mat-card-content>
+  </mat-card>
+
+  <app-loading [visible]="loading()" />
+  <app-error-message [message]="error()" />
+  @if (pipeline()) {
+    <section class="pipeline" aria-label="Scanner pipeline status">
+      @for (stage of pipeline()!.stages; track stage.stage) {
+        <article [class]="'stage ' + stage.status.toLowerCase()">
+          <strong>Stage {{ stage.stage }} · {{ stage.name }}</strong>
+          <span>{{ stage.status }} · {{ stage.itemCount }} items</span>
+        </article>
+      }
+    </section>
+  }
+  @if (stale()) {
+    <p class="stale" role="status">Stale scanner results</p>
+  }
+
+  @if (results().length === 0 && !loading() && !error()) {
+    <section class="empty" aria-live="polite">
+      <h2>No scanner results</h2>
+      <p>Market-data providers are not connected in this step.</p>
+    </section>
+  } @else {
+    <div class="table-container">
+      <table mat-table [dataSource]="results()" class="scanner-table">
+        <ng-container matColumnDef="rank">
+          <th mat-header-cell *matHeaderCellDef>Rank</th>
+          <td mat-cell *matCellDef="let row; let i = index">{{ i + 1 }}</td>
+        </ng-container>
+        <ng-container matColumnDef="ticker">
+          <th mat-header-cell *matHeaderCellDef>Ticker</th>
+          <td mat-cell *matCellDef="let row">{{ row.ticker }}</td>
+        </ng-container>
+        <ng-container matColumnDef="recommendation">
+          <th mat-header-cell *matHeaderCellDef>Recommendation</th>
+          <td mat-cell *matCellDef="let row">{{ row.recommendation }}</td>
+        </ng-container>
+        <ng-container matColumnDef="price">
+          <th mat-header-cell *matHeaderCellDef>Price</th>
+          <td mat-cell *matCellDef="let row">{{ row.price ?? 'Unavailable' }}</td>
+        </ng-container>
+        <ng-container matColumnDef="rsi">
+          <th mat-header-cell *matHeaderCellDef>RSI</th>
+          <td mat-cell *matCellDef="let row">{{ row.rsi14 ?? 'Unavailable' }}</td>
+        </ng-container>
+        <ng-container matColumnDef="positive">
+          <th mat-header-cell *matHeaderCellDef>Positive checks</th>
+          <td mat-cell *matCellDef="let row">{{ row.positiveSignals }}</td>
+        </ng-container>
+        <ng-container matColumnDef="score">
+          <th mat-header-cell *matHeaderCellDef>Score</th>
+          <td mat-cell *matCellDef="let row">{{ row.signalScore }}</td>
+        </ng-container>
+        <ng-container matColumnDef="passes">
+          <th mat-header-cell *matHeaderCellDef>Filters</th>
+          <td mat-cell *matCellDef="let row">{{ row.passesFilters ? 'Passed' : 'Rejected' }}</td>
+        </ng-container>
+
+        <tr mat-header-row *matHeaderRowDef="columns"></tr>
+        <tr mat-row *matRowDef="let row; columns: columns"></tr>
+      </table>
+    </div>
+  }
+</main>

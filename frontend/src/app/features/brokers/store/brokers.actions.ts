@@ -1,0 +1,33 @@
+import { createAction, props } from '@ngrx/store';
+import {
+  BrokerConnectionInitiation,
+  BrokerDescriptor,
+  BrokerId,
+  BrokerSyncResponse
+} from '../model/broker.models';
+
+export const loadBrokers = createAction('[Brokers] Load');
+export const loadBrokersSuccess = createAction(
+  '[Brokers] Load Success',
+  props<{ brokers: BrokerDescriptor[] }>()
+);
+export const initiateBrokerConnection = createAction(
+  '[Brokers] Initiate Connection',
+  props<{ broker: BrokerId }>()
+);
+export const initiateBrokerConnectionSuccess = createAction(
+  '[Brokers] Initiate Connection Success',
+  props<{ initiation: BrokerConnectionInitiation }>()
+);
+export const syncBroker = createAction(
+  '[Brokers] Sync',
+  props<{ broker: BrokerId }>()
+);
+export const syncBrokerSuccess = createAction(
+  '[Brokers] Sync Success',
+  props<{ result: BrokerSyncResponse }>()
+);
+export const brokersFailure = createAction(
+  '[Brokers] Failure',
+  props<{ message: string }>()
+);

@@ -1,0 +1,53 @@
+<main class="risk">
+  <header>
+    <h1>Risk &amp; JEV Guardrails</h1>
+  </header>
+
+  <mat-card>
+    <mat-card-title>Deterministic assessment</mat-card-title>
+    <mat-card-content>
+      <button mat-raised-button color="primary" (click)="assess()">Assess risk</button>
+    </mat-card-content>
+  </mat-card>
+
+  <app-loading [visible]="loading()" />
+  <app-error-message [message]="error()" />
+
+  @if (stale()) {
+    <p class="stale" role="status">Stale risk assessment</p>
+  }
+
+  @if (!assessment() && !loading() && !error()) {
+    <section class="empty" aria-live="polite">
+      <h2>No risk assessment</h2>
+      <p>Provide deterministic candidate and portfolio inputs to evaluate guardrails.</p>
+    </section>
+  } @else if (assessment()) {
+    <section class="assessment" [class.blocked]="!assessment()!.approved">
+      <h2>{{ assessment()!.guardrailStatus }}</h2>
+      @if (assessment()!.warnings.length > 0) {
+        <ul>
+          @for (warning of assessment()!.warnings; track warning) {
+            <li>{{ warning }}</li>
+          }
+        </ul>
+      }
+      <h3>Approved trades</h3>
+      @if (assessment()!.approvedTrades.length === 0) {
+        <p>No trades approved.</p>
+      } @else {
+        <ul>
+          @for (trade of assessment()!.approvedTrades; track trade.ticker) {
+            <li>{{ trade.ticker }} · quantity {{ trade.quantity }} · confidence {{ trade.confidenceScore }}%</li>
+          }
+        </ul>
+      }
+      <h3>Audit trail</h3>
+      <ol>
+        @for (line of assessment()!.auditTrail; track line) {
+          <li>{{ line }}</li>
+        }
+      </ol>
+    </section>
+  }
+</main>

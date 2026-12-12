@@ -1,0 +1,15 @@
+spring:
+  datasource:
+    url: jdbc:sqlite:./target/persistence-poc.db?busy_timeout=5000
+    username:
+    password:
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        dialect: org.hibernate.community.dialect.SQLiteDialect
+  flyway:
+    enabled: true
+    locations: classpath:db/migration

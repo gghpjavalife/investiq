@@ -1,0 +1,48 @@
+.brokers {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 1.5rem;
+}
+
+.broker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 1rem;
+  margin-top: 1rem;
+}
+
+.broker-card,
+.empty,
+.safety-note {
+  border: 1px solid #d5dae3;
+  border-radius: .5rem;
+  background: #fff;
+}
+
+.broker-card {
+  min-width: 0;
+}
+
+.broker-card ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem 1.25rem;
+  padding-inline-start: 1.25rem;
+  text-transform: capitalize;
+}
+
+.notice {
+  color: #7a4d00;
+}
+
+.safety-note,
+.empty {
+  margin-top: 1rem;
+  padding: 1rem;
+}
+
+@media (max-width: 600px) {
+  .brokers {
+    padding: 1rem;
+  }
+}

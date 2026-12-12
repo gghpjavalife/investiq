@@ -1,0 +1,125 @@
+package com.investiq.shared.exception;
+
+import com.investiq.shared.dto.ApiError;
+import com.investiq.brokers.exception.BrokerDataException;
+import com.investiq.brokers.exception.BrokerIntegrationUnavailableException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.ConstraintViolationException;
+import java.util.List;
+import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+@RestControllerAdvice
+public class GlobalExceptionHandler {
+    private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    @ExceptionHandler(BrokerIntegrationUnavailableException.class)
+    ResponseEntity<ApiError> handleBrokerUnavailable(
+        BrokerIntegrationUnavailableException exception,
+        HttpServletRequest request
+    ) {
+        return response(
+            HttpStatus.SERVICE_UNAVAILABLE,
+            "BROKER_INTEGRATION_UNAVAILABLE",
+            exception.getMessage(),
+            List.of(),
+            request
+        );
+    }
+
+    @ExceptionHandler(BrokerDataException.class)
+    ResponseEntity<ApiError> handleBrokerData(
+        BrokerDataException exception,
+        HttpServletRequest request
+    ) {
+        return response(
+            HttpStatus.BAD_GATEWAY,
+            "BROKER_RESPONSE_INVALID",
+            exception.getMessage(),
+            List.of(),
+            request
+        );
+    }
+
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    ResponseEntity<ApiError> handleValidation(
+        MethodArgumentNotValidException exception,
+        HttpServletRequest request
+    ) {
+        List<ApiError.FieldErrorDetail> fieldErrors = exception
+            .getBindingResult()
+            .getFieldErrors()
+            .stream()
+            .map(error -> new ApiError.FieldErrorDetail(error.getField(), error.getDefaultMessage()))
+            .toList();
+        return response(
+            HttpStatus.BAD_REQUEST,
+            "VALIDATION_ERROR",
+            "One or more fields are invalid",
+            fieldErrors,
+            request
+        );
+    }
+
+    @ExceptionHandler(ConstraintViolationException.class)
+    ResponseEntity<ApiError> handleConstraintViolation(
+        ConstraintViolationException exception,
+        HttpServletRequest request
+    ) {
+        return response(
+            HttpStatus.BAD_REQUEST,
+            "VALIDATION_ERROR",
+            "One or more request values are invalid",
+            List.of(),
+            request
+        );
+    }
+
+    @ExceptionHandler(Exception.class)
+    ResponseEntity<ApiError> handleUnexpected(
+        Exception exception,
+        HttpServletRequest request
+    ) {
+        String correlationId = correlationId(request);
+        log.error("Unhandled request error correlationId={}", correlationId, exception);
+        return response(
+            HttpStatus.INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "An unexpected error occurred",
+            List.of(),
+            request
+        );
+    }
+
+    private ResponseEntity<ApiError> response(
+        HttpStatus status,
+        String code,
+        String message,
+        List<ApiError.FieldErrorDetail> fieldErrors,
+        HttpServletRequest request
+    ) {
+        String correlationId = correlationId(request);
+        ApiError body = new ApiError(
+            false,
+            code,
+            message,
+            correlationId,
+            java.time.Instant.now(),
+            fieldErrors
+        );
+        return ResponseEntity.status(status).header("X-Correlation-ID", correlationId).body(body);
+    }
+
+    private String correlationId(HttpServletRequest request) {
+        String supplied = request.getHeader("X-Correlation-ID");
+        return supplied == null || supplied.isBlank()
+            ? UUID.randomUUID().toString()
+            : supplied;
+    }
+}

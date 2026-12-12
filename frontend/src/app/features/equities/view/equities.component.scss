@@ -1,0 +1,53 @@
+.equities {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 1.5rem;
+}
+
+.filters {
+  margin-bottom: 1rem;
+}
+
+.table-container {
+  overflow-x: auto;
+  background: #fff;
+  border-radius: .5rem;
+}
+
+.scanner-table {
+  width: 100%;
+  min-width: 760px;
+}
+
+.empty,
+.stale {
+  padding: 1rem;
+  border-radius: .5rem;
+  background: #fff;
+}
+
+.stale {
+  border: 1px solid #d97706;
+  color: #9a6700;
+}
+
+.pipeline {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: .75rem;
+  margin: 1rem 0;
+}
+
+.stage {
+  display: grid;
+  gap: .35rem;
+  padding: .75rem;
+  border: 1px solid #d5dae3;
+  border-radius: .5rem;
+  background: #fff;
+}
+
+.stage.completed { border-color: #16a34a; }
+.stage.partial { border-color: #d97706; }
+.stage.failed { border-color: #dc2626; }
+.stage.skipped { opacity: .65; }

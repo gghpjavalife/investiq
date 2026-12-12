@@ -1,0 +1,34 @@
+<main class="trading">
+  <header>
+    <h1>Trading Research</h1>
+  </header>
+
+  <mat-card>
+    <mat-card-title>Fixture-backed trade research</mat-card-title>
+    <mat-card-content>
+      <button mat-raised-button color="primary" (click)="researchTrade()">Calculate research</button>
+    </mat-card-content>
+  </mat-card>
+
+  <app-loading [visible]="loading()" />
+  <app-error-message [message]="error()" />
+
+  @if (stale()) {
+    <p class="stale" role="status">Stale trading research</p>
+  }
+
+  @if (!research() && !loading() && !error()) {
+    <section class="empty" aria-live="polite">
+      <h2>No trade research</h2>
+      <p>Run a non-executing fixture-backed assessment.</p>
+    </section>
+  } @else if (research()) {
+    <section class="research" [class.invalid]="!research()!.valid">
+      <h2>{{ research()!.ticker }}</h2>
+      <p>Entry {{ research()!.entryPrice }} · Target {{ research()!.targetPrice }} · Stop {{ research()!.stopLoss }}</p>
+      <p>Risk/reward {{ research()!.riskRewardRatio | number:'1.2-2' }}</p>
+      <p>Whole-share quantity {{ research()!.quantity }}</p>
+      <p>{{ research()!.valid ? 'Valid research' : 'Invalid research' }}</p>
+    </section>
+  }
+</main>

@@ -1,0 +1,14 @@
+@use "@angular/material/prebuilt-themes/azure-blue.css";
+@use "tailwindcss";
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: Inter, "Segoe UI", sans-serif;
+  background: #f7f9fc;
+  color: #162033;
+}

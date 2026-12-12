@@ -1,0 +1,31 @@
+<main class="dashboard">
+  <header>
+    <h1>Portfolio Dashboard</h1>
+  </header>
+
+  <app-loading [visible]="loading()" />
+  <app-error-message [message]="error()" />
+
+  @if (error() && holdings().length > 0) {
+    <p class="stale" role="status">Stale local portfolio data</p>
+  }
+
+  @if (holdings().length === 0 && !loading() && !error()) {
+    <section class="empty" aria-live="polite">
+      <h2>No holdings saved</h2>
+      <p>Add portfolio holdings to begin viewing dashboard metrics.</p>
+    </section>
+  } @else {
+    <section class="metric-grid" aria-label="Portfolio summary">
+      <app-metric-card label="Portfolio value" [value]="summary().netMarketValue | currency" />
+      <app-metric-card label="Invested value" [value]="summary().investedValue | currency" />
+      <app-metric-card label="P&amp;L" [value]="summary().profitLoss | currency" />
+      <app-metric-card label="Return" [value]="((summary().returnPercentage | number:'1.2-2') ?? '0') + '%'" />
+    </section>
+
+    <section class="allocation-card" aria-labelledby="allocation-heading">
+      <h2 id="allocation-heading">Allocation</h2>
+      <app-allocation-chart [slices]="allocationSlices()" />
+    </section>
+  }
+</main>

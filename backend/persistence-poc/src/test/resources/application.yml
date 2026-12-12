@@ -1,0 +1,7 @@
+spring:
+  datasource:
+    url: jdbc:sqlite:file:./target/persistence-poc-test.db?busy_timeout=5000
+    hikari:
+      maximum-pool-size: 1
+  flyway:
+    enabled: true

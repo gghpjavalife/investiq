@@ -1,0 +1,40 @@
+import { HttpClient } from '@angular/common/http';
+import { Injectable, inject } from '@angular/core';
+import { map, Observable } from 'rxjs';
+import { environment } from '../../../../environments/environment';
+import { ScannerFilters, ScannerRow, ScannerResult, ScannerPipelineResponse } from '../model/equity-scanner.models';
+
+interface ApiEnvelope<T> {
+  success: true;
+  data: T;
+}
+
+@Injectable()
+export class EquityScannerApiService {
+  private readonly http = inject(HttpClient);
+
+  scan(filters: ScannerFilters, rows: ScannerRow[]): Observable<ScannerResult[]> {
+    return this.http
+      .post<ApiEnvelope<{ results: ScannerResult[] }>>(
+        `${environment.apiUrl}/api/v1/equities/scanner/results`,
+        { filters, rows }
+      )
+      .pipe(map(response => response.data.results));
+  }
+
+  pipeline(): Observable<ScannerPipelineResponse> {
+    return this.http
+      .post<ApiEnvelope<ScannerPipelineResponse>>(
+        `${environment.apiUrl}/api/v1/equities/scanner/pipeline`,
+        {
+          universe: [],
+          quotes: {},
+          features: {},
+          fundamentals: {},
+          enrichment: {},
+          theses: {}
+        }
+      )
+      .pipe(map(response => response.data));
+  }
+}

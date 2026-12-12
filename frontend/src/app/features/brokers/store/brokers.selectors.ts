@@ -1,0 +1,28 @@
+import { createSelector } from '@ngrx/store';
+import { BrokersState } from './brokers.reducer';
+
+export interface BrokersRootState {
+  brokers: BrokersState;
+}
+
+export const selectBrokersState = (state: BrokersRootState) => state.brokers;
+export const selectBrokers = createSelector(
+  selectBrokersState,
+  state => state.brokers
+);
+export const selectBrokerInitiations = createSelector(
+  selectBrokersState,
+  state => state.initiations
+);
+export const selectBrokerSyncResults = createSelector(
+  selectBrokersState,
+  state => state.syncResults
+);
+export const selectBrokersLoading = createSelector(
+  selectBrokersState,
+  state => state.loading
+);
+export const selectBrokersError = createSelector(
+  selectBrokersState,
+  state => state.error
+);

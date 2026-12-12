@@ -1,0 +1,32 @@
+.dashboard {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 1.5rem;
+}
+
+.metric-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 1rem;
+  margin-bottom: 1.5rem;
+}
+
+.allocation-card {
+  max-width: 640px;
+  padding: 1rem;
+  background: #fff;
+  border-radius: .5rem;
+  box-shadow: 0 1px 4px rgb(22 32 51 / 12%);
+}
+
+.empty,
+.stale {
+  border-radius: .5rem;
+  padding: 1rem;
+  background: #fff;
+}
+
+.stale {
+  color: #9a6700;
+  border: 1px solid #d97706;
+}
