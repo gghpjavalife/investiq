@@ -33,13 +33,20 @@ The test suite covers:
 - Reopening a JDBC connection after close
 - Flyway migration execution
 
-## Turso JDBC profile
+## Official Turso Java JDBC driver
 
-The official Turso Java JDBC driver is not published to Maven Central. Its
-project requires building a native binding and publishing
-`tech.turso:turso:0.0.1-SNAPSHOT` to the local Maven repository. No Turso
-credentials are included in this POC.
+The official driver is `tech.turso:turso:0.0.1-SNAPSHOT`, built from
+[`tursodatabase/turso`](https://github.com/tursodatabase/turso/tree/main/bindings/java)
+and published locally; it is not published to Maven Central. The driver
+README describes access to Turso database files, and its JDBC implementation
+opens a native file path. It is an embedded/local-file driver, not a remote
+Turso Cloud JDBC client, and it does not provide the remote URL/auth-token
+connection needed by this POC.
 
-Do not add production credentials to this module. A dedicated isolated Turso
-Cloud database can be supplied later through environment variables and a
-separate profile.
+This POC currently tests only Xerial SQLite JDBC with Spring Data JPA and
+Hibernate. It does not depend on the Turso driver. Do not add production
+credentials or point this local profile at a shared database. Remote Turso
+validation requires a supported remote JDBC driver and a separately verified,
+throwaway test database. Only then should a remote profile map environment
+variables into the driver-specific connection settings; this POC does not
+currently configure those variables.
