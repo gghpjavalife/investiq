@@ -29,6 +29,8 @@ pnpm-debug.log*
 # Test and coverage output
 coverage/
 reports/
+frontend/test-results/
+frontend/playwright-report/
 *.lcov
 .nyc_output/
 jacoco.exec

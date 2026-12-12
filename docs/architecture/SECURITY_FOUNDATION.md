@@ -66,6 +66,16 @@ real provider registration, approved issuer/audience, secret-manager-backed
 confidential client credentials, and registered HTTPS callback/origins.
 Mock-provider tests do not establish production IdP or ingress readiness.
 
+The repository-owned Playwright suite runs Chromium against loopback-only
+Angular, a shared-mode BFF using the existing synthetic OIDC provider, and the
+local-mode backend. It uses fresh browser contexts, ephemeral provider keys,
+synthetic identities, in-memory H2, and disabled scheduling; requests to
+non-loopback hosts are blocked. Coverage includes Authorization Code + PKCE,
+state rejection, protected APIs, cookie attributes and rotation, CSRF, logout
+and session expiry, account-scoped IndexedDB, cross-tab logout, and local-mode
+Origin/Host boundaries. It does not establish production IdP, HTTPS ingress,
+or real-browser HTTPS cookie transport readiness.
+
 ## Frontend
 
 - Angular HttpClient is centrally configured.
@@ -102,6 +112,12 @@ Mock-provider tests do not establish production IdP or ingress readiness.
   personal NgRx summaries, and unmount feature views until authentication is
   confirmed again. Authentication tokens and secrets are never persisted in
   IndexedDB.
+- Settings clears its form when the verified scope changes or expires, and
+  discards asynchronous preference reads and writes from earlier scopes.
+  Successful preference writes publish a scope-tagged change notification to
+  open same-origin tabs; each Settings view reloads only when that scope is
+  currently verified. Notifications carry no preference data and do not delete
+  either account's IndexedDB records.
 - API URLs are environment-specific.
 
 The database split is an application-level separation against accidental

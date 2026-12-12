@@ -339,9 +339,42 @@ synthetic accounts.
 | Browser storage/token exposure | **PASS**; localStorage and sessionStorage key lists were empty. OAuth access/ID tokens were not returned to Angular; the only client-held secret-like value was the transient CSRF token in service memory. |
 | Untrusted Origin | **PASS**; the Spring CORS integration test rejected an untrusted Origin with HTTP 403 and emitted no allow-origin header. |
 
-No repository-owned Playwright configuration or authentication spec is present.
-The browser evidence above is the prior manual Chromium smoke; the session
-absolute-timeout regression is covered by the Spring Security integration test.
+### Playwright automation status
+
+Run `npm run test:e2e` from `frontend/`. The repository-owned Playwright Test
+configuration starts Angular on `127.0.0.1:4200`, the shared-mode test BFF on
+`127.0.0.1:8080`, and the local-mode backend on `127.0.0.1:8081`. The BFF
+reuses `LoopbackMockOidcProvider` and `MockBffTestApplication`; it does not
+duplicate the OIDC implementation. The harness compiles test sources and
+resolves the test classpath in Maven offline mode, launches only local test
+servers, disables scheduling, and terminates the child JVMs with the runner.
+The test BFF uses in-memory H2, fresh ephemeral RSA signing keys, and synthetic
+accounts. Each test receives a new browser context with empty storage state;
+test data uses only isolated synthetic IndexedDB databases. A network fence
+blocks non-loopback browser requests. No real identity provider, remote Turso,
+broker, AI, or market-data service is contacted.
+
+The test runner is `@playwright/test` 1.66.0 and uses Chromium 160.0.8195.19.
+Install dependencies with `npm ci` and the browser with
+`npx playwright install chromium` from `frontend/`. Traces and failure
+artifacts are written only under the Git-ignored `frontend/test-results/`.
+
+The automated browser scenarios cover synthetic OIDC login and PKCE parameters,
+invalid state, anonymous/protected API behavior, token-exposure checks across
+browser storage and NgRx DevTools state, session-cookie attributes and
+post-login rotation, CSRF rejection and Angular logout, expired/invalidated
+session rejection, idle and absolute expiry, account-scoped IndexedDB
+separation and persistence, cross-tab logout, and trusted/untrusted local
+Origin/Host behavior. Existing Angular tests cover rejection of a stale
+IndexedDB read completing after a scope switch.
+
+The Account A/Account B regression passes with its strict assertions: Settings
+clears values on scope changes, rejects stale asynchronous reads, and refreshes
+the current account's preferences when another tab saves them. The test also
+verifies that both accounts' IndexedDB records remain present and separate.
+The shared BFF uses HTTP only for the loopback mock provider, so Chromium
+verifies the `Secure` cookie attribute but not cookie transport over a real
+HTTPS ingress. Real IdP and deployment behavior remain unverified.
 
 ### Security regression coverage
 
@@ -387,20 +420,12 @@ display-name changes do not change the resolved owner ID.
 
 ### Validation results
 
-- Latest Maven `clean verify`: **PASS**; 122 tests, 0 failures, 0 errors,
-  0 skipped. The focused session-hardening selection also passed: 39 tests,
-  0 failures, 0 errors, 0 skipped.
-- Angular unit tests: **PASS**; 27 test files and 67 tests.
-- Angular production build: **PASS**.
-- Session regression coverage verifies post-login session-ID rotation,
-  absolute-timeout invalidation, no-store session/CSRF responses, and startup
-  rejection of URL tracking, cookie domains, and invalid timeout relationships.
-- No repository-owned Playwright config/spec exists. The previously documented
-  manual Chromium smoke remains evidence for login, cookies, CSRF, logout,
-  account switching, token non-exposure, and protected API behavior; it was
-  not rerun for absolute timeout in this task.
-- `git diff --check`: **PASS** for this hardening change.
+- Playwright Chromium security suite: **PASS**; 7 passed, 0 failed,
+  0 skipped, including the strict Account A/Account B Settings regression.
+- Maven `clean verify`: **PASS**; 122 tests, 0 failures, 0 errors, 0 skipped.
+- Angular `npm run test`: **PASS**; 27 test files and 69 tests.
+- Angular `npm run build`: **PASS**; production bundle generated.
+- `git diff --check`: **PASS**.
 
 Overall readiness: **PARTIAL**. Mock OIDC validation is not a substitute for
 real provider registration or confirmation of public TLS/ingress controls.
-No changes were committed or pushed for this hardening task.

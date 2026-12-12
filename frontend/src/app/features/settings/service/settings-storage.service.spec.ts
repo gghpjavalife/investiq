@@ -69,7 +69,7 @@ describe('SettingsStorageService', () => {
       apiToken: 'not-stored'
     };
 
-    await service.savePreferences(preferences);
+    await service.savePreferences(preferences, 'local');
 
     expect(store.values.get('settings:application-preferences')).toEqual({
       inAppMarketExitAlertsEnabled: false,

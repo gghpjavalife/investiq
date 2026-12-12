@@ -27,9 +27,10 @@
     }
 </mat-toolbar>
 <main class="app-content">
-  @if (authenticationState().status === 'authenticated') {
+  @for (scopeKey of authenticatedScopeKeys(); track scopeKey) {
     <router-outlet />
-  } @else {
+  }
+  @if (authenticationState().status !== 'authenticated') {
     <p role="status">
       @if (authenticationState().status === 'checking') {
         Checking backend access…

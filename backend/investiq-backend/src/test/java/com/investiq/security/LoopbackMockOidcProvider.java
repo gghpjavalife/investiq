@@ -35,6 +35,7 @@ final class LoopbackMockOidcProvider implements AutoCloseable {
     private final String clientId = "investiq-test-" + UUID.randomUUID();
     private final String clientSecret = UUID.randomUUID().toString();
     private final Map<String, Authorization> authorizations = new ConcurrentHashMap<>();
+    private final Map<String, String> subjectsByState = new ConcurrentHashMap<>();
     private HttpServer server;
     private volatile TokenVariant nextVariant = TokenVariant.VALID;
     private volatile String nextSubject = "synthetic-user";
@@ -139,15 +140,19 @@ final class LoopbackMockOidcProvider implements AutoCloseable {
         }
 
         String code = UUID.randomUUID().toString();
+        String subject = subjectsByState.remove(state);
+        if (subject == null) {
+            subject = nextSubject;
+            nextSubject = "synthetic-user";
+        }
         authorizations.put(code, new Authorization(
             state,
             nonce,
             codeChallenge,
             redirectUri,
-            nextSubject,
+            subject,
             nextVariant
         ));
-        nextSubject = "synthetic-user";
         nextVariant = TokenVariant.VALID;
         String location = redirectUri + "?code=" + code + "&state=" + state;
         exchange.getResponseHeaders().set(HttpHeaders.LOCATION, location);
@@ -174,13 +179,18 @@ final class LoopbackMockOidcProvider implements AutoCloseable {
     private void changeIdentity(HttpExchange exchange) throws IOException {
         Map<String, String> parameters = parseForm(exchange.getRequestURI().getRawQuery());
         String subject = parameters.get("subject");
+        String state = parameters.get("state");
         if (!"POST".equals(exchange.getRequestMethod())
             || subject == null
             || !subject.matches("[A-Za-z0-9._-]{1,80}")) {
             respondJson(exchange, 400, Map.of("error", "invalid_subject"));
             return;
         }
-        nextSubject = subject;
+        if (state == null || state.isBlank()) {
+            nextSubject = subject;
+        } else {
+            subjectsByState.put(state, subject);
+        }
         exchange.sendResponseHeaders(204, -1);
         exchange.close();
     }
@@ -314,6 +324,7 @@ final class LoopbackMockOidcProvider implements AutoCloseable {
             server = null;
         }
         authorizations.clear();
+        subjectsByState.clear();
     }
 
     enum TokenVariant {

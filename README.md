@@ -10,7 +10,7 @@ live broker connections are not enabled in the current local foundation.
   Spring Security, Maven, Spring Scheduling
 - Frontend: Angular 22, standalone components, TypeScript, NgRx, Signals,
   Angular Material, Angular CDK, SCSS, and Tailwind CSS
-- Testing: JUnit 5, Mockito, AssertJ, Spring Boot Test, and Vitest
+- Testing: JUnit 5, Mockito, AssertJ, Spring Boot Test, Vitest, and Playwright
 - Repository: Git monorepo
 - Shared database target: Turso (Cloud compatibility is not verified)
 - Browser persistence: IndexedDB
@@ -82,3 +82,22 @@ Run the repository validation script from the repository root:
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\validate-repository.ps1
 ```
+
+Run the loopback-only Chromium browser security tests from `frontend/`:
+
+```powershell
+npm ci
+npx playwright install chromium
+npm run test:e2e
+```
+
+Playwright starts Angular, a shared-mode Spring BFF with the existing
+loopback-only synthetic OIDC provider, and the local-mode backend. All bind to
+`127.0.0.1`; the backend uses in-memory H2, ephemeral signing keys, synthetic
+identities, and disabled scheduling. Browser contexts are fresh and test
+requests to non-loopback hosts are blocked. The suite covers login/PKCE,
+session and CSRF controls, account-aware IndexedDB, and local-mode boundaries.
+No live identity provider, Turso, broker, AI, or market-data service is used.
+Results and traces are written under `frontend/test-results/`, ignored by Git.
+See [docs/migration/INTEGRATION_VALIDATION.md](docs/migration/INTEGRATION_VALIDATION.md)
+for current results and known limitations.

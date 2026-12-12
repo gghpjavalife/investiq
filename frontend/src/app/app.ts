@@ -1,4 +1,4 @@
-import { Component, effect, inject } from '@angular/core';
+import { Component, computed, effect, inject } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
 import { MatToolbarModule } from '@angular/material/toolbar';
 import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
@@ -22,6 +22,11 @@ export class App {
   private readonly store = inject(Store);
   private readonly devtools = inject(StoreDevtools, { optional: true });
   readonly authenticationState = this.authentication.state;
+  readonly authenticatedScopeKeys = computed(() => {
+    const state = this.authentication.state();
+    const scopeKey = this.scopeKey(state.storageScope, state.status);
+    return scopeKey === null ? [] : [scopeKey];
+  });
   private previousStorageScope = this.scopeKey(
     this.authentication.state().storageScope,
     this.authentication.state().status
