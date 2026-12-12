@@ -52,6 +52,10 @@ class SecurityDeploymentValidatorTests {
             .withProperty(
                 "spring.security.oauth2.resourceserver.jwt.issuer-uri",
                 "https://identity.example.com/issuer"
+            )
+            .withProperty(
+                "spring.security.oauth2.resourceserver.jwt.audiences[0]",
+                "investiq-api"
             );
 
         assertThatCode(() -> new SecurityDeploymentValidator(environment)
@@ -73,6 +77,18 @@ class SecurityDeploymentValidatorTests {
             .validateDeployment())
             .isInstanceOf(IllegalStateException.class)
             .hasMessageContaining("HTTPS JWT issuer");
+
+        MockEnvironment missingAudience = environment("shared")
+            .withProperty("investiq.security.mode", "oidc")
+            .withProperty("investiq.security.oidc-enabled", "true")
+            .withProperty(
+                "spring.security.oauth2.resourceserver.jwt.issuer-uri",
+                "https://identity.example.com/issuer"
+            );
+        assertThatThrownBy(() -> new SecurityDeploymentValidator(missingAudience)
+            .validateDeployment())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("JWT audience");
     }
 
     @Test

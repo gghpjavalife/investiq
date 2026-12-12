@@ -12,9 +12,10 @@
   per-operating-system-user identity. The local machine is the trust boundary;
   it does not protect against malicious software running as that local user.
 - The `shared` profile requires OIDC JWT authentication, an HTTPS issuer URI,
-  and explicit HTTPS frontend origins. Startup fails unless exactly one
-  supported profile is active and its binding/authentication settings are
-  valid.
+  an explicitly configured audience, and explicit HTTPS frontend origins.
+  The resource server validates JWT signature, issuer, expiration, and
+  configured audience. Startup fails unless exactly one supported profile is
+  active and its binding/authentication settings are valid.
 - CORS allows only configured frontend origins.
 - Sensitive configuration is read from environment variables or secret stores.
 - Actuator details are not exposed.
@@ -25,6 +26,34 @@
 - Centralized exception handling returns a stable API error shape.
 - Bean Validation rejects invalid request values.
 - Structured logs exclude request bodies and secret values.
+
+## OIDC browser login and BFF status
+
+The shared security chain is currently a stateless OAuth2 Resource Server:
+`SecurityConfig` disables CSRF, uses `SessionCreationPolicy.STATELESS`, accepts
+bearer JWTs, and configures CORS without credentials. It has no OAuth2 client
+registration, authorization-code callback, application login/logout endpoint,
+or server-side session. The Angular app only calls the protected
+`GET /api/v1/auth/session`; it has no login/logout flow and does not attach a
+bearer token. Consequently, shared-mode browser login is not currently
+available.
+
+The requested BFF flow is not a small extension of this setup. It requires a
+security architecture change covering OAuth2 client registration and
+authorization-code flow (state, nonce, and PKCE), server-held tokens, an
+HttpOnly session cookie with deployment-specific Secure/SameSite settings,
+CSRF protection for cookie-authenticated mutations, login/logout/session
+expiration behavior, and adaptation of API authorization and storage-scope
+derivation from `JwtAuthenticationToken` to the authenticated OIDC session
+principal. Session persistence and multi-instance invalidation policy must
+also be selected for shared deployments. Cross-tab session-expiration and
+account-switch notification is not implemented. Do not implement the BFF or a
+test-only authentication bypass until those decisions are approved.
+
+Shared bearer-token validation remains an API-only boundary; it is not a
+browser login implementation. The loopback-only synthetic JWK endpoint
+described in the integration report validates the resource-server JWT path
+only and must never be enabled in a production profile.
 
 ## Frontend
 
@@ -66,6 +95,7 @@ requires explicit deployment configuration:
 
 - `INVESTIQ_ALLOWED_ORIGINS` (comma-separated HTTPS origins)
 - `SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI`
+- `INVESTIQ_OIDC_AUDIENCE` (required API audience for shared-mode JWTs)
 
 Unsafe local binding, wildcard/non-local local origins, missing OIDC
 configuration, and unknown or conflicting security profiles cause startup to

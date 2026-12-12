@@ -73,9 +73,21 @@ public class SecurityDeploymentValidator implements InitializingBean {
             "spring.security.oauth2.resourceserver.jwt.issuer-uri",
             ""
         );
-        if (!"oidc".equals(mode) || !oidcEnabled || !isHttpsIssuer(issuer)) {
+        List<String> audiences = Binder.get(environment)
+            .bind(
+                "spring.security.oauth2.resourceserver.jwt.audiences",
+                Bindable.listOf(String.class)
+            )
+            .orElse(List.of());
+        boolean hasAudience = audiences.stream()
+            .anyMatch(audience -> audience != null && !audience.isBlank());
+        if (!"oidc".equals(mode)
+            || !oidcEnabled
+            || !isHttpsIssuer(issuer)
+            || !hasAudience) {
             throw new IllegalStateException(
-                "Shared mode requires OIDC enabled with an HTTPS JWT issuer URI."
+                "Shared mode requires OIDC enabled with an HTTPS JWT issuer URI "
+                    + "and at least one JWT audience."
             );
         }
     }

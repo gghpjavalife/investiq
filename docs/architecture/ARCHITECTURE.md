@@ -84,10 +84,22 @@ Secrets belong in environment variables or secret managers, never source
 control or browser state.
 
 The frontend provides Angular HttpClient and a reusable HTTP error interceptor.
-Application authentication initializes from a protected local session-status
-endpoint and stores only status/mode in Angular state. Local browser requests
-use the loopback backend URL and the configured frontend origin; no credentials
-or tokens enter NgRx or IndexedDB. Login remains optional in local mode.
+Application authentication initializes from the protected session endpoint
+and stores status, mode, and a non-secret verified storage scope in Angular
+state. The backend derives OIDC storage scope from verified issuer and subject
+claims; feature storage APIs cannot accept an account identifier. Local scope
+continues to use the existing `investiq-local` IndexedDB database and stores.
+Local browser requests use the loopback backend URL and configured frontend
+origin; no credentials or tokens enter NgRx or IndexedDB. Login remains
+optional in local mode.
+
+Shared mode currently exposes a stateless OAuth2 Resource Server API that
+accepts bearer JWTs; Angular does not implement OIDC login and does not attach
+bearer tokens. Browser-managed OIDC login/logout and a BFF session are not
+implemented. The current stateless, CSRF-disabled, non-cookie design conflicts
+with the requested HttpOnly-session-cookie/CSRF BFF flow. That flow requires a
+separate architecture decision before implementation; see
+`SECURITY_FOUNDATION.md`.
 Personal data uses an IndexedDB store interface with an external-free
 in-memory test implementation.
 

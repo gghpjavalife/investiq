@@ -286,3 +286,69 @@ passed both Spring regression tests and the live local browser smoke test.
 Shared deployment still requires the configured OIDC provider and a future
 Angular OIDC login flow; OIDC provider integration is intentionally not
 included in this task.
+
+## OIDC browser/BFF implementation assessment (2026-12-12)
+
+The existing shared profile is a stateless OAuth2 Resource Server. Its filter
+chain disables CSRF, sets `SessionCreationPolicy.STATELESS`, and allows CORS
+without credentials. No OAuth2 client dependency/registration, authorization
+callback, session cookie, login/logout route, or CSRF token flow exists.
+Angular initializes from `/api/v1/auth/session` but has no login flow or bearer
+token handler. Therefore the currently implemented shared bearer API cannot
+provide the requested browser BFF login without a material security
+architecture change.
+
+The BFF also changes the authenticated principal type: account-scope
+derivation currently accepts only a verified `JwtAuthenticationToken`, while
+an OAuth2 client session uses an OIDC user principal. A reviewed mapping is
+needed before using the OIDC subject for storage scope and server-side owner
+authorization. Session persistence, cookie attributes, CSRF configuration,
+logout/revocation, session expiration, and cross-tab session invalidation
+policies also require explicit design.
+
+The current Angular state and scope synchronization is per tab. A tab that
+has not reinitialized its session can retain stale in-memory state after
+another tab's identity changes; storage operations within that tab still
+reject a scope change once the tab's authentication state is updated. No
+cross-tab identity broadcast or session refresh was added because there is no
+backend browser session to revalidate.
+
+**No OIDC login/logout flow or mock authorization server was added.** A mock
+that skips JWT verification or stands in for browser session/CSRF behavior
+would not validate the requested security properties. The approved independent
+scope is the existing signed bearer-JWT resource-server path: it now requires
+configured issuer and audience and uses Spring's JWK signature validation.
+The integration test served a synthetic JWK set from a loopback-only
+test-server and signed tokens with ephemeral test RSA keys. This verifies the
+shared resource-server filter chain, but is not a complete OIDC provider:
+there was no discovery document, authorization-code endpoint, browser login,
+or real identity provider. No external service or production credential was
+used. The existing browser fixture validates storage scopes but does not
+exercise OIDC browser login.
+
+### Validation for this assessment
+
+- Backend `mvn clean verify`: **PASS**, 113 tests, 0 failures, 0 errors,
+  0 skipped; package completed successfully. New shared-mode tests cover a
+  valid signature, missing authentication, wrong issuer, wrong audience,
+  expired token, invalid signature, and distinct scopes for distinct verified
+  subjects. Local profile regression tests remain passing.
+- Angular `npm.cmd test -- --watch=false`: **PASS**, 26 test files and 62 tests.
+- Angular production `npm.cmd run build`: **PASS**.
+- `git diff --check`: **PASS**.
+- Playwright OIDC login/logout and session-cookie checks: **NOT RUN**; the
+  existing repository has no Playwright authentication suite and no BFF
+  session endpoints. The prior isolated Playwright test covered IndexedDB
+  scope separation only.
+
+### Remaining requirements before browser OIDC
+
+- Approve the BFF/session-cookie architecture and the persistence/invalidation
+  model for sessions.
+- Configure a real deployment issuer, audience, client registration, redirect
+  URIs, and secret-manager-backed client credentials; keep those values out of
+  source control and browser state.
+- Add CSRF-protected state-changing requests, OAuth2 callback/logout handling,
+  account-principal mapping, and owner-isolation tests.
+- Add an isolated, test-only signed OIDC/JWKS fixture and Playwright coverage
+  for login, logout, expiration, account switching, reload, and multiple tabs.
