@@ -9,13 +9,22 @@
   </nav>
     <span class="auth-status" role="status">
       @if (authenticationState().status === 'authenticated') {
-        API access active
+        {{ authenticationState().mode === 'oidc' ? 'Signed in' : 'Local access active' }}
       } @else if (authenticationState().status === 'checking') {
         Checking backend access…
+      } @else if (authenticationState().status === 'unauthenticated') {
+        Sign-in required
       } @else {
         Backend access unavailable
       }
     </span>
+    @if (authenticationState().mode === 'oidc') {
+      @if (authenticationState().status === 'authenticated') {
+        <button mat-button type="button" (click)="logout()">Sign out</button>
+      } @else if (authenticationState().status === 'unauthenticated') {
+        <button mat-button type="button" (click)="login()">Sign in</button>
+      }
+    }
 </mat-toolbar>
 <main class="app-content">
   @if (authenticationState().status === 'authenticated') {
@@ -24,9 +33,14 @@
     <p role="status">
       @if (authenticationState().status === 'checking') {
         Checking backend access…
+      } @else if (authenticationState().status === 'unauthenticated') {
+        Sign in through your organization to access InvestIQ.
       } @else {
         Backend access unavailable. Personal data remains hidden until authentication succeeds.
       }
     </p>
+  }
+  @if (authenticationState().error !== null) {
+    <p role="alert">{{ authenticationState().error }}</p>
   }
 </main>

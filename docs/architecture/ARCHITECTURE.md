@@ -68,40 +68,61 @@ and no production credentials or existing database were used.
 
 ## Step 4 security and local-first foundation
 
-The backend uses Spring Security in stateless API mode. The API and Actuator
-require authentication. The default local profile binds only to `127.0.0.1`
-and authenticates the single local user only when the request peer and `Host`
-are loopback and its `Origin` is explicitly allowlisted. Shared deployments
-must activate the `shared` profile with OIDC JWT, an HTTPS issuer, and explicit
-HTTPS frontend origins. Startup rejects unsafe profile or binding
-configuration. Local access uses no browser secret or cookie session; the
-loopback and browser-origin checks are its access-control boundary, not
-per-operating-system-user identity.
+Spring Security remains enabled. Local mode is a stateless, single-user
+experience bound to `127.0.0.1`, a loopback request peer and `Host`, and an
+exact allowlisted browser `Origin`. It requires no application login, secret,
+or session cookie. These checks are a local-machine trust boundary, not
+per-operating-system-user authentication.
 
-Backend infrastructure includes secure CORS, reusable `ApiResponse` and
-`ApiError` contracts, Bean Validation, and centralized exception handling.
-Secrets belong in environment variables or secret managers, never source
-control or browser state.
+Shared browser mode uses Spring Security OAuth2 Login and the Authorization
+Code flow with PKCE. Spring validates the OIDC response and retains authorized
+client credentials server-side in the authenticated session. Browser APIs
+authenticate through an HttpOnly, Secure session cookie; CSRF protection
+remains enabled for mutations. Login failure is returned as a generic frontend
+state, logout invalidates the application session, and session expiry is
+detected on the next session check or protected API response. OAuth tokens are
+never returned to Angular. `GET /api/v1/auth/session` reports status and a
+non-secret storage scope; the CSRF endpoint returns a session-bound CSRF value
+that Angular keeps only in service memory.
 
-The frontend provides Angular HttpClient and a reusable HTTP error interceptor.
-Application authentication initializes from the protected session endpoint
-and stores status, mode, and a non-secret verified storage scope in Angular
-state. The backend derives OIDC storage scope from verified issuer and subject
-claims; feature storage APIs cannot accept an account identifier. Local scope
-continues to use the existing `investiq-local` IndexedDB database and stores.
-Local browser requests use the loopback backend URL and configured frontend
-origin; no credentials or tokens enter NgRx or IndexedDB. Login remains
-optional in local mode.
+The shared browser chain authenticates `/api/**` and `/actuator/**`, except
+the narrowly scoped session/CSRF and OAuth protocol endpoints. Stateless
+bearer-JWT clients, when authorized, are isolated under
+`/api/non-browser/**`, with issuer, signature, expiry, and audience validation.
+They do not share the browser session chain. CORS uses explicit origins and
+credentials only; startup rejects unsafe production origins, callbacks,
+cookie policy, profiles, and missing OIDC configuration.
 
-Shared mode currently exposes a stateless OAuth2 Resource Server API that
-accepts bearer JWTs; Angular does not implement OIDC login and does not attach
-bearer tokens. Browser-managed OIDC login/logout and a BFF session are not
-implemented. The current stateless, CSRF-disabled, non-cookie design conflicts
-with the requested HttpOnly-session-cookie/CSRF BFF flow. That flow requires a
-separate architecture decision before implementation; see
-`SECURITY_FOUNDATION.md`.
-Personal data uses an IndexedDB store interface with an external-free
-in-memory test implementation.
+Verified identity scopes are derived server-side from OIDC issuer and subject.
+The same resolver supplies stable owner IDs to broker authorization state;
+broker OAuth remains separate from application login. Feature storage callers
+cannot provide an account identifier. Local scope continues using the existing
+`investiq-local` IndexedDB database without migration or deletion. Auth scope
+changes clear all NgRx feature state and devtools history, refresh other tabs
+through a token-free BroadcastChannel message, and discard stale API/storage
+operations.
+
+OIDC browser behavior is covered by a deterministic loopback-only test
+provider with ephemeral signing keys, discovery/JWKS, authorization code,
+PKCE, and negative ID-token cases. The test-only HTTP exception is available
+only with the `test` profile and explicit mock-provider flag, and is restricted
+to loopback URIs. Production shared mode requires HTTPS.
+
+The browser profile is not a security boundary between mutually untrusted
+same-origin scripts or users sharing a browser profile: IndexedDB databases
+are enumerable by same-origin JavaScript. No server-persisted owner-owned
+portfolio repository currently exists; future shared personal-data endpoints
+must enforce owner authorization using the verified owner resolver. Shared
+session storage is in-memory by default and is suitable only for a single
+backend instance until a durable, shared session store and revocation policy
+are selected. IdP single logout is not implemented; application logout clears
+the InvestIQ session only.
+
+Backend infrastructure also includes reusable `ApiResponse` and `ApiError`
+contracts, Bean Validation, and centralized exception handling. Secrets belong
+in environment variables or secret managers, never source control, NgRx,
+IndexedDB, browser storage, or logs. Personal data uses an IndexedDB store
+interface with an external-free in-memory test implementation.
 
 ## Step 5G broker integration boundary
 

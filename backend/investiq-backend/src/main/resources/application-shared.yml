@@ -3,10 +3,36 @@ investiq:
     mode: oidc
     oidc-enabled: true
     allowed-origins: "${INVESTIQ_ALLOWED_ORIGINS:}"
+    frontend-url: "${INVESTIQ_FRONTEND_URL:}"
+
+server:
+  servlet:
+    session:
+      timeout: 30m
+      tracking-modes: cookie
+      cookie:
+        name: INVESTIQSESSION
+        http-only: true
+        secure: true
+        same-site: "${INVESTIQ_SESSION_COOKIE_SAME_SITE:Lax}"
 
 spring:
   security:
     oauth2:
+      client:
+        registration:
+          investiq:
+            provider: investiq
+            client-id: "${INVESTIQ_OIDC_CLIENT_ID:}"
+            client-secret: "${INVESTIQ_OIDC_CLIENT_SECRET:}"
+            client-authentication-method: client_secret_basic
+            authorization-grant-type: authorization_code
+            redirect-uri: "${INVESTIQ_OIDC_REDIRECT_URI:}"
+            scope:
+              - openid
+        provider:
+          investiq:
+            issuer-uri: "${SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI:}"
       resourceserver:
         jwt:
           issuer-uri: "${SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI:}"

@@ -24,3 +24,8 @@ Additional rules:
 - Keep local IndexedDB state separate from backend shared market data.
 - Never store application secrets or user AI keys in NgRx or browser code.
 - Prefer existing patterns and reusable design tokens.
+- Preserve loopback-only, no-login local mode. Shared browser deployments use
+  Spring Security OAuth2 Login with server-managed sessions; browser code must
+  never receive OAuth tokens.
+- Keep bearer-token APIs separate from browser BFF endpoints and require
+  explicit server-side authorization for owner-scoped operations.

@@ -81,15 +81,106 @@ public class SecurityDeploymentValidator implements InitializingBean {
             .orElse(List.of());
         boolean hasAudience = audiences.stream()
             .anyMatch(audience -> audience != null && !audience.isBlank());
+        String clientId = environment.getProperty(
+            "spring.security.oauth2.client.registration.investiq.client-id",
+            ""
+        );
+        String clientSecret = environment.getProperty(
+            "spring.security.oauth2.client.registration.investiq.client-secret",
+            ""
+        );
+        String clientIssuer = environment.getProperty(
+            "spring.security.oauth2.client.provider.investiq.issuer-uri",
+            ""
+        );
+        String frontendUrl = environment.getProperty("investiq.security.frontend-url", "");
+        String redirectUri = environment.getProperty(
+            "spring.security.oauth2.client.registration.investiq.redirect-uri",
+            ""
+        );
+        boolean secureCookie = environment.getProperty(
+            "server.servlet.session.cookie.secure",
+            Boolean.class,
+            false
+        );
+        boolean httpOnlyCookie = environment.getProperty(
+            "server.servlet.session.cookie.http-only",
+            Boolean.class,
+            false
+        );
+        String sameSite = environment.getProperty(
+            "server.servlet.session.cookie.same-site",
+            ""
+        );
         if (!"oidc".equals(mode)
             || !oidcEnabled
-            || !isHttpsIssuer(issuer)
-            || !hasAudience) {
+            || !isValidSharedIssuer(issuer)
+            || !hasAudience
+            || clientId.isBlank()
+            || clientSecret.isBlank()
+            || !issuer.equals(clientIssuer)
+            || !isConfiguredFrontendUrl(frontendUrl)
+            || !isSecureOidcRedirectUri(redirectUri)
+            || !secureCookie
+            || !httpOnlyCookie
+            || !Set.of("lax", "strict", "none").contains(sameSite.toLowerCase(Locale.ROOT))) {
             throw new IllegalStateException(
                 "Shared mode requires OIDC enabled with an HTTPS JWT issuer URI "
-                    + "and at least one JWT audience."
+                    + "and a JWT audience, a configured confidential OIDC client, an approved "
+                    + "frontend URL, a fixed secure callback, and secure HttpOnly "
+                    + "session-cookie settings."
             );
         }
+    }
+
+    private boolean isValidSharedIssuer(String issuer) {
+        if (isHttpsIssuer(issuer)) {
+            return true;
+        }
+        if (!environment.acceptsProfiles(Profiles.of("test"))
+            || !environment.getProperty(
+                "investiq.security.mock-oidc-enabled",
+                Boolean.class,
+                false
+            )) {
+            return false;
+        }
+        URI uri = parseUri(issuer, "mock OIDC issuer URI");
+        return "http".equalsIgnoreCase(uri.getScheme())
+            && "127.0.0.1".equals(uri.getHost())
+            && uri.getPort() > 0
+            && uri.getUserInfo() == null
+            && uri.getQuery() == null
+            && uri.getFragment() == null
+            && (uri.getPath() == null || uri.getPath().isEmpty());
+    }
+
+    private boolean isConfiguredFrontendUrl(String frontendUrl) {
+        if (frontendUrl == null || frontendUrl.isBlank()) {
+            return false;
+        }
+        URI uri = parseUri(frontendUrl, "frontend URL");
+        String configuredOrigin = uri.getScheme() + "://" + uri.getAuthority();
+        return uri.getUserInfo() == null
+            && uri.getQuery() == null
+            && uri.getFragment() == null
+            && (uri.getPath() == null || uri.getPath().isEmpty())
+            && allowedOrigins.contains(configuredOrigin);
+    }
+
+    private boolean isSecureOidcRedirectUri(String redirectUri) {
+        if (redirectUri == null || redirectUri.isBlank()) {
+            return false;
+        }
+        URI uri = parseUri(redirectUri, "OIDC redirect URI");
+        boolean secureTransport = "https".equalsIgnoreCase(uri.getScheme())
+            || isTestLoopbackHttpUri(uri);
+        return secureTransport
+            && uri.getHost() != null
+            && uri.getUserInfo() == null
+            && uri.getQuery() == null
+            && uri.getFragment() == null
+            && "/login/oauth2/code/investiq".equals(uri.getPath());
     }
 
     private void validateOrigins(List<String> origins, boolean localProfile) {
@@ -110,12 +201,17 @@ public class SecurityDeploymentValidator implements InitializingBean {
                 ? ""
                 : uri.getScheme().toLowerCase(Locale.ROOT);
             boolean localHost = host != null && LOCAL_HOSTS.contains(host);
+            boolean testLoopbackOrigin = "http".equals(scheme)
+                && isTestLoopbackHttpUri(uri);
             boolean validScheme = localProfile
                 ? scheme.equals("http") || scheme.equals("https")
-                : scheme.equals("https");
+                : scheme.equals("https") || testLoopbackOrigin;
+            boolean validHost = localProfile
+                ? localHost
+                : !localHost || testLoopbackOrigin;
             if (!validScheme
                 || host == null
-                || (localProfile != localHost)
+                || !validHost
                 || uri.getUserInfo() != null
                 || uri.getQuery() != null
                 || uri.getFragment() != null
@@ -137,6 +233,22 @@ public class SecurityDeploymentValidator implements InitializingBean {
         return "https".equals(uri.getScheme())
             && uri.getHost() != null
             && uri.getUserInfo() == null
+            && uri.getFragment() == null;
+    }
+
+    private boolean isTestLoopbackHttpUri(URI uri) {
+        return environment.acceptsProfiles(Profiles.of("test"))
+            && environment.getProperty(
+                "investiq.security.mock-oidc-enabled",
+                Boolean.class,
+                false
+            )
+            && "http".equalsIgnoreCase(uri.getScheme())
+            && uri.getHost() != null
+            && LOCAL_HOSTS.contains(normalizedHost(uri.getHost()))
+            && uri.getPort() > 0
+            && uri.getUserInfo() == null
+            && uri.getQuery() == null
             && uri.getFragment() == null;
     }
 

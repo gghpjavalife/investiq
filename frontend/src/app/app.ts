@@ -3,13 +3,13 @@ import { MatButtonModule } from '@angular/material/button';
 import { MatToolbarModule } from '@angular/material/toolbar';
 import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { Store } from '@ngrx/store';
+import { StoreDevtools } from '@ngrx/store-devtools';
 import {
   AUTHENTICATION,
   AuthenticationStatus,
   PersonalDataScope
 } from './core/auth/authentication';
-import { clearMutualFundSummary } from './features/mutual-funds/store/mutual-funds.actions';
-import { clearPortfolio } from './features/portfolio/store/portfolio.actions';
+import { clearAuthenticationScopedState } from './core/auth/store/authentication.actions';
 
 @Component({
   imports: [MatButtonModule, MatToolbarModule, RouterLink, RouterLinkActive, RouterOutlet],
@@ -20,6 +20,7 @@ import { clearPortfolio } from './features/portfolio/store/portfolio.actions';
 export class App {
   private readonly authentication = inject(AUTHENTICATION);
   private readonly store = inject(Store);
+  private readonly devtools = inject(StoreDevtools, { optional: true });
   readonly authenticationState = this.authentication.state;
   private previousStorageScope = this.scopeKey(
     this.authentication.state().storageScope,
@@ -41,6 +42,14 @@ export class App {
     { label: 'Market Data', path: '/market-data' }
   ];
 
+  login(): void {
+    this.authentication.login();
+  }
+
+  logout(): Promise<void> {
+    return this.authentication.logout();
+  }
+
   constructor() {
     effect(() => {
       const state = this.authentication.state();
@@ -49,8 +58,8 @@ export class App {
         return;
       }
       this.previousStorageScope = nextScope;
-      this.store.dispatch(clearPortfolio());
-      this.store.dispatch(clearMutualFundSummary());
+      this.store.dispatch(clearAuthenticationScopedState());
+      this.devtools?.reset();
     });
   }
 

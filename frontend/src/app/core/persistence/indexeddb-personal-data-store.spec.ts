@@ -22,7 +22,14 @@ describe('IndexedDbPersonalDataStore', () => {
       status: 'authenticated',
       error: null
     });
-    return { state, initialize: async () => undefined };
+    return {
+      state,
+      initialize: async () => undefined,
+      login: () => undefined,
+      logout: async () => undefined,
+      csrfHeader: () => null,
+      markSessionExpired: () => undefined
+    };
   }
 
   function databaseFor(scope: PersonalDataScope): string {
@@ -233,7 +240,11 @@ describe('IndexedDbPersonalDataStore', () => {
     });
     const store = new IndexedDbPersonalDataStore({
       state,
-      initialize: async () => undefined
+      initialize: async () => undefined,
+      login: () => undefined,
+      logout: async () => undefined,
+      csrfHeader: () => null,
+      markSessionExpired: () => undefined
     });
 
     await expect(store.get('portfolio', 'holdings'))

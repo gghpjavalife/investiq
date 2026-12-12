@@ -129,9 +129,10 @@ subject. No production origin or pre-existing browser database was opened.
 This prevents accidental cross-account reads through application storage
 APIs; it is not protection against malicious same-origin JavaScript, which can
 open any IndexedDB database for the origin. Users sharing one browser profile
-also share origin storage. Local mode remains single-user. The Angular OIDC
-login flow is not implemented, so shared-account browser login and
-end-to-end account switching remain unverified.
+also share origin storage. Local mode remains single-user. This earlier
+storage-only validation preceded the BFF implementation; end-to-end shared
+login and cross-tab account switching are verified in the current BFF results
+below.
 
 ### Account-scope regression validation (2026-12-12)
 
@@ -196,17 +197,21 @@ previously characterized reference behavior and the Java regression coverage.
 - Spring Security requires authentication for `/api/**` and `/actuator/**`.
   The default local profile binds to `127.0.0.1` and authenticates a
   credential-free local principal only when the peer address and `Host` are
-  loopback and the request `Origin` is allowlisted. The protected
-  `GET /api/v1/auth/session` returns `local` for the fixed local identity or an
-  opaque scope derived server-side from a verified OIDC JWT issuer and
-  subject. Angular validates the scope and stores no credentials or tokens.
-  Shared mode requires
-  OIDC JWT, an HTTPS issuer, and explicit HTTPS origins. The Angular OIDC login
-  provider is not implemented yet.
+  loopback and the request `Origin` is allowlisted. `GET /api/v1/auth/session`
+  preserves local mode and returns an opaque shared storage scope derived
+  server-side from verified OIDC issuer and subject claims. Shared browser
+  mode uses Spring OAuth2 Login with Authorization Code + PKCE, a backend
+  session, HttpOnly Secure cookie, CSRF-protected mutations, login/logout, and
+  session-expiration handling. Angular never receives OAuth tokens.
+- Shared bearer-token validation remains separate under
+  `/api/non-browser/**`; JWT signature, issuer, expiration, and audience are
+  validated there. Broker OAuth remains a separate provider flow. Broker state
+  ownership now uses the verified stable owner resolver rather than a mutable
+  display name.
 - Unsafe local network binding, non-local origins, missing OIDC configuration,
   and unknown/conflicting security profiles fail application startup.
-  `/api/**` and `/actuator/**` remain authenticated and no sensitive endpoint
-  was changed to `permitAll`.
+  Protected business routes remain authenticated. Only OAuth protocol routes
+  and the session/CSRF status endpoints are anonymous.
 - Local access is an equivalent loopback-and-origin access control, not
   per-operating-system-user authentication. The local machine is the trust
   boundary. Local personal data remains shared by the single local identity.
@@ -281,74 +286,100 @@ service is contacted.
 
 ## Integration recommendation
 
-The local security design, browser-origin/API flow, and read-only API access
-passed both Spring regression tests and the live local browser smoke test.
-Shared deployment still requires the configured OIDC provider and a future
-Angular OIDC login flow; OIDC provider integration is intentionally not
-included in this task.
+The local no-login path remains loopback- and origin-bound. Shared browser BFF
+behavior is implemented and verified against a deterministic local OIDC
+provider in backend tests and the integrated Chromium browser. Shared
+production readiness is **PARTIAL** until a real provider registration,
+secret-managed client credentials, HTTPS origins/callback, durable shared
+session strategy, IdP logout policy, and owner checks for any future
+server-persisted personal resources are established.
 
-## OIDC browser/BFF implementation assessment (2026-12-12)
+## Shared BFF authentication implementation and validation (2026-12-12)
 
-The existing shared profile is a stateless OAuth2 Resource Server. Its filter
-chain disables CSRF, sets `SessionCreationPolicy.STATELESS`, and allows CORS
-without credentials. No OAuth2 client dependency/registration, authorization
-callback, session cookie, login/logout route, or CSRF token flow exists.
-Angular initializes from `/api/v1/auth/session` but has no login flow or bearer
-token handler. Therefore the currently implemented shared bearer API cannot
-provide the requested browser BFF login without a material security
-architecture change.
+The approved shared-browser architecture is Spring Security OAuth2 Login with
+Authorization Code + PKCE, verified OIDC identity, server-held authorized
+client credentials, and a backend-managed HttpSession. Browser APIs use the
+HttpOnly, Secure `INVESTIQSESSION` cookie; CSRF remains enabled for mutations.
+Local mode remains the existing loopback-only, no-login flow. Stateless bearer
+JWT clients are isolated under `/api/non-browser/**`.
 
-The BFF also changes the authenticated principal type: account-scope
-derivation currently accepts only a verified `JwtAuthenticationToken`, while
-an OAuth2 client session uses an OIDC user principal. A reviewed mapping is
-needed before using the OIDC subject for storage scope and server-side owner
-authorization. Session persistence, cookie attributes, CSRF configuration,
-logout/revocation, session expiration, and cross-tab session invalidation
-policies also require explicit design.
+The frontend now supports shared login/logout, session initialization,
+unauthenticated/error states, in-memory CSRF headers, 401 expiration handling,
+and token-free cross-tab session refresh. NgRx feature state and devtools
+history reset when the verified scope changes; stale API responses are
+discarded. IndexedDB retains the existing local database and uses opaque,
+backend-derived account scope for shared users. The backend broker controller
+uses the verified issuer/subject resolver as its owner ID; broker OAuth remains
+separate from application authentication.
 
-The current Angular state and scope synchronization is per tab. A tab that
-has not reinitialized its session can retain stale in-memory state after
-another tab's identity changes; storage operations within that tab still
-reject a scope change once the tab's authentication state is updated. No
-cross-tab identity broadcast or session refresh was added because there is no
-backend browser session to revalidate.
+The test-only provider is bound exclusively to `127.0.0.1`, uses ephemeral RSA
+keys, serves OIDC discovery/JWKS, issues signed ID tokens, checks client
+authentication and PKCE verifier, and has no external-network dependencies.
+HTTP is accepted only when the explicit `test` profile and mock-provider flag
+are both set, and only for loopback issuer/frontend/callback URIs. Production
+shared mode continues to require HTTPS. No real provider credentials, external
+OIDC provider, Turso, broker, AI, or market-data service was used.
 
-**No OIDC login/logout flow or mock authorization server was added.** A mock
-that skips JWT verification or stands in for browser session/CSRF behavior
-would not validate the requested security properties. The approved independent
-scope is the existing signed bearer-JWT resource-server path: it now requires
-configured issuer and audience and uses Spring's JWK signature validation.
-The integration test served a synthetic JWK set from a loopback-only
-test-server and signed tokens with ephemeral test RSA keys. This verifies the
-shared resource-server filter chain, but is not a complete OIDC provider:
-there was no discovery document, authorization-code endpoint, browser login,
-or real identity provider. No external service or production credential was
-used. The existing browser fixture validates storage scopes but does not
-exercise OIDC browser login.
+### Browser/API evidence
 
-### Validation for this assessment
+The test backend used the isolated in-memory H2 database and listened only on
+`127.0.0.1:8080`; Angular served at `127.0.0.1:4200`. The mock OIDC provider
+used a separate ephemeral loopback port. The manual Chromium smoke used only
+synthetic accounts.
 
-- Backend `mvn clean verify`: **PASS**, 113 tests, 0 failures, 0 errors,
-  0 skipped; package completed successfully. New shared-mode tests cover a
-  valid signature, missing authentication, wrong issuer, wrong audience,
-  expired token, invalid signature, and distinct scopes for distinct verified
-  subjects. Local profile regression tests remain passing.
-- Angular `npm.cmd test -- --watch=false`: **PASS**, 26 test files and 62 tests.
-- Angular production `npm.cmd run build`: **PASS**.
-- `git diff --check`: **PASS**.
-- Playwright OIDC login/logout and session-cookie checks: **NOT RUN**; the
-  existing repository has no Playwright authentication suite and no BFF
-  session endpoints. The prior isolated Playwright test covered IndexedDB
-  scope separation only.
+| Check | Result |
+| --- | --- |
+| Anonymous session handshake | **PASS**; `GET /api/v1/auth/session` returned HTTP 200 with `authenticated=false`, `mode=oidc`. |
+| Authorization initiation and callback | **PASS**; backend initiation returned a redirect, the provider issued a code after validating S256 PKCE, and the callback returned the browser to the Angular origin. |
+| Authenticated session and scope | **PASS**; browser `GET /api/v1/auth/session` returned HTTP 200, `authenticated=true`, and an opaque `account-<sha256>` scope. |
+| CSRF handshake | **PASS**; browser `GET /api/v1/auth/csrf` returned HTTP 200 with `X-CSRF-TOKEN`; Angular logout succeeded using the in-memory token. |
+| Session cookie | **PASS**; response header was `INVESTIQSESSION` with `Path=/; Secure; HttpOnly; SameSite=Lax`. The browser's `document.cookie` exposed no cookie. The cookie value was not recorded. |
+| Protected API behavior | **PASS**; authenticated owner-scope read succeeded in MockMvc. After logout, browser session status was false and protected `GET /api/v1/market-data/status` returned HTTP 401. |
+| Logout and cross-tab change | **PASS**; logout returned the app to sign-in. A second tab signed in as another synthetic account; the first tab revalidated the changed shared session, and logout there propagated to the other tab. |
+| Browser storage/token exposure | **PASS**; localStorage and sessionStorage key lists were empty. OAuth access/ID tokens were not returned to Angular; the only client-held secret-like value was the transient CSRF token in service memory. |
+| Untrusted Origin | **PASS**; the Spring CORS integration test rejected an untrusted Origin with HTTP 403 and emitted no allow-origin header. |
 
-### Remaining requirements before browser OIDC
+### Security regression coverage
 
-- Approve the BFF/session-cookie architecture and the persistence/invalidation
-  model for sessions.
-- Configure a real deployment issuer, audience, client registration, redirect
-  URIs, and secret-manager-backed client credentials; keep those values out of
-  source control and browser state.
-- Add CSRF-protected state-changing requests, OAuth2 callback/logout handling,
-  account-principal mapping, and owner-isolation tests.
-- Add an isolated, test-only signed OIDC/JWKS fixture and Playwright coverage
-  for login, logout, expiration, account switching, reload, and multiple tabs.
+The loopback OIDC integration suite verifies successful login, valid issuer
+and client audience, signature validation, PKCE, invalid issuer, invalid
+audience, invalid signature, expired ID token, tampered state, unauthenticated
+API rejection, CSRF rejection/acceptance, logout/session invalidation, distinct
+verified account scopes, and trusted-origin CORS. Separate tests retain
+resource-server JWT audience/signature coverage and verify that mutable
+display-name changes do not change the resolved owner ID.
+
+### Remaining limitations and production requirements
+
+- The default servlet session store is in-memory and single-instance. Shared
+  multi-instance deployment requires a durable session store, revocation and
+  invalidation policy, secure TLS termination, and operational cookie settings.
+- The configured `SameSite` default is `Lax`; use `None` only when a genuinely
+  cross-site frontend/API deployment requires it and HTTPS is enforced.
+- Application logout invalidates the InvestIQ session but does not terminate
+  the identity provider's SSO session.
+- Current backend personal-data calculations are stateless. The broker OAuth
+  state uses the verified owner ID but remains in-memory; production broker
+  OAuth/token storage must remain disabled until encrypted durable storage and
+  atomic owner-scoped state are provided. Future persisted personal APIs must
+  enforce owner authorization server-side.
+- IndexedDB account databases prevent accidental application-level mixing,
+  not malicious same-origin access or inspection by another user sharing the
+  same browser profile.
+- Mock-provider tests do not establish production IdP readiness. A real issuer,
+  client registration, HTTPS redirect URI, approved origins, client secret
+  delivery, monitoring, and session operations remain deployment requirements.
+
+### Validation results
+
+- Maven `clean verify`: **PASS**; 120 tests, 0 failures, 0 errors, 0 skipped.
+- Angular unit tests: **PASS**; 27 test files and 67 tests.
+- Angular production build: **PASS**.
+- Playwright Chromium browser authentication smoke: **PASS** for the synthetic
+  loopback OIDC flow, session cookie, CSRF, logout, cross-tab account switching,
+  token non-exposure, and protected API behavior.
+- `git diff --check`: **PASS** after removing an extra blank line at EOF.
+
+Overall readiness: **PARTIAL**. Mock OIDC validation is not a substitute for
+real provider registration and production operational requirements listed
+above. No changes were committed or pushed.

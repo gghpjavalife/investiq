@@ -11,9 +11,15 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
+import org.springframework.security.oauth2.client.web.DefaultOAuth2AuthorizationRequestResolver;
+import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequestCustomizers;
+import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequestResolver;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.LoginUrlAuthenticationEntryPoint;
 import org.springframework.security.web.authentication.AnonymousAuthenticationFilter;
 import org.springframework.security.web.authentication.HttpStatusEntryPoint;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
@@ -21,8 +27,10 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 @Configuration
 public class SecurityConfig {
     private final List<String> allowedOrigins;
+    private final Environment environment;
 
     public SecurityConfig(Environment environment) {
+        this.environment = environment;
         this.allowedOrigins = Binder.get(environment)
             .bind("investiq.security.allowed-origins", Bindable.listOf(String.class))
             .orElse(List.of());
@@ -43,15 +51,88 @@ public class SecurityConfig {
 
     @Bean
     @Profile("shared")
-    SecurityFilterChain oidcSecurityFilterChain(HttpSecurity http) throws Exception {
-        return buildFilterChain(http)
+    @org.springframework.core.annotation.Order(1)
+    SecurityFilterChain nonBrowserJwtFilterChain(HttpSecurity http) throws Exception {
+        return http
+            .securityMatcher("/api/non-browser/**")
+            .cors(Customizer.withDefaults())
+            .csrf(csrf -> csrf.disable())
+            .sessionManagement(session ->
+                session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+            .authorizeHttpRequests(authorize -> authorize
+                .anyRequest().authenticated())
             .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults()))
             .build();
     }
 
+    @Bean
+    @Profile("shared")
+    @org.springframework.core.annotation.Order(2)
+    SecurityFilterChain sharedBrowserSecurityFilterChain(
+        HttpSecurity http,
+        OAuth2AuthorizationRequestResolver authorizationRequestResolver,
+        @org.springframework.beans.factory.annotation.Value("${investiq.security.frontend-url}")
+        String frontendUrl
+    ) throws Exception {
+        String failureUrl = frontendUrl + "?auth=failed";
+        return http
+            .cors(Customizer.withDefaults())
+            .csrf(Customizer.withDefaults())
+            .sessionManagement(session -> session
+                .sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED)
+                .sessionFixation(fixation -> fixation.migrateSession()))
+            .authorizeHttpRequests(authorize -> authorize
+                .requestMatchers("/error", "/oauth2/**", "/login/**").permitAll()
+                .requestMatchers(
+                    "/api/v1/auth/session",
+                    "/api/v1/auth/csrf"
+                ).permitAll()
+                .requestMatchers("/actuator/**", "/api/**").authenticated()
+                .anyRequest().denyAll())
+            .exceptionHandling(exceptions -> exceptions
+                .defaultAuthenticationEntryPointFor(
+                    new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED),
+                    PathPatternRequestMatcher.withDefaults().matcher("/api/**")
+                )
+                .defaultAuthenticationEntryPointFor(
+                    new LoginUrlAuthenticationEntryPoint("/oauth2/authorization/investiq"),
+                    PathPatternRequestMatcher.withDefaults().matcher("/**")
+                ))
+            .oauth2Login(login -> login
+                .authorizationEndpoint(endpoint -> endpoint
+                    .authorizationRequestResolver(authorizationRequestResolver))
+                .defaultSuccessUrl(frontendUrl, true)
+                .failureHandler((request, response, exception) ->
+                    response.sendRedirect(failureUrl)))
+            .oauth2Client(Customizer.withDefaults())
+            .logout(logout -> logout
+                .logoutUrl("/api/v1/auth/logout")
+                .invalidateHttpSession(true)
+                .clearAuthentication(true)
+                .deleteCookies("INVESTIQSESSION")
+                .logoutSuccessHandler((request, response, authentication) ->
+                    response.setStatus(HttpStatus.NO_CONTENT.value())))
+            .build();
+    }
+
+    @Bean
+    @Profile("shared")
+    OAuth2AuthorizationRequestResolver oidcAuthorizationRequestResolver(
+        ClientRegistrationRepository clientRegistrationRepository
+    ) {
+        var resolver = new DefaultOAuth2AuthorizationRequestResolver(
+            clientRegistrationRepository,
+            "/oauth2/authorization"
+        );
+        resolver.setAuthorizationRequestCustomizer(
+            OAuth2AuthorizationRequestCustomizers.withPkce()
+        );
+        return resolver;
+    }
+
     private HttpSecurity buildFilterChain(HttpSecurity http) throws Exception {
         return http
-            .cors(cors -> cors.configurationSource(corsConfigurationSource()))
+            .cors(Customizer.withDefaults())
             .csrf(csrf -> csrf.disable())
             .sessionManagement(session ->
                 session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -64,16 +145,35 @@ public class SecurityConfig {
 
     @Bean
     CorsConfigurationSource corsConfigurationSource() {
+        UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+        boolean shared = environment.acceptsProfiles(org.springframework.core.env.Profiles.of("shared"));
+        CorsConfiguration browser = configuration(
+            true,
+            shared
+                ? List.of("Content-Type", "Accept", "X-CSRF-TOKEN")
+                : List.of("Authorization", "Content-Type", "Accept")
+        );
+        if (shared) {
+            source.registerCorsConfiguration(
+                "/api/non-browser/**",
+                configuration(false, List.of("Authorization", "Content-Type", "Accept"))
+            );
+        }
+        source.registerCorsConfiguration("/api/**", browser);
+        return source;
+    }
+
+    private CorsConfiguration configuration(
+        boolean allowCredentials,
+        List<String> allowedHeaders
+    ) {
         CorsConfiguration configuration = new CorsConfiguration();
         configuration.setAllowedOrigins(allowedOrigins);
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept"));
+        configuration.setAllowedHeaders(allowedHeaders);
         configuration.setExposedHeaders(List.of("X-Correlation-ID"));
-        configuration.setAllowCredentials(false);
+        configuration.setAllowCredentials(allowCredentials);
         configuration.setMaxAge(3600L);
-
-        UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
-        source.registerCorsConfiguration("/api/**", configuration);
-        return source;
+        return configuration;
     }
 }

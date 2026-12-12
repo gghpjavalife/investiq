@@ -18,6 +18,7 @@ import {
 } from './core/auth/authentication';
 import { PERSONAL_DATA_STORE } from './core/persistence/personal-data-store';
 import { IndexedDbPersonalDataStore } from './core/persistence/indexeddb-personal-data-store';
+import { clearAuthenticationScopedStateMetaReducer } from './core/auth/store/authentication.meta-reducer';
 import { portfolioReducer } from './features/portfolio/store/portfolio.reducer';
 import { PortfolioEffects } from './features/portfolio/store/portfolio.effects';
 import { PortfolioApiService } from './features/portfolio/service/portfolio-api.service';
@@ -60,15 +61,18 @@ export const appConfig: ApplicationConfig = {
     ApplicationAuthenticationService,
     IndexedDbPersonalDataStore,
     { provide: PERSONAL_DATA_STORE, useExisting: IndexedDbPersonalDataStore },
-    provideStore({
-      portfolio: portfolioReducer,
-      equityScanner: equityScannerReducer,
-      risk: riskReducer,
-      trading: tradingReducer,
-      brokers: brokersReducer,
-      intelligence: intelligenceReducer,
-      mutualFunds: mutualFundsReducer
-    }),
+    provideStore(
+      {
+        portfolio: portfolioReducer,
+        equityScanner: equityScannerReducer,
+        risk: riskReducer,
+        trading: tradingReducer,
+        brokers: brokersReducer,
+        intelligence: intelligenceReducer,
+        mutualFunds: mutualFundsReducer
+      },
+      { metaReducers: [clearAuthenticationScopedStateMetaReducer] }
+    ),
     provideEffects([
       PortfolioEffects,
       EquityScannerEffects,

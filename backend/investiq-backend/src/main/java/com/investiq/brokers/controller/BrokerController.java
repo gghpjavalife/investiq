@@ -8,6 +8,7 @@ import com.investiq.brokers.model.BrokerSyncResponse;
 import com.investiq.brokers.service.BrokerAdapterRegistry;
 import com.investiq.brokers.service.BrokerIntegrationService;
 import com.investiq.brokers.service.BrokerOAuthService;
+import com.investiq.security.AuthenticatedOwnerResolver;
 import com.investiq.shared.dto.ApiResponse;
 import java.util.List;
 import org.springframework.security.core.Authentication;
@@ -24,15 +25,18 @@ public class BrokerController {
     private final BrokerAdapterRegistry adapters;
     private final BrokerOAuthService oauth;
     private final BrokerIntegrationService integration;
+    private final AuthenticatedOwnerResolver owners;
 
     public BrokerController(
         BrokerAdapterRegistry adapters,
         BrokerOAuthService oauth,
-        BrokerIntegrationService integration
+        BrokerIntegrationService integration,
+        AuthenticatedOwnerResolver owners
     ) {
         this.adapters = adapters;
         this.oauth = oauth;
         this.integration = integration;
+        this.owners = owners;
     }
 
     @GetMapping
@@ -45,7 +49,7 @@ public class BrokerController {
         @PathVariable BrokerId broker,
         Authentication authentication
     ) {
-        return ApiResponse.success(oauth.initiate(broker, authentication.getName()));
+        return ApiResponse.success(oauth.initiate(broker, owners.resolve(authentication)));
     }
 
     @GetMapping("/{broker}/oauth/callback")
@@ -57,7 +61,7 @@ public class BrokerController {
         Authentication authentication
     ) {
         return ApiResponse.success(
-            oauth.complete(broker, authentication.getName(), state, code, error)
+            oauth.complete(broker, owners.resolve(authentication), state, code, error)
         );
     }
 
@@ -66,6 +70,6 @@ public class BrokerController {
         @PathVariable BrokerId broker,
         Authentication authentication
     ) {
-        return ApiResponse.success(integration.sync(authentication.getName(), broker));
+        return ApiResponse.success(integration.sync(owners.resolve(authentication), broker));
     }
 }

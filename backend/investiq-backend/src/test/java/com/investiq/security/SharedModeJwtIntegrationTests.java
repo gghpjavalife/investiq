@@ -25,8 +25,16 @@ import java.util.concurrent.Executors;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.oauth2.client.registration.ClientRegistration;
+import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
+import org.springframework.security.oauth2.client.registration.InMemoryClientRegistrationRepository;
+import org.springframework.security.oauth2.core.AuthorizationGrantType;
 import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.security.oauth2.jwt.JwsHeader;
 import org.springframework.security.oauth2.jwt.JwtClaimsSet;
@@ -38,16 +46,28 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 
 @SpringBootTest(properties = {
     "server.address=127.0.0.1",
     "server.port=0",
     "investiq.security.allowed-origins[0]=https://app.test",
+    "investiq.security.frontend-url=https://app.test",
     "spring.security.oauth2.resourceserver.jwt.issuer-uri=https://issuer.test",
-    "spring.security.oauth2.resourceserver.jwt.audiences[0]=investiq-test-api"
+    "spring.security.oauth2.resourceserver.jwt.audiences[0]=investiq-test-api",
+    "spring.security.oauth2.client.registration.investiq.client-id=synthetic-client",
+    "spring.security.oauth2.client.registration.investiq.client-secret=synthetic-test-secret",
+    "spring.security.oauth2.client.registration.investiq.redirect-uri=https://api.test/login/oauth2/code/investiq",
+    "spring.security.oauth2.client.provider.investiq.issuer-uri=https://issuer.test",
+    "server.servlet.session.cookie.secure=true",
+    "server.servlet.session.cookie.http-only=true",
+    "server.servlet.session.cookie.same-site=Lax"
 })
 @ActiveProfiles("shared")
 @AutoConfigureMockMvc
+@Import(SharedModeJwtIntegrationTests.TestBeans.class)
 class SharedModeJwtIntegrationTests {
     private static final String ISSUER = "https://issuer.test";
     private static final String AUDIENCE = "investiq-test-api";
@@ -106,7 +126,7 @@ class SharedModeJwtIntegrationTests {
 
     @Test
     void acceptsValidSignedTokenAndReturnsOpaqueVerifiedAccountScope() throws Exception {
-        mockMvc.perform(get("/api/v1/auth/session")
+        mockMvc.perform(get("/api/non-browser/test/scope")
                 .header("Authorization", "Bearer " + token(
                     SIGNING_KEY,
                     ISSUER,
@@ -115,16 +135,14 @@ class SharedModeJwtIntegrationTests {
                     Instant.now().plusSeconds(300)
                 )))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.authenticated").value(true))
-            .andExpect(jsonPath("$.data.mode").value("oidc"))
-            .andExpect(jsonPath("$.data.storageScope")
+            .andExpect(jsonPath("$.storageScope")
                 .value(matchesPattern("account-[a-f0-9]{64}")))
             .andExpect(header().doesNotExist("Set-Cookie"));
     }
 
     @Test
     void rejectsMissingAuthentication() throws Exception {
-        mockMvc.perform(get("/api/v1/auth/session"))
+        mockMvc.perform(get("/api/non-browser/test/scope"))
             .andExpect(status().isUnauthorized());
     }
 
@@ -181,7 +199,7 @@ class SharedModeJwtIntegrationTests {
     }
 
     private String storageScope(String subject) throws Exception {
-        MvcResult result = mockMvc.perform(get("/api/v1/auth/session")
+        MvcResult result = mockMvc.perform(get("/api/non-browser/test/scope")
                 .header("Authorization", "Bearer " + token(
                     SIGNING_KEY,
                     ISSUER,
@@ -193,14 +211,57 @@ class SharedModeJwtIntegrationTests {
             .andReturn();
         return com.jayway.jsonpath.JsonPath.read(
             result.getResponse().getContentAsString(),
-            "$.data.storageScope"
+            "$.storageScope"
         );
     }
 
     private void assertUnauthorized(String token) throws Exception {
-        mockMvc.perform(get("/api/v1/auth/session")
+        mockMvc.perform(get("/api/non-browser/test/scope")
                 .header("Authorization", "Bearer " + token))
             .andExpect(status().isUnauthorized());
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class TestBeans {
+        @Bean
+        ClientRegistrationRepository clientRegistrationRepository() {
+            ClientRegistration testClient = ClientRegistration
+                .withRegistrationId("investiq")
+                .clientId("synthetic-client")
+                .clientSecret("synthetic-test-secret")
+                .clientAuthenticationMethod(
+                    org.springframework.security.oauth2.core.ClientAuthenticationMethod.CLIENT_SECRET_BASIC
+                )
+                .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
+                .redirectUri("https://api.test/login/oauth2/code/investiq")
+                .scope("openid")
+                .authorizationUri("https://issuer.test/authorize")
+                .tokenUri("https://issuer.test/token")
+                .userInfoUri("https://issuer.test/userinfo")
+                .userNameAttributeName("sub")
+                .jwkSetUri("https://issuer.test/jwks")
+                .issuerUri("https://issuer.test")
+                .clientName("Synthetic test client")
+                .build();
+            return new InMemoryClientRegistrationRepository(testClient);
+        }
+
+        @Bean
+        TestMachineApi testMachineApi() {
+            return new TestMachineApi();
+        }
+    }
+
+    @RestController
+    @RequestMapping("/api/non-browser/test")
+    static class TestMachineApi {
+        @GetMapping("/scope")
+        public java.util.Map<String, String> scope(Authentication authentication) {
+            return java.util.Map.of(
+                "storageScope",
+                AuthenticationStorageScope.resolve("oidc", authentication)
+            );
+        }
     }
 
     private static String token(

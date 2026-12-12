@@ -9,11 +9,15 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationContext;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.test.context.support.WithMockUser;
+import org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors;
+import org.springframework.security.web.authentication.preauth.PreAuthenticatedAuthenticationToken;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 
@@ -132,14 +136,13 @@ class InvestiqBackendApplicationTests {
     }
 
     @Test
-    @WithMockUser(username = "broker-owner")
     void brokerCapabilityAndOauthContractsAreReadOnlyAndUserScoped() throws Exception {
-        mockMvc.perform(get("/api/v1/brokers"))
+        mockMvc.perform(localUserRequest(get("/api/v1/brokers")))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.length()").value(5))
             .andExpect(jsonPath("$.data[0].capabilities").isArray());
 
-        String state = mockMvc.perform(post("/api/v1/brokers/UPSTOX/connect"))
+        String state = mockMvc.perform(localUserRequest(post("/api/v1/brokers/UPSTOX/connect")))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.status").value("CONNECTING"))
             .andReturn()
@@ -147,15 +150,34 @@ class InvestiqBackendApplicationTests {
             .getContentAsString();
         String oauthState = com.jayway.jsonpath.JsonPath.read(state, "$.data.state");
 
-        mockMvc.perform(get("/api/v1/brokers/UPSTOX/oauth/callback")
+        mockMvc.perform(localUserRequest(get("/api/v1/brokers/UPSTOX/oauth/callback"))
                 .param("state", oauthState)
                 .param("code", "fixture-authorization-code"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.status").value("ACCEPTED_EXCHANGE_DEFERRED"));
 
-        mockMvc.perform(post("/api/v1/brokers/UPSTOX/sync"))
+        mockMvc.perform(localUserRequest(post("/api/v1/brokers/UPSTOX/sync")))
             .andExpect(status().isServiceUnavailable())
             .andExpect(jsonPath("$.code").value("BROKER_INTEGRATION_UNAVAILABLE"));
+    }
+
+    private MockHttpServletRequestBuilder localUserRequest(
+        MockHttpServletRequestBuilder request
+    ) {
+        return request
+            .with(SecurityMockMvcRequestPostProcessors.authentication(
+                new PreAuthenticatedAuthenticationToken(
+                    "local-user",
+                    "local-user",
+                    AuthorityUtils.createAuthorityList("ROLE_USER")
+                )
+            ))
+            .with(mockRequest -> {
+                mockRequest.setRemoteAddr("127.0.0.1");
+                return mockRequest;
+            })
+            .header("Host", "127.0.0.1:8080")
+            .header("Origin", "http://localhost:4200");
     }
 
     @Test

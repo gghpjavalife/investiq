@@ -56,7 +56,30 @@ class SecurityDeploymentValidatorTests {
             .withProperty(
                 "spring.security.oauth2.resourceserver.jwt.audiences[0]",
                 "investiq-api"
-            );
+            )
+            .withProperty(
+                "spring.security.oauth2.client.registration.investiq.client-id",
+                "synthetic-client"
+            )
+            .withProperty(
+                "spring.security.oauth2.client.registration.investiq.client-secret",
+                "test-only-secret"
+            )
+            .withProperty(
+                "spring.security.oauth2.client.provider.investiq.issuer-uri",
+                "https://identity.example.com/issuer"
+            )
+            .withProperty(
+                "investiq.security.frontend-url",
+                "https://investiq.example.com"
+            )
+            .withProperty(
+                "spring.security.oauth2.client.registration.investiq.redirect-uri",
+                "https://api.investiq.example.com/login/oauth2/code/investiq"
+            )
+            .withProperty("server.servlet.session.cookie.secure", "true")
+            .withProperty("server.servlet.session.cookie.http-only", "true")
+            .withProperty("server.servlet.session.cookie.same-site", "Lax");
 
         assertThatCode(() -> new SecurityDeploymentValidator(environment)
             .validateDeployment()).doesNotThrowAnyException();
@@ -68,7 +91,7 @@ class SecurityDeploymentValidatorTests {
         assertThatThrownBy(() -> new SecurityDeploymentValidator(environment)
             .validateDeployment())
             .isInstanceOf(IllegalStateException.class)
-            .hasMessageContaining("shared security profile");
+            .hasMessageContaining("approved frontend URL");
 
         MockEnvironment missingIssuer = environment("shared")
             .withProperty("investiq.security.mode", "oidc")
@@ -102,6 +125,71 @@ class SecurityDeploymentValidatorTests {
             .validateDeployment())
             .isInstanceOf(IllegalStateException.class)
             .hasMessageContaining("exactly one supported security profile");
+    }
+
+    @Test
+    void acceptsInsecureOidcTransportOnlyForExplicitLoopbackTestProvider() {
+        MockEnvironment loopbackTest = testOidcEnvironment(
+            "shared",
+            "test",
+            "http://127.0.0.1:12345",
+            "http://127.0.0.1:4200",
+            "http://127.0.0.1:8080/login/oauth2/code/investiq"
+        );
+        assertThatCode(() -> new SecurityDeploymentValidator(loopbackTest)
+            .validateDeployment()).doesNotThrowAnyException();
+
+        loopbackTest.setActiveProfiles("shared");
+        assertThatThrownBy(() -> new SecurityDeploymentValidator(loopbackTest)
+            .validateDeployment())
+            .isInstanceOf(IllegalStateException.class);
+
+        MockEnvironment remoteTestIssuer = testOidcEnvironment(
+            "shared",
+            "test",
+            "http://identity.example.test:12345",
+            "http://127.0.0.1:4200",
+            "http://127.0.0.1:8080/login/oauth2/code/investiq"
+        );
+        assertThatThrownBy(() -> new SecurityDeploymentValidator(remoteTestIssuer)
+            .validateDeployment())
+            .isInstanceOf(IllegalStateException.class);
+    }
+
+    private MockEnvironment testOidcEnvironment(
+        String firstProfile,
+        String secondProfile,
+        String issuer,
+        String frontendUrl,
+        String redirectUri
+    ) {
+        return environment(firstProfile, secondProfile)
+            .withProperty("investiq.security.mode", "oidc")
+            .withProperty("investiq.security.oidc-enabled", "true")
+            .withProperty("investiq.security.mock-oidc-enabled", "true")
+            .withProperty("investiq.security.allowed-origins[0]", frontendUrl)
+            .withProperty("investiq.security.frontend-url", frontendUrl)
+            .withProperty("spring.security.oauth2.resourceserver.jwt.issuer-uri", issuer)
+            .withProperty("spring.security.oauth2.resourceserver.jwt.audiences[0]", "test-api")
+            .withProperty(
+                "spring.security.oauth2.client.provider.investiq.issuer-uri",
+                issuer
+            )
+            .withProperty(
+                "spring.security.oauth2.client.registration.investiq.client-id",
+                "synthetic-client"
+            )
+            .withProperty(
+                "spring.security.oauth2.client.registration.investiq.client-secret",
+                "synthetic-test-secret"
+            )
+            .withProperty(
+                "spring.security.oauth2.client.registration.investiq.redirect-uri",
+                redirectUri
+            )
+            .withProperty("server.servlet.session.cookie.secure", "true")
+            .withProperty("server.servlet.session.cookie.http-only", "true")
+            .withProperty("server.servlet.session.cookie.same-site", "Lax");
     }
 
     private MockEnvironment environment(String... profiles) {
