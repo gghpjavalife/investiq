@@ -14,7 +14,10 @@ export const equityScannerFailure = createAction(
   props<{ message: string }>()
 );
 
-export const runScannerPipeline = createAction('[Equity Scanner] Run Pipeline');
+export const runScannerPipeline = createAction(
+  '[Equity Scanner] Run Pipeline',
+  props<{ symbols: string[] }>()
+);
 export const runScannerPipelineSuccess = createAction(
   '[Equity Scanner] Pipeline Success',
   props<{ pipeline: ScannerPipelineResponse }>()

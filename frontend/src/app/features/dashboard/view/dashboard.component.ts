@@ -1,6 +1,8 @@
 import { Component, OnInit, inject } from '@angular/core';
 import { CurrencyPipe, DecimalPipe } from '@angular/common';
 import { MatCardModule } from '@angular/material/card';
+import { MatButtonModule } from '@angular/material/button';
+import { RouterLink } from '@angular/router';
 import { Store } from '@ngrx/store';
 import { loadPortfolio } from '../../portfolio/store/portfolio.actions';
 import {
@@ -22,6 +24,8 @@ import { ErrorMessageComponent } from '../../../shared/error-message/error-messa
   standalone: true,
   imports: [
     MatCardModule,
+    MatButtonModule,
+    RouterLink,
     CurrencyPipe,
     DecimalPipe,
     MetricCardComponent,

@@ -1,0 +1,152 @@
+<main class="market-data">
+  <header>
+    <div>
+      <h1>Market Data</h1>
+      <p>Provider-neutral contracts and Java job status. No live provider is connected.</p>
+    </div>
+    <button mat-button type="button" [disabled]="loading()" (click)="load()">Refresh status</button>
+  </header>
+
+  <app-loading [visible]="loading()" />
+  <app-error-message [message]="error()" />
+  @if (stale()) {
+    <p class="stale" role="status">Data or status is stale; check the fetch timestamp before use.</p>
+  }
+  @if (message()) {
+    <p class="unavailable" role="status">{{ message() }}</p>
+  }
+
+  @if (status(); as dataStatus) {
+    <mat-card class="status-card">
+      <mat-card-header>
+        <mat-card-title>Provider and market status</mat-card-title>
+        <mat-card-subtitle>{{ dataStatus.provider }} · {{ dataStatus.mode }}</mat-card-subtitle>
+      </mat-card-header>
+      <mat-card-content>
+        <p>Availability: {{ dataStatus.available ? 'Available' : 'Unavailable' }}</p>
+        <p>Freshness: {{ dataStatus.metadata.freshness.replaceAll('_', ' ') }}</p>
+        <p>{{ dataStatus.metadata.message }}</p>
+        @if (dataStatus.metadata.fetchedAt) {
+          <p>
+            Fetched {{ dataStatus.metadata.fetchedAt | date:'medium' }} ·
+            age {{ dataStatus.metadata.ageSeconds }} seconds ·
+            TTL {{ dataStatus.metadata.ttlSeconds }} seconds
+          </p>
+        }
+        <p>
+          NSE/BSE session {{ dataStatus.marketHours.marketOpen ? 'open' : 'closed' }}
+          ({{ dataStatus.marketHours.timezone }},
+          {{ dataStatus.marketHours.marketOpenTime }}–{{ dataStatus.marketHours.marketCloseTime }})
+        </p>
+        <p>
+          Holiday calendar: {{ dataStatus.marketHours.holidayCalendar }}
+          ({{ dataStatus.marketHours.holidayCalendarConfigured ? 'configured' : 'not configured' }}).
+        </p>
+      </mat-card-content>
+    </mat-card>
+  }
+
+  @if (quote(); as quoteSnapshot) {
+    <mat-card>
+      <mat-card-header>
+        <mat-card-title>Quote · {{ quoteSnapshot.data?.symbol ?? instrumentKey }}</mat-card-title>
+        <mat-card-subtitle>
+          {{ quoteSnapshot.metadata.freshness.replaceAll('_', ' ') }} ·
+          {{ quoteSnapshot.metadata.provider }}
+        </mat-card-subtitle>
+      </mat-card-header>
+      <mat-card-content>
+        @if (quoteSnapshot.data; as marketQuote) {
+          <div class="quote-grid">
+            <p>Last price: {{ marketQuote.lastPrice ?? 'Unavailable' }}</p>
+            <p>Open / High / Low / Close:
+              {{ marketQuote.open ?? '—' }} /
+              {{ marketQuote.high ?? '—' }} /
+              {{ marketQuote.low ?? '—' }} /
+              {{ marketQuote.close ?? '—' }}
+            </p>
+            <p>Volume: {{ marketQuote.volume | number }}</p>
+            <p>VWAP: {{ marketQuote.vwap ?? 'Unavailable' }}</p>
+            <p>Bid / Ask:
+              {{ marketQuote.bestBid ?? 'Unavailable' }} /
+              {{ marketQuote.bestAsk ?? 'Unavailable' }}
+            </p>
+            <p>Spread: {{ marketQuote.bidAskSpreadPercentage ?? 'Unavailable' }}%</p>
+            <p>Circuit locked: {{ marketQuote.circuitLocked ? 'Yes' : 'No' }}</p>
+            <p>Provider timestamp: {{ marketQuote.providerTimestamp ?? 'Unavailable' }}</p>
+          </div>
+        } @else {
+          <p class="unavailable" role="status">Quote unavailable; missing data is not inferred.</p>
+        }
+      </mat-card-content>
+    </mat-card>
+  }
+
+  @if (candles(); as candleSnapshot) {
+    <mat-card>
+      <mat-card-header>
+        <mat-card-title>Daily OHLCV</mat-card-title>
+        <mat-card-subtitle>{{ candleSnapshot.metadata.freshness.replaceAll('_', ' ') }}</mat-card-subtitle>
+      </mat-card-header>
+      <mat-card-content>
+        @if (candleSnapshot.data.length === 0) {
+          <p class="unavailable" role="status">No valid daily history is available.</p>
+        } @else {
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Date</th><th>Open</th><th>High</th><th>Low</th><th>Close</th><th>Volume</th></tr>
+              </thead>
+              <tbody>
+                @for (bar of candleSnapshot.data; track bar.tradeDate) {
+                  <tr>
+                    <td>{{ bar.tradeDate }}</td>
+                    <td>{{ bar.open }}</td>
+                    <td>{{ bar.high }}</td>
+                    <td>{{ bar.low }}</td>
+                    <td>{{ bar.close }}</td>
+                    <td>{{ bar.volume | number }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        }
+      </mat-card-content>
+    </mat-card>
+  }
+
+  @if (scheduler(); as jobStatus) {
+    <mat-card>
+      <mat-card-header>
+        <mat-card-title>Java job status</mat-card-title>
+        <mat-card-subtitle>{{ jobStatus.enabled ? 'Scheduler enabled' : 'Scheduler disabled' }}</mat-card-subtitle>
+      </mat-card-header>
+      <mat-card-content>
+        <p>{{ jobStatus.message }}</p>
+        @if (jobStatus.jobs.length === 0) {
+          <p role="status">No Java jobs are registered.</p>
+        } @else {
+          @for (job of jobStatus.jobs; track job.jobKey) {
+            <section class="job-status">
+              <h2>{{ job.description }}</h2>
+              <p>{{ job.jobKey }} · {{ job.state }} · {{ job.enabled ? 'enabled' : 'disabled' }}</p>
+              <p>
+                Schedule: {{ job.scheduleDescription }} · timezone: {{ job.timezone }} ·
+                attempts: {{ job.maxAttempts }} · overlap prevention:
+                {{ job.overlapPreventionEnabled ? 'on' : 'off' }} · idempotency:
+                {{ job.idempotencyEnabled ? 'on' : 'off' }}
+              </p>
+              @if (job.lastFinishedAt) {
+                <p>Last completed {{ job.lastFinishedAt | date:'medium' }}; attempt {{ job.lastAttempt }}.</p>
+              }
+              @if (job.lastErrorCode) {
+                <p class="error-code">Last failure: {{ job.lastErrorCode }}</p>
+              }
+            </section>
+          }
+        }
+      </mat-card-content>
+    </mat-card>
+  }
+</main>

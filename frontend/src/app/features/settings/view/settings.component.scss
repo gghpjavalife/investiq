@@ -1,0 +1,51 @@
+.settings {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 1.5rem;
+}
+
+.settings > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .75rem;
+}
+
+mat-card {
+  padding: 1rem;
+}
+
+mat-card-content > p,
+.privacy-note,
+.message,
+.stale {
+  margin-top: 1rem;
+}
+
+form {
+  display: grid;
+  gap: 1rem;
+  justify-items: start;
+  margin-top: 1rem;
+}
+
+fieldset {
+  display: grid;
+  gap: 1rem;
+  padding: 0;
+  border: 0;
+}
+
+.privacy-note,
+.message,
+.stale {
+  padding: .75rem;
+  border-radius: .4rem;
+  background: #f3f5f8;
+}
+
+.stale {
+  color: #854d0e;
+  border: 1px solid #d97706;
+}

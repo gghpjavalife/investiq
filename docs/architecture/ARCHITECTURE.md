@@ -101,6 +101,52 @@ OAuth state is random, stored by digest, bound to the authenticated owner and
 broker, expires after five minutes, and is consumed once. Callback codes are
 not exchanged or persisted.
 
+## Step 5H AI response processing
+
+The `intelligence` module provides a protected, stateless analysis endpoint and
+framework-independent response normalization. Its Python-parity fixture covers
+legacy assessment defaults, strict assessment validation, target filtering,
+confidence and geometry checks, calculated risk/reward, and sector fallback.
+The existing Risk ticker-sector map remains authoritative.
+
+Only a local fixture-backed `MockAiProviderAdapter` is registered. There are no
+provider prompts, outbound AI clients, remote AI calls, or persistence. The
+credential-provider interface is a contract only and has no implementation.
+Angular's lazy Intelligence feature holds analysis presentation state only;
+requests and NgRx state contain no AI keys or credentials.
+
+## Step 5I mutual-fund holdings
+
+The `mutualfunds` module exposes an authenticated, stateless NAV valuation
+endpoint. It validates the verified Python mutual-fund fields and delegates
+holdings valuation and P&L to `PortfolioCalculationService`; no JPA entity,
+Turso repository, broker client, live NAV source, or scheduler is used.
+
+Angular keeps personal fund rows in the local IndexedDB store and component
+state. NgRx contains only the aggregate mutual-fund summary intended for
+cross-feature consumption. The feature accepts manually supplied NAV values;
+it does not fetch or synchronize holdings from a provider.
+
+## Step 5J watchlists and research cart
+
+The watchlist is one ordered, local-first equity symbol list, seeded with the
+verified Python scanner defaults. Symbols are added from scanner rows and
+duplicates are case-insensitive; no external symbol catalog is queried. The
+watchlist is passed as the Stage 0 scanner universe, while quotes and all
+external data maps remain empty until a market-data integration is approved.
+
+The research cart stores personal, ordered scanner snapshots in IndexedDB.
+Ticker identity is case-insensitive. Re-adding an item refreshes its signal
+and snapshot without changing its edited quantity. The existing Trading
+quantity-validation API is reused before quantity saves and review. Review is
+display-only and never places or submits an order. Estimates use only a saved
+positive scanner price, require one known currency for totals, and do not
+perform currency conversion.
+
+Watchlist and cart state remain feature-local Signals; no NgRx state,
+persistence backend, new business API, broker access, market-data call, or
+scheduler is introduced.
+
 ## Step 5A portfolio foundation
 
 The first business module is `portfolio`. It contains framework-independent
@@ -111,3 +157,48 @@ The Angular Portfolio feature uses model, service, store, and view folders.
 NgRx owns shared portfolio state. API and IndexedDB storage services remain
 separate. The holdings table and summary are responsive and use Angular
 Material/CDK. No broker or trading functionality is implemented.
+
+## Step 5K settings and notifications
+
+Application notification preferences contain only three booleans and are
+stored in the browser's local IndexedDB settings store. Storage reads validate
+the supported fields; writes project only those fields. Email addresses,
+phone numbers, broker tokens, and AI API keys are not collected or persisted.
+The protected settings validation endpoint is stateless and does not persist
+preferences on the backend.
+
+The authenticated Notifications API delegates Market Exit calculations to
+the Risk module and defaults to the verified 3.0 ATR multiplier. The
+high-water mark is an explicit request input; backend evaluation does not
+fetch quotes or retain portfolio/high-water state. The Angular preview accepts
+manually supplied values only. In-app alert history remains in browser memory
+for the active application session and is not sent to or stored by the backend.
+Email and WhatsApp channels report `DISABLED`; no external sender is invoked,
+no scheduling is activated, and notification delivery must not be enabled
+until authorization, owner-scoped history, provider configuration, and secure
+secret handling are implemented.
+
+## Step 5L market data and Java scheduling
+
+The `marketdata` module defines provider-neutral quote, instrument, metadata,
+and OHLCV contracts. Upstox quote/history and Yahoo chart payload adapters
+normalize the verified Python response shapes. The only registered provider
+is a deterministic in-memory fixture adapter; no exchange, broker, Yahoo,
+Turso, or other network client is active. `MarketDataSnapshotRepository` is
+the persistence boundary; its current implementation is in-memory.
+
+Quote freshness defaults to the Python 180-second TTL; expired snapshots are
+returned with `STALE` metadata, while future-dated snapshots are rejected.
+Indian market hours use `Asia/Kolkata`, weekdays, and inclusive 09:15–15:30
+boundaries. A holiday-calendar interface is provided, but the default
+weekday-only calendar has no holiday data and reports that limitation.
+
+Java scheduling is guarded by `investiq.scheduling.enabled=false` and the
+market-data job itself is separately disabled. No scheduled triggers or job
+execution endpoint are registered. Authenticated `GET /api/v1/scheduling/jobs`
+is read-only. The execution coordinator defines transient retries, idempotency,
+and overlap prevention, backed only by an in-memory repository. This is a
+local foundation, not a distributed lease implementation; a shared deployment
+must supply a durable atomic repository before enabling jobs. Existing Python
+job ownership is unchanged, so Java does not run duplicate scanner jobs.
+Angular displays fixture freshness and job status only; it cannot start jobs.

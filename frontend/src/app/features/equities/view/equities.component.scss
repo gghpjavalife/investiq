@@ -16,7 +16,15 @@
 
 .scanner-table {
   width: 100%;
-  min-width: 760px;
+  min-width: 900px;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .75rem;
 }
 
 .empty,

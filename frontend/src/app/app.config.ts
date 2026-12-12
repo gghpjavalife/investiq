@@ -25,6 +25,16 @@ import { TradingApiService } from './features/trading/service/trading-api.servic
 import { brokersReducer } from './features/brokers/store/brokers.reducer';
 import { BrokersEffects } from './features/brokers/store/brokers.effects';
 import { BrokersApiService } from './features/brokers/service/brokers-api.service';
+import { intelligenceReducer } from './features/intelligence/store/intelligence.reducer';
+import { IntelligenceEffects } from './features/intelligence/store/intelligence.effects';
+import { IntelligenceApiService } from './features/intelligence/service/intelligence-api.service';
+import { mutualFundsReducer } from './features/mutual-funds/store/mutual-funds.reducer';
+import { MutualFundApiService } from './features/mutual-funds/service/mutual-fund-api.service';
+import { MutualFundStorageService } from './features/mutual-funds/service/mutual-fund-storage.service';
+import { ResearchWorkspaceService } from './features/watchlists-cart/service/research-workspace.service';
+import { SettingsStorageService } from './features/settings/service/settings-storage.service';
+import { NotificationsApiService } from './features/notifications/service/notifications-api.service';
+import { MarketDataApiService } from './features/market-data/service/market-data-api.service';
 
 export const appConfig: ApplicationConfig = {
   providers: [
@@ -40,15 +50,31 @@ export const appConfig: ApplicationConfig = {
       equityScanner: equityScannerReducer,
       risk: riskReducer,
       trading: tradingReducer,
-      brokers: brokersReducer
+      brokers: brokersReducer,
+      intelligence: intelligenceReducer,
+      mutualFunds: mutualFundsReducer
     }),
-    provideEffects([PortfolioEffects, EquityScannerEffects, RiskEffects, TradingEffects, BrokersEffects]),
+    provideEffects([
+      PortfolioEffects,
+      EquityScannerEffects,
+      RiskEffects,
+      TradingEffects,
+      BrokersEffects,
+      IntelligenceEffects
+    ]),
     PortfolioApiService,
     PortfolioStorageService,
     EquityScannerApiService,
     RiskApiService,
     TradingApiService,
     BrokersApiService,
+    IntelligenceApiService,
+    MutualFundApiService,
+    MutualFundStorageService,
+    ResearchWorkspaceService,
+    SettingsStorageService,
+    NotificationsApiService,
+    MarketDataApiService,
     provideStoreDevtools({ maxAge: 25, logOnly: !isDevMode() })
   ]
 };

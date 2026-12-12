@@ -1,0 +1,10 @@
+{
+  "holdings": [
+    {
+      "fund": "Index fund",
+      "units": 2,
+      "averageNav": 100,
+      "latestNav": 110
+    }
+  ]
+}

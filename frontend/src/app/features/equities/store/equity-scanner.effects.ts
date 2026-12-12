@@ -28,8 +28,8 @@ export class EquityScannerEffects {
   readonly pipeline$ = createEffect(() =>
     this.actions$.pipe(
       ofType(actions.runScannerPipeline),
-      switchMap(() =>
-        this.api.pipeline().pipe(
+      switchMap(({ symbols }) =>
+        this.api.pipeline(symbols).pipe(
           map(pipeline => actions.runScannerPipelineSuccess({ pipeline })),
           catchError(error =>
             [actions.equityScannerFailure({

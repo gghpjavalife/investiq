@@ -1,0 +1,41 @@
+{
+  "analysis": "review",
+  "cash_deployment_list": [
+    {
+      "Ticker": " reliance ",
+      "Entry_Price": 100,
+      "Target_Price": 120,
+      "Stop_Loss": 90,
+      "Risk_Reward_Ratio": 999,
+      "Confidence_Score": 80,
+      "Holding_Period": "2-6 weeks",
+      "Reasoning": "Supported by supplied data",
+      "Entry_Rationale": "Wait for the entry level",
+      "Risk_Rationale": "Exit below the stop"
+    },
+    {
+      "Ticker": "RELIANCE",
+      "Entry_Price": 100,
+      "Target_Price": 120,
+      "Stop_Loss": 90,
+      "Risk_Reward_Ratio": 2,
+      "Confidence_Score": 80,
+      "Holding_Period": "2-6 weeks",
+      "Reasoning": "Supported by supplied data",
+      "Entry_Rationale": "Wait for the entry level",
+      "Risk_Rationale": "Exit below the stop"
+    },
+    {
+      "Ticker": "TCS",
+      "Entry_Price": 100,
+      "Target_Price": 120,
+      "Stop_Loss": 90,
+      "Risk_Reward_Ratio": 999,
+      "Confidence_Score": 80,
+      "Holding_Period": "2-6 weeks",
+      "Reasoning": "Supported by supplied data",
+      "Entry_Rationale": "Wait for the entry level",
+      "Risk_Rationale": "Exit below the stop"
+    }
+  ]
+}

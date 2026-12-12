@@ -1,0 +1,49 @@
+<main class="settings">
+  <header>
+    <h1>Settings</h1>
+    <a mat-button routerLink="/notifications">Notification center</a>
+  </header>
+
+  <app-loading [visible]="loading()" />
+  <app-error-message [message]="error()" />
+  @if (stale()) {
+    <p class="stale" role="status">
+      Showing the last loaded preferences; the latest change could not be confirmed.
+    </p>
+  }
+  @if (message()) {
+    <p class="message" role="status">{{ message() }}</p>
+  }
+
+  <mat-card>
+    <mat-card-header>
+      <mat-card-title>Notification preferences</mat-card-title>
+    </mat-card-header>
+    <mat-card-content>
+      <p>
+        Preferences are stored locally. Email and WhatsApp delivery are disabled;
+        selecting them does not send or queue a message.
+      </p>
+      <form [formGroup]="form" (ngSubmit)="save()">
+        <fieldset [disabled]="!ready() || saving() || loading()">
+          <mat-checkbox formControlName="inAppMarketExitAlertsEnabled" [disabled]="!ready()">
+            Show Market Exit risk alerts in this application
+          </mat-checkbox>
+          <mat-checkbox formControlName="emailAlertsEnabled" [disabled]="!ready()">
+            Email alerts (preference only; delivery disabled)
+          </mat-checkbox>
+          <mat-checkbox formControlName="whatsappAlertsEnabled" [disabled]="!ready()">
+            WhatsApp alerts (preference only; delivery disabled)
+          </mat-checkbox>
+          <button mat-raised-button color="primary" type="submit" [disabled]="!ready() || saving() || loading()">
+            Save preferences
+          </button>
+        </fieldset>
+      </form>
+    </mat-card-content>
+  </mat-card>
+
+  <p class="privacy-note" role="note">
+    This page does not collect email addresses, phone numbers, broker tokens, or AI API keys.
+  </p>
+</main>

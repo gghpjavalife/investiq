@@ -1,6 +1,7 @@
 package com.investiq.risk.service;
 
 import com.investiq.risk.model.ApprovedTrade;
+import com.investiq.risk.model.MarketExitAssessment;
 import com.investiq.risk.model.RiskAssessment;
 import com.investiq.risk.model.RiskCandidate;
 import java.math.BigDecimal;
@@ -18,11 +19,14 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 @Service
 public class RiskAssessmentService {
     private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
+    private final BigDecimal marketExitAtrMultiplier;
     private static final Set<String> ALLOWED_SECTORS =
         Set.of("Energy", "Information Technology", "Financials",
             "Telecommunications", "Consumer Staples",
@@ -54,6 +58,49 @@ public class RiskAssessmentService {
         Map.entry("JPPOWER", "Utilities")
     );
 
+    public RiskAssessmentService() {
+        this(new BigDecimal("3.0"));
+    }
+
+    @Autowired
+    public RiskAssessmentService(
+        @Value("${investiq.risk.market-exit.atr-multiplier:3.0}")
+        BigDecimal marketExitAtrMultiplier
+    ) {
+        if (marketExitAtrMultiplier == null || marketExitAtrMultiplier.signum() <= 0) {
+            throw new IllegalArgumentException("The market-exit ATR multiplier must be positive.");
+        }
+        this.marketExitAtrMultiplier = marketExitAtrMultiplier;
+    }
+
+    public MarketExitAssessment assessMarketExit(
+        BigDecimal previousHighWater,
+        BigDecimal lastTradedPrice,
+        BigDecimal dailyAtr
+    ) {
+        if (lastTradedPrice == null || lastTradedPrice.signum() <= 0) {
+            throw new IllegalArgumentException("Last traded price must be positive.");
+        }
+        if (dailyAtr == null || dailyAtr.signum() <= 0) {
+            throw new IllegalArgumentException("Daily ATR must be positive.");
+        }
+        if (previousHighWater != null && previousHighWater.signum() <= 0) {
+            throw new IllegalArgumentException("Previous high-water price must be positive.");
+        }
+
+        BigDecimal highWater = previousHighWater == null
+            ? lastTradedPrice
+            : previousHighWater.max(lastTradedPrice);
+        BigDecimal riskBoundary = highWater.subtract(
+            marketExitAtrMultiplier.multiply(dailyAtr)
+        );
+        return new MarketExitAssessment(
+            highWater,
+            riskBoundary,
+            lastTradedPrice.compareTo(riskBoundary) < 0
+        );
+    }
+
     public int calculateWholeShareQuantity(
         BigDecimal allocatableCash,
         BigDecimal entryPrice
@@ -64,6 +111,7 @@ public class RiskAssessmentService {
             || entryPrice.signum() <= 0) {
             return 0;
         }
+
         int quantity = allocatableCash.divide(
             entryPrice,
             0,
@@ -72,6 +120,16 @@ public class RiskAssessmentService {
         return quantity > 0
             ? quantity
             : 0;
+    }
+
+    public String sectorForTicker(String ticker) {
+        if (ticker == null) {
+            return "Unclassified";
+        }
+        return SECTOR_BY_TICKER.getOrDefault(
+            ticker.trim().toUpperCase(Locale.ROOT),
+            "Unclassified"
+        );
     }
 
     public String buyExecutionBlockReason(

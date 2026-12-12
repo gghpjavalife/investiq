@@ -1,0 +1,151 @@
+.intelligence {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 1.5rem;
+}
+
+.page-header,
+.summary-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.page-header h1,
+.summary-heading h2,
+.targets h2 {
+  margin: 0;
+}
+
+.page-header p,
+.category p,
+.targets td p {
+  margin: .4rem 0 0;
+}
+
+.safety-note,
+.stale-note,
+.empty-state,
+.validation-warnings {
+  margin-top: 1rem;
+  padding: 1rem;
+  border-radius: .5rem;
+  background: #f3f5f8;
+}
+
+.stale-note,
+.validation-warnings {
+  color: #7a4d00;
+}
+
+.analysis-card {
+  margin-top: 1.25rem;
+}
+
+.analysis-card mat-card-content {
+  padding-top: 1.25rem;
+}
+
+.summary {
+  padding-bottom: 1rem;
+}
+
+.summary h2,
+.category h3,
+.validation-warnings h3 {
+  margin: 0;
+}
+
+.sentiment {
+  border-radius: 999px;
+  padding: .25rem .7rem;
+  background: #e7ebf1;
+  text-transform: capitalize;
+}
+
+.sentiment[data-sentiment='positive'] {
+  color: #176b3a;
+  background: #e4f4e9;
+}
+
+.sentiment[data-sentiment='negative'] {
+  color: #a32121;
+  background: #fbe8e8;
+}
+
+.narrative {
+  border-top: 1px solid #d5dae3;
+  border-bottom: 1px solid #d5dae3;
+  padding: .8rem 0;
+}
+
+.narrative summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.assessment-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+  margin: 1.25rem 0;
+}
+
+.category {
+  min-width: 0;
+  padding: 1rem;
+  border: 1px solid #d5dae3;
+  border-radius: .5rem;
+}
+
+.category ul,
+.validation-warnings ul {
+  padding-inline-start: 1.25rem;
+}
+
+.targets {
+  margin-top: 1.5rem;
+}
+
+.table-wrap {
+  overflow-x: auto;
+  margin-top: .75rem;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: .7rem;
+  border-bottom: 1px solid #d5dae3;
+  text-align: left;
+  vertical-align: top;
+}
+
+td p {
+  min-width: 12rem;
+}
+
+.empty-targets {
+  padding: 1rem;
+  background: #f3f5f8;
+}
+
+@media (max-width: 720px) {
+  .intelligence {
+    padding: 1rem;
+  }
+
+  .page-header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .assessment-grid {
+    grid-template-columns: 1fr;
+  }
+}

@@ -27,11 +27,23 @@ server:
   port: 8080
 
 investiq:
+  market-data:
+    quote-ttl-seconds: 180
+  scheduling:
+    enabled: false
+    timezone: Asia/Kolkata
+    jobs:
+      market-data-refresh:
+        enabled: false
+        max-attempts: 3
   security:
     oidc-enabled: false
     allowed-origins:
       - http://localhost:4200
       - http://127.0.0.1:4200
+  risk:
+    market-exit:
+      atr-multiplier: 3.0
 
 logging:
   pattern:

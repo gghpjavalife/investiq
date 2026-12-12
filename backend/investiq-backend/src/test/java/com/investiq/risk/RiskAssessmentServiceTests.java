@@ -1,6 +1,7 @@
 package com.investiq.risk;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.investiq.risk.model.RiskAssessment;
 import com.investiq.risk.model.RiskCandidate;
@@ -38,6 +39,51 @@ class RiskAssessmentServiceTests {
             new BigDecimal(confidence),
             null
         );
+    }
+
+    @Test
+    void marketExitUsesRunningHighWaterAndStrictThreeAtrBoundary() {
+        var equalToBoundary = service.assessMarketExit(
+            new BigDecimal("100"),
+            new BigDecimal("70"),
+            new BigDecimal("10")
+        );
+        var belowBoundary = service.assessMarketExit(
+            new BigDecimal("100"),
+            new BigDecimal("69.99"),
+            new BigDecimal("10")
+        );
+        var newHigh = service.assessMarketExit(
+            new BigDecimal("100"),
+            new BigDecimal("110"),
+            new BigDecimal("10")
+        );
+        var firstObservation = service.assessMarketExit(
+            null,
+            new BigDecimal("100"),
+            new BigDecimal("10")
+        );
+
+        assertThat(equalToBoundary.highWaterPrice()).isEqualByComparingTo("100");
+        assertThat(equalToBoundary.riskBoundary()).isEqualByComparingTo("70");
+        assertThat(equalToBoundary.alertTriggered()).isFalse();
+        assertThat(belowBoundary.alertTriggered()).isTrue();
+        assertThat(newHigh.highWaterPrice()).isEqualByComparingTo("110");
+        assertThat(newHigh.alertTriggered()).isFalse();
+        assertThat(firstObservation.highWaterPrice()).isEqualByComparingTo("100");
+    }
+
+    @Test
+    void marketExitRejectsMissingOrNonPositiveRequiredMarketInputs() {
+        assertThatThrownBy(() -> service.assessMarketExit(
+            null, null, new BigDecimal("10")
+        )).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.assessMarketExit(
+            null, new BigDecimal("100"), BigDecimal.ZERO
+        )).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.assessMarketExit(
+            BigDecimal.ZERO, new BigDecimal("100"), new BigDecimal("10")
+        )).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
@@ -127,5 +173,11 @@ class RiskAssessmentServiceTests {
         );
 
         assertThat(result.approved()).isFalse();
+    }
+
+    @Test
+    void sectorLookupReusesTheRiskModuleTickerMapping() {
+        assertThat(service.sectorForTicker(" reliance ")).isEqualTo("Energy");
+        assertThat(service.sectorForTicker("unknown")).isEqualTo("Unclassified");
     }
 }

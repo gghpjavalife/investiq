@@ -1,0 +1,112 @@
+.mutual-funds {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 1.5rem;
+}
+
+.mutual-funds > header {
+  margin-bottom: 1.25rem;
+}
+
+h1,
+h2 {
+  margin-top: 0;
+}
+
+.summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 1rem;
+  margin-bottom: 1.25rem;
+}
+
+.summary-grid mat-card {
+  padding: 1rem;
+}
+
+.summary-grid mat-card-title {
+  font-size: 1rem;
+}
+
+.summary-grid mat-card-content {
+  padding-top: .75rem;
+  font-size: 1.35rem;
+  font-weight: 600;
+}
+
+.entry-card {
+  padding: 1rem;
+}
+
+.entry-card mat-card-title {
+  margin-bottom: 1rem;
+}
+
+form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  align-items: end;
+  gap: 1rem;
+}
+
+label {
+  display: grid;
+  gap: .35rem;
+  font-weight: 500;
+}
+
+input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: .5rem;
+  border: 1px solid #8792a2;
+  border-radius: .25rem;
+  font: inherit;
+}
+
+.table-wrap {
+  overflow-x: auto;
+  margin-top: 1.5rem;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+caption {
+  padding: .5rem;
+  text-align: left;
+  font-weight: 600;
+}
+
+th,
+td {
+  padding: .65rem;
+  border-bottom: 1px solid #d5dae3;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.stale-note,
+.empty-state {
+  margin-top: 1rem;
+  padding: 1rem;
+  border-radius: .5rem;
+  background: #f3f5f8;
+}
+
+.stale-note {
+  color: #7a4d00;
+}
+
+.empty-state {
+  margin-top: 1.25rem;
+}
+
+@media (max-width: 600px) {
+  .mutual-funds {
+    padding: 1rem;
+  }
+}

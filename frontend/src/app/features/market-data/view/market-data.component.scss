@@ -1,0 +1,65 @@
+.market-data {
+  display: grid;
+  gap: 1rem;
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 1.5rem;
+}
+
+.market-data > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+mat-card {
+  padding: .75rem;
+}
+
+.quote-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 0 .75rem;
+}
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: .6rem;
+  border-bottom: 1px solid #d6dbe2;
+  text-align: right;
+  white-space: nowrap;
+}
+
+th:first-child,
+td:first-child {
+  text-align: left;
+}
+
+.job-status,
+.stale,
+.unavailable {
+  margin-top: .75rem;
+  padding: .75rem;
+  border-radius: .4rem;
+  background: #f3f5f8;
+}
+
+.stale {
+  color: #854d0e;
+  border: 1px solid #d97706;
+}
+
+.error-code {
+  color: #b42318;
+}

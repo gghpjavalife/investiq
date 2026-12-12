@@ -1,0 +1,126 @@
+<main class="mutual-funds">
+  <header>
+    <h1>Mutual Funds</h1>
+    <p>Personal holdings are saved in this browser. NAV values are entered locally; no external feed is used.</p>
+  </header>
+
+  <app-loading [visible]="storageLoading() || saving() || loading()" />
+  <app-error-message [message]="error() ?? storageError()" />
+
+  @if (stale()) {
+    <p class="stale-note" role="status">Showing the last successful valuation; it may be stale.</p>
+  }
+
+  @if (summary(); as summary) {
+    <section class="summary-grid" aria-label="Mutual-fund summary">
+      <mat-card>
+        <mat-card-title>Invested value</mat-card-title>
+        <mat-card-content>{{ summary.investedValue | currency:'INR':'symbol':'1.2-2' }}</mat-card-content>
+      </mat-card>
+      <mat-card>
+        <mat-card-title>Current value</mat-card-title>
+        <mat-card-content>{{ summary.currentValue | currency:'INR':'symbol':'1.2-2' }}</mat-card-content>
+      </mat-card>
+      <mat-card>
+        <mat-card-title>P&amp;L</mat-card-title>
+        <mat-card-content>{{ summary.profitLoss | currency:'INR':'symbol':'1.2-2' }}</mat-card-content>
+      </mat-card>
+      <mat-card>
+        <mat-card-title>Return</mat-card-title>
+        <mat-card-content>{{ summary.returnPercentage | number:'1.2-2' }}%</mat-card-content>
+      </mat-card>
+    </section>
+  }
+
+  <mat-card class="entry-card">
+    <mat-card-title>Add a local holding</mat-card-title>
+    <form [formGroup]="form" (ngSubmit)="addHolding()">
+      <label>
+        Fund name
+        <input id="fund" type="text" formControlName="fund" required>
+      </label>
+      <label>
+        Units
+        <input id="units" type="number" step="any" formControlName="units" required>
+      </label>
+      <label>
+        Average NAV
+        <input id="averageNav" type="number" step="any" formControlName="averageNav" required>
+      </label>
+      <label>
+        Latest NAV
+        <input id="latestNav" type="number" step="any" formControlName="latestNav" required>
+      </label>
+      <label>
+        Folio (optional)
+        <input id="folio" type="text" formControlName="folio">
+      </label>
+      <label>
+        ISIN (optional)
+        <input id="isin" type="text" formControlName="isin">
+      </label>
+      <label>
+        NAV date (optional)
+        <input id="navDate" type="text" formControlName="navDate">
+      </label>
+      <button mat-flat-button type="submit" [disabled]="saving()">Save holding</button>
+    </form>
+  </mat-card>
+
+  @if (rows().length > 0) {
+    <div class="table-wrap">
+      <table>
+        <caption>Personal mutual-fund holdings and NAV valuation</caption>
+        <thead>
+          <tr>
+            <th scope="col">Fund</th>
+            <th scope="col">Folio</th>
+            <th scope="col">ISIN</th>
+            <th scope="col">Units</th>
+            <th scope="col">Average NAV</th>
+            <th scope="col">Latest NAV</th>
+            <th scope="col">Invested value</th>
+            <th scope="col">Current value</th>
+            <th scope="col">P&amp;L</th>
+            <th scope="col">Return</th>
+            <th scope="col">NAV date</th>
+            <th scope="col">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (row of rows(); track $index; let index = $index) {
+            <tr>
+              <th scope="row">{{ row.fund }}</th>
+              <td>{{ row.folio || '—' }}</td>
+              <td>{{ row.isin || '—' }}</td>
+              <td>{{ row.units | number:'1.0-8' }}</td>
+              <td>{{ row.averageNav | number:'1.2-8' }}</td>
+              <td>{{ row.latestNav | number:'1.2-8' }}</td>
+              <td>{{ row.valuation?.investedValue | currency:'INR':'symbol':'1.2-2' }}</td>
+              <td>{{ row.valuation?.currentValue | currency:'INR':'symbol':'1.2-2' }}</td>
+              <td>{{ row.valuation?.profitLoss | currency:'INR':'symbol':'1.2-2' }}</td>
+              <td>
+                @if (row.valuation) {
+                  {{ row.valuation.returnPercentage | number:'1.2-2' }}%
+                } @else {
+                  —
+                }
+              </td>
+              <td>{{ row.navDate || '—' }}</td>
+              <td>
+                <button mat-button type="button" (click)="removeHolding(index)" [disabled]="saving()">
+                  Remove
+                </button>
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  } @else {
+    <section class="empty-state" aria-live="polite">
+      <h2>No mutual-fund holdings saved</h2>
+      <p>Add a holding above. The valuation uses only the fund units and NAV values you provide.</p>
+    </section>
+  }
+</main>

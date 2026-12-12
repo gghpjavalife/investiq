@@ -1,0 +1,76 @@
+.notifications {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 1.5rem;
+}
+
+.notifications > header,
+.header-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .75rem;
+}
+
+.channel-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: .75rem;
+  margin: 1rem 0;
+}
+
+.channel-grid mat-card {
+  padding: .75rem;
+}
+
+.evaluation-card,
+.history-card {
+  margin-top: 1rem;
+  padding: 1rem;
+}
+
+form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  align-items: end;
+  gap: 1rem;
+}
+
+label {
+  display: grid;
+  gap: .35rem;
+  font-weight: 500;
+}
+
+input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: .5rem;
+  border: 1px solid #8792a2;
+  border-radius: .25rem;
+  font: inherit;
+}
+
+.evaluation-result,
+.empty,
+.privacy-note,
+.message,
+.stale {
+  margin-top: 1rem;
+  padding: .75rem;
+  border-radius: .4rem;
+  background: #f3f5f8;
+}
+
+.stale {
+  color: #854d0e;
+  border: 1px solid #d97706;
+}
+
+.history-list {
+  display: grid;
+  gap: .5rem;
+  padding-left: 1.25rem;
+}

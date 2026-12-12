@@ -3,6 +3,8 @@ package com.investiq.shared.exception;
 import com.investiq.shared.dto.ApiError;
 import com.investiq.brokers.exception.BrokerDataException;
 import com.investiq.brokers.exception.BrokerIntegrationUnavailableException;
+import com.investiq.intelligence.exception.AiResponseException;
+import com.investiq.mutualfunds.exception.MutualFundValidationException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import java.util.List;
@@ -18,6 +20,34 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 @RestControllerAdvice
 public class GlobalExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    @ExceptionHandler(AiResponseException.class)
+    ResponseEntity<ApiError> handleAiResponse(
+        AiResponseException exception,
+        HttpServletRequest request
+    ) {
+        return response(
+            HttpStatus.BAD_GATEWAY,
+            "AI_RESPONSE_INVALID",
+            exception.getMessage(),
+            List.of(),
+            request
+        );
+    }
+
+    @ExceptionHandler(MutualFundValidationException.class)
+    ResponseEntity<ApiError> handleMutualFundValidation(
+        MutualFundValidationException exception,
+        HttpServletRequest request
+    ) {
+        return response(
+            HttpStatus.BAD_REQUEST,
+            "MUTUAL_FUND_VALIDATION_ERROR",
+            exception.getMessage(),
+            List.of(),
+            request
+        );
+    }
 
     @ExceptionHandler(BrokerIntegrationUnavailableException.class)
     ResponseEntity<ApiError> handleBrokerUnavailable(

@@ -1,0 +1,110 @@
+<main class="notifications">
+  <header>
+    <div>
+      <h1>Notifications</h1>
+      <p>Alert evaluation uses only values you enter; no live data or delivery is enabled.</p>
+    </div>
+    <div class="header-actions">
+      <a mat-button routerLink="/settings">Settings</a>
+      <button mat-button type="button" [disabled]="loading()" (click)="load()">
+        Reload status
+      </button>
+    </div>
+  </header>
+
+  <app-loading [visible]="loading()" />
+  <app-error-message [message]="error()" />
+  @if (stale()) {
+    <p class="stale" role="status">Showing the last successful notification status and evaluation.</p>
+  }
+  @if (message()) {
+    <p class="message" role="status">{{ message() }}</p>
+  }
+
+  <section class="channel-grid" aria-label="Notification delivery status">
+    @for (channel of configuration(); track channel.channel) {
+      <mat-card>
+        <mat-card-header>
+          <mat-card-title>{{ channel.channel }}</mat-card-title>
+          <mat-card-subtitle>{{ channel.status.replaceAll('_', ' ') }}</mat-card-subtitle>
+        </mat-card-header>
+        <mat-card-content>{{ channel.description }}</mat-card-content>
+      </mat-card>
+    }
+  </section>
+
+  <mat-card class="evaluation-card">
+    <mat-card-header>
+      <mat-card-title>Market Exit rule preview</mat-card-title>
+    </mat-card-header>
+    <mat-card-content>
+      <p>
+        Python reference rule: keep the ticker high-water price and alert only
+        when last traded price is strictly below high-water minus 3 × daily ATR.
+        No broker or market-data service is queried.
+      </p>
+      <form [formGroup]="form" (ngSubmit)="evaluateMarketExit()">
+        <label>
+          Ticker
+          <input formControlName="ticker" autocomplete="off" />
+        </label>
+        <label>
+          Previous high-water price (optional)
+          <input type="number" step="any" formControlName="previousHighWater" />
+        </label>
+        <label>
+          Last traded price
+          <input type="number" step="any" formControlName="lastTradedPrice" />
+        </label>
+        <label>
+          Daily ATR (14-period value)
+          <input type="number" step="any" formControlName="dailyAtr" />
+        </label>
+        <button mat-raised-button color="primary" type="submit" [disabled]="loading()">
+          Evaluate supplied values
+        </button>
+      </form>
+
+      @if (evaluation(); as result) {
+        <section class="evaluation-result" aria-live="polite">
+          <h2>{{ result.alertTriggered ? 'Market Exit alert condition' : 'No alert condition' }}</h2>
+          <p>
+            {{ result.ticker }} · LTP {{ result.lastTradedPrice | number:'1.2-8' }} ·
+            high-water {{ result.highWaterPrice | number:'1.2-8' }} ·
+            boundary {{ result.riskBoundary | number:'1.2-8' }}
+          </p>
+          <p>Delivery status: {{ result.deliveryStatus.replaceAll('_', ' ') }}.</p>
+        </section>
+      }
+    </mat-card-content>
+  </mat-card>
+
+  <mat-card class="history-card">
+    <mat-card-header>
+      <mat-card-title>Alert history for this session</mat-card-title>
+      @if (history().length > 0) {
+        <button mat-button type="button" (click)="clearHistory()">Clear session history</button>
+      }
+    </mat-card-header>
+    <mat-card-content>
+      <p class="privacy-note">
+        History is held in memory only and is not stored or shared, preventing
+        another authenticated user from retrieving it.
+      </p>
+      @if (history().length === 0) {
+        <p class="empty" role="status">No Market Exit alerts recorded in this session.</p>
+      } @else {
+        <ul class="history-list">
+          @for (item of history(); track item.occurredAt + item.ticker) {
+            <li>
+              <strong>{{ item.ticker }}</strong> · LTP
+              {{ item.lastTradedPrice | number:'1.2-8' }} below boundary
+              {{ item.riskBoundary | number:'1.2-8' }} ·
+              {{ item.occurredAt | date:'medium' }} · {{ item.deliveryStatus.replaceAll('_', ' ') }}
+            </li>
+          }
+        </ul>
+      }
+    </mat-card-content>
+  </mat-card>
+</main>

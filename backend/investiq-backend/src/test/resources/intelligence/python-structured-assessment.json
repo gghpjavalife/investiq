@@ -1,0 +1,12 @@
+{
+  "analysis": "review",
+  "assessment": {
+    "sentiment": "positive",
+    "summary": "Supported summary",
+    "strengths": ["Cash is available"],
+    "warnings": [],
+    "suggestions": ["Review before acting"],
+    "scenarios": [{"title": "Ignored legacy field"}]
+  },
+  "cash_deployment_list": []
+}

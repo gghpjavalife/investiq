@@ -1,8 +1,10 @@
 import { TestBed } from '@angular/core/testing';
 import { provideEffects } from '@ngrx/effects';
 import { provideStore } from '@ngrx/store';
+import { provideRouter } from '@angular/router';
 import { EquitiesComponent } from './equities.component';
 import { equityScannerReducer } from '../store/equity-scanner.reducer';
+import { ResearchWorkspaceService } from '../../watchlists-cart/service/research-workspace.service';
 
 describe('EquitiesComponent', () => {
   beforeEach(async () => {
@@ -10,7 +12,15 @@ describe('EquitiesComponent', () => {
       imports: [EquitiesComponent],
       providers: [
         provideStore({ equityScanner: equityScannerReducer }),
-        provideEffects([])
+        provideEffects([]),
+        provideRouter([]),
+        {
+          provide: ResearchWorkspaceService,
+          useValue: {
+            addScannerSymbols: vi.fn(),
+            addScannerRows: vi.fn()
+          }
+        }
       ]
     }).compileComponents();
   });

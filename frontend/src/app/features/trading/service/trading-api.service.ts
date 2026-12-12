@@ -2,7 +2,10 @@ import { HttpClient } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { map, Observable } from 'rxjs';
 import { environment } from '../../../../environments/environment';
-import { TradeResearchResponse } from '../model/trading.models';
+import {
+  QuantityValidationResponse,
+  TradeResearchResponse
+} from '../model/trading.models';
 
 interface ApiEnvelope<T> {
   success: true;
@@ -20,5 +23,17 @@ export class TradingApiService {
         request
       )
       .pipe(map(response => response.data));
+  }
+
+  validateQuantity(
+    holdingQuantity: number,
+    quantity: number
+  ): Observable<boolean> {
+    return this.http
+      .post<ApiEnvelope<QuantityValidationResponse>>(
+        `${environment.apiUrl}/api/v1/trading/quantity-validation`,
+        { holdingQuantity, quantity }
+      )
+      .pipe(map(response => response.data.valid));
   }
 }

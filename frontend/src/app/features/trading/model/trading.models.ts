@@ -10,3 +10,7 @@ export interface TradeResearchResponse {
   quantity: number;
   valid: boolean;
 }
+
+export interface QuantityValidationResponse {
+  valid: boolean;
+}

@@ -22,12 +22,25 @@ export class EquityScannerApiService {
       .pipe(map(response => response.data.results));
   }
 
-  pipeline(): Observable<ScannerPipelineResponse> {
+  pipeline(symbols: string[]): Observable<ScannerPipelineResponse> {
     return this.http
       .post<ApiEnvelope<ScannerPipelineResponse>>(
         `${environment.apiUrl}/api/v1/equities/scanner/pipeline`,
         {
-          universe: [],
+          universe: symbols.map(ticker => ({
+            ticker,
+            instrumentKey: ticker,
+            recommendation: 'NOT RATED',
+            price: null,
+            rsi14: null,
+            averageVolume20: null,
+            relativeVolume: null,
+            atrPct: null,
+            sma50: null,
+            positiveSignals: null,
+            signalScore: null,
+            passesFilters: true
+          })),
           quotes: {},
           features: {},
           fundamentals: {},

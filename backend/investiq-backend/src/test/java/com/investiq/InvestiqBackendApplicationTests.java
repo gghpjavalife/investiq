@@ -188,6 +188,223 @@ class InvestiqBackendApplicationTests {
     }
 
     @Test
+    void intelligenceApiRequiresAuthentication() throws Exception {
+        mockMvc.perform(post("/api/v1/intelligence/analyze")
+                .contentType("application/json")
+                .content("""
+                    {"analysisType":"PORTFOLIO_REVIEW"}
+                    """))
+            .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    @WithMockUser
+    void intelligenceReturnsOnlyFixtureBackedNormalizedAnalysis() throws Exception {
+        mockMvc.perform(post("/api/v1/intelligence/analyze")
+                .contentType("application/json")
+                .content("""
+                    {
+                      "analysisType": "PORTFOLIO_REVIEW",
+                      "livePrices": {"RELIANCE": 110, "TCS": 105},
+                      "candidateTickers": ["RELIANCE"]
+                    }
+                    """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.provider").value("Python parity fixture"))
+            .andExpect(jsonPath("$.data.result.analysis").value(
+                "review\n\n2 recommendation(s) were excluded because they were "
+                    + "duplicate or lacked a supported authenticated live quote."
+            ))
+            .andExpect(jsonPath("$.data.result.assessment.sentiment").value("cautious"))
+            .andExpect(jsonPath("$.data.result.cash_deployment_list[0].Ticker")
+                .value("RELIANCE"))
+            .andExpect(jsonPath("$.data.result.cash_deployment_list[0].Sector")
+                .value("Energy"))
+            .andExpect(jsonPath("$.data.validationWarnings[0]").value(
+                "2 recommendation(s) were excluded because they were duplicate "
+                    + "or lacked a supported authenticated live quote."
+            ));
+    }
+
+    @Test
+    void mutualFundApiRequiresAuthentication() throws Exception {
+        mockMvc.perform(post("/api/v1/mutual-funds/valuation")
+                .contentType("application/json")
+                .content("{\"holdings\":[]}"))
+            .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    @WithMockUser
+    void mutualFundValuationContractPreservesNavInputsAndCalculatesReturns()
+        throws Exception {
+        mockMvc.perform(post("/api/v1/mutual-funds/valuation")
+                .contentType("application/json")
+                .content("""
+                    {"holdings":[{
+                      "fund":"Index fund",
+                      "units":2,
+                      "averageNav":100,
+                      "latestNav":110
+                    }]}
+                    """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.investedValue").value(200))
+            .andExpect(jsonPath("$.data.currentValue").value(220))
+            .andExpect(jsonPath("$.data.profitLoss").value(20))
+            .andExpect(jsonPath("$.data.returnPercentage").value(10))
+            .andExpect(jsonPath("$.data.holdings[0].folio").value(""))
+            .andExpect(jsonPath("$.data.holdings[0].navDate").value(""));
+    }
+
+    @Test
+    @WithMockUser
+    void mutualFundValuationRejectsMissingNav() throws Exception {
+        mockMvc.perform(post("/api/v1/mutual-funds/valuation")
+                .contentType("application/json")
+                .content("""
+                    {"holdings":[{
+                      "fund":"Index fund",
+                      "units":2,
+                      "averageNav":100
+                    }]}
+                    """))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("MUTUAL_FUND_VALIDATION_ERROR"))
+            .andExpect(jsonPath("$.message").value(
+                "The CSV contains invalid units, cost NAV, or latest NAV."
+            ));
+    }
+
+    @Test
+    void notificationAndSettingsApisRequireAuthentication() throws Exception {
+        mockMvc.perform(get("/api/v1/notifications/configuration"))
+            .andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/api/v1/settings/preferences/validate")
+                .contentType("application/json")
+                .content("""
+                    {
+                      "inAppMarketExitAlertsEnabled": true,
+                      "emailAlertsEnabled": false,
+                      "whatsappAlertsEnabled": false
+                    }
+                    """))
+            .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    @WithMockUser
+    void notificationConfigurationKeepsExternalChannelsDisabled() throws Exception {
+        mockMvc.perform(get("/api/v1/notifications/configuration"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data.channels[0].status").value("LOCAL_ONLY"))
+            .andExpect(jsonPath("$.data.channels[1].status").value("DISABLED"))
+            .andExpect(jsonPath("$.data.channels[2].status").value("DISABLED"));
+    }
+
+    @Test
+    @WithMockUser
+    void marketExitEvaluationPreservesStrictThreeAtrBoundary() throws Exception {
+        mockMvc.perform(post("/api/v1/notifications/market-exit/evaluate")
+                .contentType("application/json")
+                .content("""
+                    {
+                      "ticker": "abc",
+                      "previousHighWater": 100,
+                      "lastTradedPrice": 70,
+                      "dailyAtr": 10
+                    }
+                    """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.ticker").value("ABC"))
+            .andExpect(jsonPath("$.data.highWaterPrice").value(100))
+            .andExpect(jsonPath("$.data.riskBoundary").value(70))
+            .andExpect(jsonPath("$.data.alertTriggered").value(false))
+            .andExpect(jsonPath("$.data.deliveryStatus").value("NOT_APPLICABLE"));
+
+        mockMvc.perform(post("/api/v1/notifications/market-exit/evaluate")
+                .contentType("application/json")
+                .content("""
+                    {
+                      "ticker": "abc",
+                      "previousHighWater": 100,
+                      "lastTradedPrice": 69.99,
+                      "dailyAtr": 10
+                    }
+                    """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.alertTriggered").value(true))
+            .andExpect(jsonPath("$.data.deliveryStatus").value("NOT_SENT"));
+    }
+
+    @Test
+    @WithMockUser
+    void settingsPreferencesRequireAllBooleanFields() throws Exception {
+        mockMvc.perform(post("/api/v1/settings/preferences/validate")
+                .contentType("application/json")
+                .content("""
+                    {
+                      "inAppMarketExitAlertsEnabled": true,
+                      "emailAlertsEnabled": false
+                    }
+                    """))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+    }
+
+    @Test
+    void marketDataAndJobStatusApisRequireAuthentication() throws Exception {
+        mockMvc.perform(get("/api/v1/market-data/status"))
+            .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/v1/scheduling/jobs"))
+            .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    @WithMockUser
+    void marketDataContractsReturnFixtureOnlyNormalizedValues() throws Exception {
+        mockMvc.perform(get("/api/v1/market-data/status"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.mode").value("MOCK"))
+            .andExpect(jsonPath("$.data.available").value(true))
+            .andExpect(jsonPath("$.data.metadata.freshness").value("FRESH"))
+            .andExpect(jsonPath("$.data.marketHours.timezone").value("Asia/Kolkata"))
+            .andExpect(jsonPath("$.data.marketHours.marketOpenTime").value("09:15:00"));
+
+        mockMvc.perform(get("/api/v1/market-data/quotes")
+                .param("instrumentKey", "NSE_EQ|TEST000001"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.data.instrumentKey").value("NSE_EQ|TEST000001"))
+            .andExpect(jsonPath("$.data.data.lastPrice").value(101.5))
+            .andExpect(jsonPath("$.data.data.bidAskSpreadPercentage").value(0.9901))
+            .andExpect(jsonPath("$.data.data.openInterest").value(0));
+
+        mockMvc.perform(get("/api/v1/market-data/candles")
+                .param("instrumentKey", "NSE_EQ|TEST000001"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.data.length()").value(2))
+            .andExpect(jsonPath("$.data.data[0].tradeDate").value("2026-12-10"))
+            .andExpect(jsonPath("$.data.data[1].tradeDate").value("2026-12-11"));
+    }
+
+    @Test
+    @WithMockUser
+    void javaSchedulingStatusIsReadOnlyAndDisabledByDefault() throws Exception {
+        mockMvc.perform(get("/api/v1/scheduling/jobs"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.enabled").value(false))
+            .andExpect(jsonPath("$.data.jobs[0].jobKey").value("market-data-refresh"))
+            .andExpect(jsonPath("$.data.jobs[0].enabled").value(false))
+            .andExpect(jsonPath("$.data.jobs[0].state").value("DISABLED"))
+            .andExpect(jsonPath("$.data.jobs[0].maxAttempts").value(3))
+            .andExpect(jsonPath("$.data.jobs[0].overlapPreventionEnabled").value(true))
+            .andExpect(jsonPath("$.data.jobs[0].idempotencyEnabled").value(true));
+    }
+
+    @Test
     @WithMockUser
     void portfolioCalculationContract() throws Exception {
         mockMvc.perform(post("/api/v1/portfolio/calculate")

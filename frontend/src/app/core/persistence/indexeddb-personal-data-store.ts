@@ -54,18 +54,79 @@ export class IndexedDbPersonalDataStore implements PersonalDataStore {
     if (typeof indexedDB === 'undefined') {
       return Promise.reject(new Error('IndexedDB is unavailable'));
     }
-    const opening = new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open(database, 1);
-      request.onupgradeneeded = () => {
-        if (!request.result.objectStoreNames.contains(store)) {
-          request.result.createObjectStore(store);
-        }
-      };
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => resolve(request.result);
-    });
+    const opening = this.openDatabaseForStore(database, store);
     this.stores.set(cacheKey, opening);
+    void opening.catch(() => {
+      if (this.stores.get(cacheKey) === opening) {
+        this.stores.delete(cacheKey);
+      }
+    });
     return opening;
+  }
+
+  private openDatabaseForStore(
+    database: string,
+    store: string
+  ): Promise<IDBDatabase> {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open(database);
+      request.onupgradeneeded = () => this.createStoreIfNeeded(request.result, store);
+      request.onerror = () =>
+        reject(request.error ?? new Error(`Could not open IndexedDB database "${database}".`));
+      request.onsuccess = () => {
+        const db = request.result;
+        if (db.objectStoreNames.contains(store)) {
+          this.trackConnection(database, db);
+          resolve(db);
+          return;
+        }
+
+        const version = db.version + 1;
+        db.close();
+        const upgrade = indexedDB.open(database, version);
+        let blocked = false;
+        upgrade.onupgradeneeded = () =>
+          this.createStoreIfNeeded(upgrade.result, store);
+        upgrade.onerror = () =>
+          reject(upgrade.error ?? new Error(`Could not upgrade IndexedDB database "${database}".`));
+        upgrade.onblocked = () => {
+          blocked = true;
+          reject(new Error(`IndexedDB upgrade for "${database}" is blocked by another open connection.`));
+        };
+        upgrade.onsuccess = () => {
+          const upgradedDb = upgrade.result;
+          if (blocked) {
+            upgradedDb.close();
+            return;
+          }
+          if (!upgradedDb.objectStoreNames.contains(store)) {
+            upgradedDb.close();
+            reject(new Error(`IndexedDB object store "${store}" was not created.`));
+            return;
+          }
+          this.trackConnection(database, upgradedDb);
+          resolve(upgradedDb);
+        };
+      };
+    });
+  }
+
+  private createStoreIfNeeded(db: IDBDatabase, store: string): void {
+    if (!db.objectStoreNames.contains(store)) {
+      db.createObjectStore(store);
+    }
+  }
+
+  private trackConnection(database: string, db: IDBDatabase): void {
+    db.onversionchange = () => {
+      db.close();
+      const prefix = `${database}:`;
+      for (const key of this.stores.keys()) {
+        if (key.startsWith(prefix)) {
+          this.stores.delete(key);
+        }
+      }
+    };
   }
 
   private request<T>(request: IDBRequest<T>): Promise<T> {

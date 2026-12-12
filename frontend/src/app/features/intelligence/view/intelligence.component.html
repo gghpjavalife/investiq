@@ -1,0 +1,139 @@
+<main class="intelligence">
+  <header class="page-header">
+    <div>
+      <h1>Intelligence</h1>
+      <p>AI response analysis and validated portfolio research.</p>
+    </div>
+    <button mat-flat-button type="button" (click)="runFixtureAnalysis()" [disabled]="loading()">
+      Run fixture analysis
+    </button>
+  </header>
+
+  <p class="safety-note">
+    Fixture provider only. No live AI provider, external API, or credential is used.
+  </p>
+
+  @if (loading()) {
+    <app-loading [visible]="loading()"></app-loading>
+  }
+
+  @if (error()) {
+    <app-error-message [message]="error()!"></app-error-message>
+  }
+
+  @if (stale()) {
+    <p class="stale-note" role="status">Showing the last successful analysis; it may be stale.</p>
+  }
+
+  @if (!response() && !loading() && !error()) {
+    <section class="empty-state" aria-live="polite">
+      <h2>No analysis yet</h2>
+      <p>Run the local fixture analysis to see the response and validation presentation.</p>
+    </section>
+  }
+
+  @if (response(); as response) {
+    <mat-card class="analysis-card">
+      <mat-card-header>
+        <mat-card-title>Portfolio analysis</mat-card-title>
+        <mat-card-subtitle>
+          Last AI analysis: {{ formatAnalysisTime(response.analyzedAt) }}
+          · Provider: {{ response.provider }} · Model: {{ response.model }}
+        </mat-card-subtitle>
+      </mat-card-header>
+      <mat-card-content>
+        <section class="summary" aria-labelledby="assessment-heading">
+          <div class="summary-heading">
+            <h2 id="assessment-heading">Assessment</h2>
+            <span class="sentiment" [attr.data-sentiment]="response.result.assessment.sentiment">
+              {{ response.result.assessment.sentiment }}
+            </span>
+          </div>
+          <p>{{ response.result.assessment.summary }}</p>
+        </section>
+
+        <details class="narrative">
+          <summary>Detailed portfolio overview</summary>
+          <p>{{ response.result.analysis }}</p>
+        </details>
+
+        <div class="assessment-grid">
+          @for (category of [
+            { title: 'Strengths', entries: response.result.assessment.strengths },
+            { title: 'Warnings', entries: response.result.assessment.warnings },
+            { title: 'Suggestions', entries: response.result.assessment.suggestions }
+          ]; track category.title) {
+            <section class="category">
+              <h3>{{ category.title }}</h3>
+              @if (category.entries.length) {
+                <ul>
+                  @for (entry of category.entries; track entry) {
+                    <li>{{ entry }}</li>
+                  }
+                </ul>
+              } @else {
+                <p>No {{ category.title.toLowerCase() }} identified from the supplied data.</p>
+              }
+            </section>
+          }
+        </div>
+
+        @if (response.validationWarnings.length) {
+          <section class="validation-warnings" aria-labelledby="validation-heading">
+            <h3 id="validation-heading">Validation warnings</h3>
+            <ul>
+              @for (warning of response.validationWarnings; track warning) {
+                <li>{{ warning }}</li>
+              }
+            </ul>
+          </section>
+        }
+
+        <section class="targets" aria-labelledby="targets-heading">
+          <h2 id="targets-heading">Validated targets</h2>
+          @if (response.result.cash_deployment_list.length) {
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Ticker</th>
+                    <th scope="col">Price</th>
+                    <th scope="col">Entry</th>
+                    <th scope="col">Target</th>
+                    <th scope="col">Stop</th>
+                    <th scope="col">Risk / reward</th>
+                    <th scope="col">Confidence</th>
+                    <th scope="col">Sector</th>
+                    <th scope="col">Research</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (target of response.result.cash_deployment_list; track target.Ticker) {
+                    <tr>
+                      <th scope="row">{{ target.Ticker }}</th>
+                      <td>{{ target.Current_Price }}</td>
+                      <td>{{ target.Entry_Price }}</td>
+                      <td>{{ target.Target_Price }}</td>
+                      <td>{{ target.Stop_Loss }}</td>
+                      <td>{{ target.Risk_Reward_Ratio | number:'1.0-2' }}</td>
+                      <td>{{ target.Confidence_Score }}%</td>
+                      <td>{{ target.Sector }}</td>
+                      <td>
+                        <strong>{{ target.Holding_Period }}</strong>
+                        <p>{{ target.Reasoning }}</p>
+                        <p>Entry: {{ target.Entry_Rationale }}</p>
+                        <p>Risk: {{ target.Risk_Rationale }}</p>
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          } @else {
+            <p class="empty-targets">No validated targets in this response.</p>
+          }
+        </section>
+      </mat-card-content>
+    </mat-card>
+  }
+</main>

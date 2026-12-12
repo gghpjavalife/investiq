@@ -50,3 +50,30 @@ and suitable only for this single-instance local foundation. Before shared
 deployment, replace it with an encrypted, durable implementation supporting
 atomic consume and owner isolation. Custom broker endpoint validation requires
 operator allow-listing of HTTPS hosts and safe endpoint paths.
+
+## AI integration boundary
+
+The Intelligence API is protected by the existing `/api/**` authentication
+policy and currently runs only a local fixture adapter. It accepts no prompt
+or API key and makes no external AI requests. `AiCredentialProvider` is an
+interface only; no credential storage or credential-bearing frontend state
+exists. Provider-specific prompts, integrations, and secure shared credential
+storage must be reviewed and implemented separately before any live AI access.
+
+## Mutual-fund data boundary
+
+Mutual-fund holdings are personal local-first data stored in IndexedDB. The
+valuation API is authenticated and stateless; it receives only the submitted
+holdings for calculation and does not persist them. NgRx stores aggregate
+valuation state only. No broker or market-data service supplies NAV values.
+
+## Market-data and scheduling boundary
+
+Market-data and scheduling status endpoints remain under the authenticated
+`/api/**` policy. Provider credentials have no frontend contract or storage
+path. Only deterministic fixture data is registered; no live provider client
+or Turso repository is enabled. Scheduling defaults off, the market-data job
+is separately disabled, and no anonymous or authenticated job-run endpoint
+exists. Job status is read-only. The in-memory execution repository is
+single-instance only; shared execution requires durable atomic idempotency and
+overlap controls before enabling jobs.

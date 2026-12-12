@@ -1,0 +1,150 @@
+<main class="research-workspace">
+  <header>
+    <h1>Watchlist &amp; Research Cart</h1>
+    <p>Personal research data is saved in this browser. Review does not place orders.</p>
+    <button mat-button type="button" [disabled]="loading()" (click)="load()">
+      Reload saved data
+    </button>
+  </header>
+
+  <app-loading [visible]="loading()" />
+  <app-error-message [message]="error()" />
+  @if (stale()) {
+    <p class="stale" role="status">
+      Showing the last loaded data; the latest local change could not be confirmed.
+    </p>
+  }
+  @if (message()) {
+    <p class="message" role="status">{{ message() }}</p>
+  }
+
+  @if (!loading() || symbols().length || cart().length) {
+    <div class="workspace-grid">
+      <mat-card>
+        <mat-card-header>
+          <mat-card-title>Equity watchlist</mat-card-title>
+        </mat-card-header>
+        <mat-card-content>
+          @if (symbols().length === 0) {
+            <p class="empty">No symbols in the watchlist. Add symbols from scanner results.</p>
+          } @else {
+            <ul class="symbol-list" aria-label="Watchlist symbols">
+              @for (symbol of symbols(); track symbol) {
+                <li>
+                  <span>{{ symbol }}</span>
+                  <button
+                    mat-button
+                    type="button"
+                    [attr.aria-label]="'Remove ' + symbol + ' from watchlist'"
+                    [disabled]="loading()"
+                    (click)="removeSymbol(symbol)"
+                  >
+                    Remove
+                  </button>
+                </li>
+              }
+            </ul>
+          }
+        </mat-card-content>
+      </mat-card>
+
+      <mat-card>
+        <mat-card-header>
+          <mat-card-title>Research cart ({{ cart().length }})</mat-card-title>
+        </mat-card-header>
+        <mat-card-content>
+          @if (cart().length === 0) {
+            <p class="empty">The research cart is empty. Add a scanner result to begin.</p>
+          } @else {
+            <div class="cart-list">
+              @for (item of cart(); track item.id) {
+                <article class="cart-item">
+                  <div class="cart-heading">
+                    <strong>{{ item.ticker }}</strong>
+                    <span>{{ item.signal }}</span>
+                  </div>
+                  <p>
+                    Saved scanner price:
+                    @if (item.price === null) {
+                      <span>Unavailable</span>
+                    } @else {
+                      <span>{{ item.currency ?? 'Currency unknown' }} {{ item.price | number:'1.2-2' }}</span>
+                    }
+                    <small> · snapshot only; may be delayed</small>
+                  </p>
+                  <div class="cart-actions">
+                    <label>
+                      Signed whole-share quantity
+                      <input
+                        type="number"
+                        step="1"
+                        [value]="item.quantity"
+                        [disabled]="loading()"
+                        (change)="changeQuantity(item, $event)"
+                      />
+                    </label>
+                    <button
+                      mat-button
+                      type="button"
+                      [disabled]="loading()"
+                      (click)="removeCartItem(item)"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                  @if (estimate(item) !== null) {
+                    <p class="estimate">
+                      Estimate: {{ item.quantity > 0 ? item.quantity : -item.quantity }} ×
+                      {{ item.currency ?? 'unknown currency' }}
+                      {{ item.price | number:'1.2-2' }} =
+                      {{ item.currency ?? 'unknown currency' }}
+                      {{ estimate(item) | number:'1.2-2' }}
+                    </p>
+                  }
+                </article>
+              }
+            </div>
+
+            @if (totals(); as total) {
+              <p class="totals">
+                Estimated buy: {{ total.currency }} {{ total.buys | number:'1.2-2' }} ·
+                Estimated sell: {{ total.currency }} {{ total.sells | number:'1.2-2' }} ·
+                Net cash needed: {{ total.currency }} {{ total.net | number:'1.2-2' }}
+              </p>
+            } @else if (cart().some(item => item.quantity !== 0)) {
+              <p class="totals-unavailable">
+                Cart totals unavailable: prices must be available and share one known currency.
+                No currency conversion is applied.
+              </p>
+            }
+
+            <button
+              mat-raised-button
+              color="primary"
+              type="button"
+              [disabled]="loading() || !cart().some(item => item.quantity !== 0)"
+              (click)="reviewCart()"
+            >
+              Review only
+            </button>
+            @if (reviewed()) {
+              <p class="review-notice" role="status">
+                Review only: no order is placed or sent to a broker.
+              </p>
+              <ul class="review-list">
+                @for (item of cart(); track item.id) {
+                  @if (item.quantity !== 0) {
+                    <li>
+                      {{ item.ticker }} · {{ item.quantity > 0 ? 'Buy' : 'Sell' }}
+                      {{ item.quantity > 0 ? item.quantity : -item.quantity }} · Signal: {{ item.signal }}
+                    </li>
+                  }
+                }
+              </ul>
+            }
+          }
+        </mat-card-content>
+      </mat-card>
+    </div>
+  }
+</main>
