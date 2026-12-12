@@ -4,6 +4,8 @@ import com.investiq.risk.model.ApprovedTrade;
 import com.investiq.risk.model.MarketExitAssessment;
 import com.investiq.risk.model.RiskAssessment;
 import com.investiq.risk.model.RiskCandidate;
+import com.investiq.shared.financial.FinancialPrecision;
+import com.investiq.shared.exception.QuantityOutOfRangeException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.DayOfWeek;
@@ -112,14 +114,21 @@ public class RiskAssessmentService {
             return 0;
         }
 
-        int quantity = allocatableCash.divide(
+        BigDecimal quantity = allocatableCash.divide(
             entryPrice,
             0,
             RoundingMode.DOWN
-        ).intValue();
-        return quantity > 0
-            ? quantity
-            : 0;
+        );
+        if (quantity.signum() <= 0) {
+            return 0;
+        }
+        try {
+            return quantity.intValueExact();
+        } catch (ArithmeticException exception) {
+            throw new QuantityOutOfRangeException(
+                "Calculated whole-share quantity exceeds the supported integer range."
+            );
+        }
     }
 
     public String sectorForTicker(String ticker) {
@@ -258,15 +267,19 @@ public class RiskAssessmentService {
                 List.of("Invalid allocation cap"));
         }
         BigDecimal allocatable = cash.multiply(cap)
-            .divide(new BigDecimal("100"), 8, RoundingMode.HALF_UP);
+            .divide(
+                new BigDecimal("100"),
+                FinancialPrecision.FINANCIAL_SCALE,
+                FinancialPrecision.FINANCIAL_ROUNDING
+            );
 
         if (cash.compareTo(new BigDecimal("20000")) > 0
             || !enabled.contains(6)) {
             List<ApprovedTrade> approved = new ArrayList<>();
             BigDecimal equalWeight = allocatable.divide(
                 BigDecimal.valueOf(confidencePassed.size()),
-                8,
-                RoundingMode.HALF_UP
+                FinancialPrecision.FINANCIAL_SCALE,
+                FinancialPrecision.FINANCIAL_ROUNDING
             );
             for (RiskCandidate candidate : confidencePassed) {
                 int quantity = calculateWholeShareQuantity(

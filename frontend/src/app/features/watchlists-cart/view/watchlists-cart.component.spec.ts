@@ -132,9 +132,65 @@ describe('WatchlistsCartComponent', () => {
 
     expect(component.totals()).toEqual({
       currency: 'INR',
-      buys: 376.5,
-      sells: 100,
-      net: 276.5
+      buys: '376.50',
+      sells: '100.00',
+      net: '276.50'
     });
+  });
+
+  it('uses decimal-safe estimate and total formatting at display boundaries', () => {
+    const fixture = TestBed.createComponent(WatchlistsCartComponent);
+    const component = fixture.componentInstance;
+    const makeItem = (
+      id: string,
+      quantity: number,
+      price: number | null
+    ) => ({
+      id,
+      ticker: id,
+      name: id,
+      signal: quantity < 0 ? 'SELL' : 'BUY',
+      quantity,
+      holdingQuantity: 0,
+      price,
+      currency: 'INR',
+      snapshot: {
+        ticker: id,
+        instrumentKey: id,
+        recommendation: 'BUY',
+        price,
+        rsi14: null,
+        averageVolume20: null,
+        relativeVolume: null,
+        atrPct: null,
+        sma50: null,
+        positiveSignals: null,
+        signalScore: null,
+        passesFilters: true
+      }
+    });
+
+    const buy = makeItem('BUY', 3, 0.1);
+    const sell = makeItem('SELL', -1, 1.005);
+    component.cart.set([buy, sell]);
+
+    expect(component.estimate(buy)).toBe('0.30');
+    expect(component.estimate(sell)).toBe('1.01');
+    expect(component.totals()).toEqual({
+      currency: 'INR',
+      buys: '0.30',
+      sells: '1.01',
+      net: '-0.71'
+    });
+
+    const zeroQuantity = makeItem('ZERO', 0, 10);
+    component.cart.set([zeroQuantity]);
+    expect(component.estimate(zeroQuantity)).toBe('0.00');
+    expect(component.totals()).toBeNull();
+
+    const unavailablePrice = makeItem('MISSING', 1, null);
+    component.cart.set([unavailablePrice]);
+    expect(component.estimate(unavailablePrice)).toBeNull();
+    expect(component.totals()).toBeNull();
   });
 });

@@ -53,6 +53,58 @@ class PortfolioCalculationServiceTests {
     }
 
     @Test
+    void roundsPositiveAndNegativeHalfwayValuesAtEightDecimalPlaces() {
+        PortfolioSummary summary = service.calculate(List.of(
+            new HoldingInput(
+                "LONG",
+                "Equity",
+                BigDecimal.ONE,
+                BigDecimal.ZERO,
+                new BigDecimal("0.000000005")
+            ),
+            new HoldingInput(
+                "SHORT",
+                "Trading",
+                BigDecimal.ONE.negate(),
+                BigDecimal.ZERO,
+                new BigDecimal("0.000000005")
+            )
+        ));
+
+        assertThat(summary.grossExposure()).isEqualByComparingTo("0.00000002");
+        assertThat(summary.holdings().get(0).profitLoss())
+            .isEqualByComparingTo("0.00000001");
+        assertThat(summary.holdings().get(1).profitLoss())
+            .isEqualByComparingTo("-0.00000001");
+        assertThat(summary.holdings().get(0).marketValue().scale()).isEqualTo(8);
+        assertThat(summary.returnPercentage()).isEqualByComparingTo("0.00000000");
+    }
+
+    @Test
+    void calculatesRepeatingPercentagesWithoutIntermediateTruncation() {
+        PortfolioSummary summary = service.calculate(List.of(
+            new HoldingInput(
+                "THIRD",
+                "Equity",
+                BigDecimal.ONE,
+                new BigDecimal("3"),
+                new BigDecimal("4")
+            )
+        ));
+
+        assertThat(summary.holdings().getFirst().returnPercentage())
+            .isEqualByComparingTo("33.33333333");
+        assertThat(summary.returnPercentage()).isEqualByComparingTo("33.33333333");
+    }
+
+    @Test
+    void emptyAndMissingPortfolioInputsReturnZeroValuation() {
+        assertThat(service.calculate(null).holdings()).isEmpty();
+        assertThat(service.calculate(List.of()).grossExposure())
+            .isEqualByComparingTo("0");
+    }
+
+    @Test
     void matchesPythonAllocationFixtureForShortAndMutualFund() {
         PortfolioSummary summary = service.calculate(List.of(
             new HoldingInput("Equity", "Equity", new BigDecimal("2"), new BigDecimal("100"), new BigDecimal("120")),

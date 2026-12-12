@@ -77,9 +77,33 @@ class MutualFundValuationServiceTests {
     }
 
     @Test
+    void roundsNavValuationAndReturnsAtTheSharedEightDecimalContract() {
+        var result = service.value(new MutualFundValuationRequest(List.of(
+            holding(
+                "Precision fund",
+                "1",
+                "1.000000005",
+                "1.000000015",
+                null,
+                null,
+                null
+            )
+        )));
+
+        assertThat(result.investedValue()).isEqualByComparingTo("1.00000001");
+        assertThat(result.currentValue()).isEqualByComparingTo("1.00000002");
+        assertThat(result.profitLoss()).isEqualByComparingTo("0.00000001");
+        assertThat(result.returnPercentage()).isEqualByComparingTo("0.00000100");
+        assertThat(result.holdings().getFirst().returnPercentage())
+            .isEqualByComparingTo("0.00000100");
+    }
+
+    @Test
     void missingOrNonPositiveLatestNavIsRejected() {
         assertInvalid(holding("Fund", "1", "10", null, null, null, null));
         assertInvalid(holding("Fund", "1", "10", "0", null, null, null));
+        assertInvalid(holding("Fund", null, "10", "11", null, null, null));
+        assertInvalid(holding("Fund", "1", null, "11", null, null, null));
     }
 
     @Test

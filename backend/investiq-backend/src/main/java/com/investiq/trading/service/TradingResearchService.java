@@ -1,14 +1,18 @@
 package com.investiq.trading.service;
 
 import com.investiq.risk.service.RiskAssessmentService;
+import com.investiq.shared.financial.FinancialPrecision;
 import com.investiq.trading.model.TradeResearch;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.math.RoundingMode;
 import java.util.Locale;
 import org.springframework.stereotype.Service;
 
 @Service
 public class TradingResearchService {
+    private static final BigInteger MAX_SAFE_QUANTITY =
+        BigInteger.valueOf(9_007_199_254_740_991L);
     private final RiskAssessmentService riskService;
 
     public TradingResearchService(RiskAssessmentService riskService) {
@@ -41,7 +45,11 @@ public class TradingResearchService {
         BigDecimal riskReward = BigDecimal.ZERO;
         if (valid) {
             riskReward = targetPrice.subtract(entryPrice)
-                .divide(entryPrice.subtract(stopLoss), 8, RoundingMode.HALF_UP);
+                .divide(
+                    entryPrice.subtract(stopLoss),
+                    FinancialPrecision.FINANCIAL_SCALE,
+                    FinancialPrecision.FINANCIAL_ROUNDING
+                );
         }
         int quantity = valid
             ? riskService.calculateWholeShareQuantity(
@@ -77,11 +85,7 @@ public class TradingResearchService {
                 || perAddBudget == null) {
                 return 0;
             }
-            return perAddBudget.divide(
-                price,
-                0,
-                RoundingMode.DOWN
-            ).intValue();
+            return riskService.calculateWholeShareQuantity(perAddBudget, price);
         }
         if (held == 0) {
             return 0;
@@ -97,21 +101,23 @@ public class TradingResearchService {
         if (quantity == null) {
             return false;
         }
+        BigInteger wholeQuantity;
         try {
-            quantity.toBigIntegerExact();
+            wholeQuantity = quantity.toBigIntegerExact();
         } catch (ArithmeticException exception) {
             return false;
         }
-        double held = holdingQuantity == null
-            ? 0.0
-            : holdingQuantity.doubleValue();
-        double value = quantity.doubleValue();
-        if (!Double.isFinite(value)
-            || Math.rint(value) != value
-            || Math.abs(value) > 9007199254740991L) {
+        if (wholeQuantity.abs().compareTo(MAX_SAFE_QUANTITY) > 0) {
             return false;
         }
-        return held <= 0 || value >= -Math.floor(held);
+        BigDecimal held = holdingQuantity == null
+            ? BigDecimal.ZERO
+            : holdingQuantity;
+        if (held.signum() <= 0) {
+            return true;
+        }
+        BigDecimal minimumSell = held.setScale(0, RoundingMode.FLOOR).negate();
+        return new BigDecimal(wholeQuantity).compareTo(minimumSell) >= 0;
     }
 
     private boolean isPositive(BigDecimal value) {

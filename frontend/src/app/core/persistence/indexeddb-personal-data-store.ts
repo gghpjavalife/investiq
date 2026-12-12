@@ -40,8 +40,44 @@ export class IndexedDbPersonalDataStore implements PersonalDataStore {
     operation: (transaction: IDBTransaction) => Promise<T>
   ): Promise<T> {
     return this.open(database, store).then(db => {
-      const transaction = db.transaction(store, mode);
-      return operation(transaction);
+      try {
+        return this.execute(db, store, mode, operation);
+      } catch (error: unknown) {
+        if (!(error instanceof DOMException) || error.name !== 'InvalidStateError') {
+          throw error;
+        }
+        return this.evictConnection(database, store, db)
+          .then(() => this.open(database, store))
+          .then(reopened => this.execute(reopened, store, mode, operation));
+      }
+    });
+  }
+
+  private execute<T>(
+    db: IDBDatabase,
+    store: string,
+    mode: IDBTransactionMode,
+    operation: (transaction: IDBTransaction) => Promise<T>
+  ): Promise<T> {
+    const transaction = db.transaction(store, mode);
+    const completion = this.waitForTransaction(transaction);
+    return operation(transaction).then(result => completion.then(() => result));
+  }
+
+  private evictConnection(
+    database: string,
+    store: string,
+    db: IDBDatabase
+  ): Promise<void> {
+    const cacheKey = `${database}:${store}`;
+    const opening = this.stores.get(cacheKey);
+    if (!opening) {
+      return Promise.resolve();
+    }
+    return opening.then(cached => {
+      if (cached === db && this.stores.get(cacheKey) === opening) {
+        this.stores.delete(cacheKey);
+      }
     });
   }
 
@@ -132,7 +168,23 @@ export class IndexedDbPersonalDataStore implements PersonalDataStore {
   private request<T>(request: IDBRequest<T>): Promise<T> {
     return new Promise((resolve, reject) => {
       request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
+      request.onerror = () =>
+        reject(request.error ?? new Error('IndexedDB request failed.'));
     });
+  }
+
+  private waitForTransaction(transaction: IDBTransaction): Promise<void> {
+    const completion = new Promise<void>((resolve, reject) => {
+      transaction.addEventListener('complete', () => resolve(), { once: true });
+      transaction.addEventListener(
+        'abort',
+        () => reject(
+          transaction.error ?? new Error('IndexedDB transaction was aborted.')
+        ),
+        { once: true }
+      );
+    });
+    void completion.catch(() => undefined);
+    return completion;
   }
 }

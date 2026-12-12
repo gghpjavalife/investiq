@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.investiq.risk.model.RiskAssessment;
 import com.investiq.risk.model.RiskCandidate;
 import com.investiq.risk.service.RiskAssessmentService;
+import com.investiq.shared.exception.QuantityOutOfRangeException;
 import java.math.BigDecimal;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
@@ -179,5 +180,39 @@ class RiskAssessmentServiceTests {
     void sectorLookupReusesTheRiskModuleTickerMapping() {
         assertThat(service.sectorForTicker(" reliance ")).isEqualTo("Energy");
         assertThat(service.sectorForTicker("unknown")).isEqualTo("Unclassified");
+    }
+
+    @Test
+    void wholeShareSizingUsesExactBigDecimalFloorAtZeroAndFractionalBoundaries() {
+        assertThat(service.calculateWholeShareQuantity(
+            new BigDecimal("10.00000000"),
+            new BigDecimal("5.00000000")
+        )).isEqualTo(2);
+        assertThat(service.calculateWholeShareQuantity(
+            new BigDecimal("9.99999999"),
+            new BigDecimal("5")
+        )).isEqualTo(1);
+        assertThat(service.calculateWholeShareQuantity(
+            new BigDecimal("4.99999999"),
+            new BigDecimal("5")
+        )).isZero();
+        assertThat(service.calculateWholeShareQuantity(
+            BigDecimal.ZERO,
+            BigDecimal.ONE
+        )).isZero();
+        assertThat(service.calculateWholeShareQuantity(
+            BigDecimal.ONE,
+            null
+        )).isZero();
+        assertThat(service.calculateWholeShareQuantity(
+            new BigDecimal(Integer.MAX_VALUE),
+            BigDecimal.ONE
+        )).isEqualTo(Integer.MAX_VALUE);
+        assertThatThrownBy(() -> service.calculateWholeShareQuantity(
+            new BigDecimal("2147483648"),
+            BigDecimal.ONE
+        ))
+            .isInstanceOf(QuantityOutOfRangeException.class)
+            .hasMessageContaining("supported integer range");
     }
 }

@@ -111,6 +111,20 @@ public class GlobalExceptionHandler {
         );
     }
 
+    @ExceptionHandler(QuantityOutOfRangeException.class)
+    ResponseEntity<ApiError> handleQuantityOutOfRange(
+        QuantityOutOfRangeException exception,
+        HttpServletRequest request
+    ) {
+        return response(
+            HttpStatus.BAD_REQUEST,
+            "QUANTITY_OUT_OF_RANGE",
+            exception.getMessage(),
+            List.of(),
+            request
+        );
+    }
+
     @ExceptionHandler(Exception.class)
     ResponseEntity<ApiError> handleUnexpected(
         Exception exception,

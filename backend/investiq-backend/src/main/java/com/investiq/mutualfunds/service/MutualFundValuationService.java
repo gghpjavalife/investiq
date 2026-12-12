@@ -7,6 +7,7 @@ import com.investiq.mutualfunds.dto.MutualFundValuationResponse;
 import com.investiq.mutualfunds.exception.MutualFundValidationException;
 import com.investiq.portfolio.model.HoldingInput;
 import com.investiq.portfolio.service.PortfolioCalculationService;
+import com.investiq.shared.financial.FinancialPrecision;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
@@ -15,6 +16,8 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class MutualFundValuationService {
+    private static final int SCALE = FinancialPrecision.FINANCIAL_SCALE;
+    private static final RoundingMode ROUNDING = FinancialPrecision.FINANCIAL_ROUNDING;
     private static final String INVALID_VALUES =
         "The CSV contains invalid units, cost NAV, or latest NAV.";
     private static final String REQUIRED_FIELDS =
@@ -83,7 +86,7 @@ public class MutualFundValuationService {
                 sourceRow.navDate(),
                 sourceRow.units()
                     .multiply(sourceRow.averageNav())
-                    .setScale(8, RoundingMode.HALF_UP),
+                    .setScale(SCALE, ROUNDING),
                 calculated.marketValue(),
                 calculated.profitLoss(),
                 percentage(
@@ -113,10 +116,10 @@ public class MutualFundValuationService {
 
     private BigDecimal percentage(BigDecimal profitLoss, BigDecimal investedValue) {
         if (investedValue.signum() == 0) {
-            return BigDecimal.ZERO.setScale(8);
+            return BigDecimal.ZERO.setScale(SCALE);
         }
         return profitLoss
             .multiply(BigDecimal.valueOf(100))
-            .divide(investedValue, 8, RoundingMode.HALF_UP);
+            .divide(investedValue, SCALE, ROUNDING);
     }
 }

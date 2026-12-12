@@ -4,6 +4,7 @@ import com.investiq.portfolio.model.CalculatedHolding;
 import com.investiq.portfolio.model.HoldingInput;
 import com.investiq.portfolio.model.NormalizedHolding;
 import com.investiq.portfolio.model.PortfolioSummary;
+import com.investiq.shared.financial.FinancialPrecision;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.List;
@@ -12,8 +13,8 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class PortfolioCalculationService {
-    private static final RoundingMode ROUNDING = RoundingMode.HALF_UP;
-    private static final int SCALE = 8;
+    private static final RoundingMode ROUNDING = FinancialPrecision.FINANCIAL_ROUNDING;
+    private static final int SCALE = FinancialPrecision.FINANCIAL_SCALE;
 
     public PortfolioSummary calculate(List<HoldingInput> inputs) {
         List<NormalizedHolding> normalized = inputs == null
@@ -138,8 +139,7 @@ public class PortfolioCalculationService {
 
     private BigDecimal percentage(BigDecimal numerator, BigDecimal denominator) {
         return numerator
-            .divide(denominator, 8, ROUNDING)
             .multiply(BigDecimal.valueOf(100))
-            .setScale(SCALE, ROUNDING);
+            .divide(denominator, SCALE, ROUNDING);
     }
 }

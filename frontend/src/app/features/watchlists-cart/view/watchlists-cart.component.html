@@ -98,7 +98,7 @@
                       {{ item.currency ?? 'unknown currency' }}
                       {{ item.price | number:'1.2-2' }} =
                       {{ item.currency ?? 'unknown currency' }}
-                      {{ estimate(item) | number:'1.2-2' }}
+                      {{ estimate(item) }}
                     </p>
                   }
                 </article>
@@ -107,9 +107,9 @@
 
             @if (totals(); as total) {
               <p class="totals">
-                Estimated buy: {{ total.currency }} {{ total.buys | number:'1.2-2' }} ·
-                Estimated sell: {{ total.currency }} {{ total.sells | number:'1.2-2' }} ·
-                Net cash needed: {{ total.currency }} {{ total.net | number:'1.2-2' }}
+                Estimated buy: {{ total.currency }} {{ total.buys }} ·
+                Estimated sell: {{ total.currency }} {{ total.sells }} ·
+                Net cash needed: {{ total.currency }} {{ total.net }}
               </p>
             } @else if (cart().some(item => item.quantity !== 0)) {
               <p class="totals-unavailable">

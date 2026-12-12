@@ -60,9 +60,16 @@ access tokens, refresh tokens, or provider credentials.
 
 Portfolio holdings, Mutual Fund holdings, watchlists, cart items, and
 preferences use separate object stores in the `investiq-local` IndexedDB
-database. The persistence regression test creates additional stores and
-verifies earlier data remains readable after schema upgrades. API credentials
-are not part of the persisted schemas.
+database. The persistence regression suite verifies that writes resolve only
+after transaction commit, aborted writes reject, old stores survive an
+external version upgrade, a new store instance can read data after the
+simulated reload, and separate test database names remain isolated. Upgrade
+tests use uniquely named synthetic databases and never clear application
+data. On `versionchange`, cached connections close and are reopened on the next
+operation; a closed cached connection is also reopened after a
+`InvalidStateError`. Storage errors remain explicit; there is no automatic
+database reset or destructive recovery. API credentials are not part of the
+persisted schemas.
 
 The Dashboard consumes Portfolio selectors and does not recalculate portfolio
 metrics. Mutual Fund valuation delegates to the existing Portfolio calculation
@@ -89,14 +96,32 @@ documented in [PYTHON_REFERENCE.md](./PYTHON_REFERENCE.md):
 - Notification exit-boundary behavior and disabled delivery configuration.
 
 Backend Portfolio and Mutual Fund calculations use `BigDecimal` with the
-existing eight-decimal `HALF_UP` contract. Python reference calculations use
-unrounded floating-point values, so results requiring more than eight decimal
-places can differ. The frontend receives JSON decimals as JavaScript numbers,
-which cannot preserve arbitrary decimal precision. This is a representation
-boundary; authoritative Portfolio, Risk, Trading, and Mutual Fund calculations
-remain in Java and were not changed. Watchlist/cart totals use JavaScript
-floating-point arithmetic and two-decimal display rounding and are research
-estimates only.
+shared eight-decimal `HALF_UP` contract. Portfolio percentage calculation now
+multiplies by 100 before its final division, avoiding intermediate truncation
+without changing the P&L/cost-basis formula. Risk allocation and Trading
+risk/reward ratios also use scale 8 `HALF_UP`; whole-share sizing retains
+round-down behavior. Risk and Trading share the same whole-share sizing
+implementation; a calculated quantity outside the Java `int` response range
+is rejected explicitly as `QUANTITY_OUT_OF_RANGE` rather than narrowed.
+Market-data bid/ask spread normalization remains a
+separate four-decimal `HALF_EVEN` contract, and candle volume must remain
+integral.
+
+Python reference calculations use unrounded floating-point values, so Java
+outputs can still differ beyond eight decimals. The frontend receives JSON
+decimals as JavaScript numbers, which cannot preserve arbitrary decimal
+precision. This representation boundary remains unresolved; authoritative
+Portfolio, Risk, Trading, and Mutual Fund calculations stay in Java. Cart
+estimates now use decimal-string/`BigInt` multiplication and aggregation,
+then half-away-from-zero two-decimal display formatting to avoid binary
+floating-point accumulation artifacts. The source values still arrive as
+JavaScript numbers, and cart values remain non-authoritative research
+estimates.
+
+New boundary tests pin Java rounding at 8 decimal places, percentage
+calculation for repeating ratios, zero/missing inputs, whole-share limits,
+and cart rounding/aggregation. These tests enforce the current Java contract;
+they do not claim that Python's unrounded floating-point values are identical.
 
 The Python reference test suites were not run during this validation. The
 Python implementation was not modified; parity claims are limited to the
@@ -176,8 +201,8 @@ Turso, broker, AI, or market-data service was contacted.
 
 | Command | Result |
 | --- | --- |
-| Maven `clean package` using Maven 3.9.11 and Java 21.0.13.1 | **PASS**; compilation and packaging succeeded; 94 tests passed, 0 failures, 0 errors, 0 skipped. The Spring context test used in-memory H2. |
-| `npm.cmd run test -- --watch=false` | **PASS**; 47 tests passed across 25 files. |
+| Maven `clean package` using Maven 3.9.11 and Java 21.0.13.1 | **PASS**; compilation and packaging succeeded; 103 tests passed, 0 failures, 0 errors, 0 skipped. The Spring context test used in-memory H2. |
+| `npm.cmd run test -- --watch=false` | **PASS**; 55 tests passed across 26 files. |
 | `npm.cmd run build` | **PASS**; Angular production bundle and lazy feature chunks generated. |
 | Security/API regression checks | **PASS**; 31 Spring tests covered approved local-origin auth, protected endpoint access, CORS preflight, remote/untrusted request rejection, and unsafe profile/binding validation. |
 | Local browser/API smoke test | **PASS**; see the dated results above. The VS Code Java debugger failure remains undiagnosed because its build output/logs were unavailable; the validated JAR started directly and browser/API checks passed. |

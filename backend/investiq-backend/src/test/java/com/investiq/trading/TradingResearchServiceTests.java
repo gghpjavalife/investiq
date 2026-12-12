@@ -1,8 +1,10 @@
 package com.investiq.trading;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.investiq.risk.service.RiskAssessmentService;
+import com.investiq.shared.exception.QuantityOutOfRangeException;
 import com.investiq.trading.model.TradeResearch;
 import com.investiq.trading.service.TradingResearchService;
 import java.math.BigDecimal;
@@ -30,6 +32,23 @@ class TradingResearchServiceTests {
         assertThat(research.riskRewardRatio()).isEqualByComparingTo("2");
         assertThat(research.quantity()).isEqualTo(2);
         assertThat(research.valid()).isTrue();
+    }
+
+    @Test
+    void riskRewardUsesHalfUpEightDecimalPrecisionAtRepeatingBoundary() {
+        TradeResearch research = service.research(
+            "ABC",
+            new BigDecimal("100"),
+            new BigDecimal("100"),
+            new BigDecimal("101"),
+            new BigDecimal("97"),
+            BigDecimal.ONE,
+            new BigDecimal("80"),
+            "swing",
+            new BigDecimal("1000")
+        );
+
+        assertThat(research.riskRewardRatio()).isEqualByComparingTo("0.33333333");
     }
 
     @Test
@@ -70,7 +89,19 @@ class TradingResearchServiceTests {
     }
 
     @Test
-    void quantityValidationRejectsFractionsNaNAndOversell() {
+    void rebalanceSizingRejectsCountsOutsideTheIntegerResponseRange() {
+        assertThatThrownBy(() -> service.rebalanceQuantity(
+            "ADD",
+            0,
+            BigDecimal.ONE,
+            new BigDecimal("2147483648")
+        ))
+            .isInstanceOf(QuantityOutOfRangeException.class)
+            .hasMessageContaining("supported integer range");
+    }
+
+    @Test
+    void quantityValidationRejectsFractionsAndOversell() {
         assertThat(service.validateQuantity(
             new BigDecimal("10"), new BigDecimal("-1.5")
         )).isFalse();
@@ -83,5 +114,19 @@ class TradingResearchServiceTests {
         assertThat(service.validateQuantity(
             BigDecimal.ZERO, new BigDecimal("-11")
         )).isTrue();
+    }
+
+    @Test
+    void quantityValidationCoversZeroMissingAndSafeIntegerBoundaries() {
+        assertThat(service.validateQuantity(BigDecimal.ZERO, null)).isFalse();
+        assertThat(service.validateQuantity(BigDecimal.ZERO, BigDecimal.ZERO)).isTrue();
+        assertThat(service.validateQuantity(
+            BigDecimal.ZERO,
+            new BigDecimal("9007199254740991")
+        )).isTrue();
+        assertThat(service.validateQuantity(
+            BigDecimal.ZERO,
+            new BigDecimal("9007199254740992")
+        )).isFalse();
     }
 }

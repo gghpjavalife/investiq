@@ -39,6 +39,13 @@ Repository fixture coverage includes the allocation fixture producing
 316 gross exposure, 280 invested amount, 516 portfolio value, and 56 total P&L,
 plus signed short and mutual-fund P&L behavior.
 
+The Java contract uses `BigDecimal` inputs limited by the Portfolio REST DTO
+to 18 integer and 8 fractional digits. Calculated monetary values,
+percentages, and allocations use scale 8 with `HALF_UP`. Percentage outputs
+round only after multiplying P&L by 100 and dividing by cost basis, avoiding
+an earlier intermediate rounding step. Python's unrounded floating-point
+results can still differ beyond the Java eight-decimal output scale.
+
 ## Portfolio Dashboard aggregation
 
 The Dashboard uses the existing Portfolio summary and does not duplicate
@@ -149,7 +156,9 @@ return 10%) and 10 units at average NAV 50/latest NAV 60 (invested 500,
 current 600, P&L 100, return 20%). Java reuses Portfolio valuation/P&L and
 rounds to the existing eight-decimal `HALF_UP` contract; mutual-fund
 percentages are rounded after multiplying by 100 to avoid intermediate
-percentage truncation.
+percentage truncation. The mutual-fund request currently does not impose the
+Portfolio DTO's 18/8 input digit limit; outputs still use the shared
+eight-decimal contract.
 
 The protected `POST /api/v1/mutual-funds/valuation` contract is stateless.
 Personal rows are stored only in browser IndexedDB; the UI holds detailed
@@ -202,11 +211,14 @@ and `.BO` tickers; no conversion is applied.
 Cart quantity checks reuse the existing authenticated Trading
 `POST /api/v1/trading/quantity-validation` contract. The review state follows
 Python's nonzero and whole-share validation behavior but is explicitly
-display-only; no order is submitted. The browser's aggregate estimates use
-JavaScript floating-point arithmetic and two-decimal display rounding, so
-they are approximate research values, not authoritative financial
-calculations. Backend quantity validation continues to use the established
-Trading service behavior.
+display-only; no order is submitted. The browser converts its numeric
+quantity/price inputs to their shortest decimal strings, then uses integer
+decimal arithmetic for products and aggregation. Estimates are formatted to
+two places with half-away-from-zero display rounding, and no currency
+conversion is applied. They remain approximate research values: JSON/API
+values have already crossed JavaScript's IEEE-754 `Number` boundary and are
+not authoritative financial calculations. Backend quantity validation
+continues to use the established Trading service behavior.
 
 Parity boundary: the migrated UI can add symbols from scanner results but does
 not yet expose Python's full active NSE/BSE instrument-master picker, which
@@ -217,15 +229,13 @@ limited to `.NS`/`.BO` tickers, and Python's home rebalance-suggestion-to-cart
 flow is not represented. These inputs remain unavailable rather than being
 guessed. No broker, Turso, or external market-data access is introduced.
 
-Verification: the Angular suite passed **33 tests across 20 files** and the
-production build succeeded. The IndexedDB test exercises adding a second named
-object store without losing the first store's data. The full backend suite
-could not be rerun because Maven and a Maven wrapper are unavailable in this
-environment; Step 5J adds no backend code and calls only the existing quantity
-validation contract. The existing pre-Step-5J Surefire reports show 63 backend
-tests passed, but that result was not rerun for this step. Python pytest was
-not run; parity assertions were taken from the verified Python scanner/cart
-source and tests.
+Verification at Step 5J: the Angular suite passed **33 tests across 20 files**
+and the production build succeeded. IndexedDB regression coverage has since
+been expanded to verify transaction commit/abort results, named-store
+upgrades, reopening from a new store instance, and separation between test
+database namespaces. The historical Step 5J backend test counts above were
+not rerun at that step. Python pytest was not run; parity assertions were
+taken from the verified Python scanner/cart source and tests.
 
 ## Settings and notification-management foundation
 
@@ -324,3 +334,32 @@ passed: `npm.cmd run test -- --watch=false` (44 tests across 24 files) and
 Git's existing LF-to-CRLF working-copy warnings for `frontend/package.json`
 and `frontend/package-lock.json`. Python tests were not run; the Python source
 and deterministic test fixtures were reviewed read-only.
+
+## Financial precision and IndexedDB reliability contract
+
+| Area | InvestIQ contract | Remaining parity boundary |
+| --- | --- | --- |
+| Portfolio REST inputs and outputs | Inputs: 18 integer/8 fractional digits. Java `BigDecimal` calculations and output percentages/allocations: scale 8, `HALF_UP`. Percentages round after multiplying the numerator by 100. | Python uses unrounded floating point; values beyond eight decimal places can differ. The REST JSON number becomes a JavaScript `Number` in Angular, so arbitrary decimal precision is not preserved there. |
+| Mutual-fund valuation | Java `BigDecimal`; valuation and percentages output at scale 8, `HALF_UP`. Missing/invalid NAVs are rejected; zero units and zero invested value produce zero valuation/return. | The request has no explicit 18/8 digit limit. Python outputs are unrounded; values beyond scale 8 can differ. |
+| Risk allocation and Trading research | Risk cash caps/equal weights and Trading risk/reward ratios use scale 8, `HALF_UP`. Whole-share budget sizing divides with `DOWN`; quantity validation requires an exact integer and enforces the JavaScript safe-integer ceiling `2^53−1`. | Whole-share output remains a Java `int`; calculated quantities above `Integer.MAX_VALUE` now fail explicitly with a typed `QUANTITY_OUT_OF_RANGE` 400 response instead of narrowing/wrapping. Supporting larger quantities requires a future API type decision. |
+| Market-data normalization | Bid/ask spread percentage uses scale 4, `HALF_EVEN`; candle volume must be integral (`UNNECESSARY`), and fractional epoch seconds are floored. | This provider-normalization contract is intentionally separate from portfolio calculation precision. |
+| Watchlist/research-cart estimates | The browser converts finite number inputs to shortest decimal strings, uses integer decimal products/sums, and formats estimates at two places with half-away-from-zero rounding. | Values are display-only; input numbers may already have lost precision at the JavaScript/JSON boundary, and no currency conversion is performed. |
+
+These are representation/rounding differences, not permission to change the
+Python business formulas. Java remains authoritative for Portfolio, Risk,
+Trading, and Mutual Fund calculations. Regression tests characterize existing
+Python fixtures and separately pin InvestIQ's explicit decimal boundaries;
+Python pytest is not run as part of this migration.
+
+The browser stores personal data in origin-scoped `investiq-local` IndexedDB
+object stores; it is not isolated by OS user or application account. Store
+creation is additive and preserves existing stores. Cached database
+connections close and are invalidated on `versionchange`; an unexpectedly
+closed cached connection is reopened on the next operation. Writes resolve
+only after transaction completion, and request/transaction errors reject
+instead of reporting a successful save. Tests use uniquely named synthetic
+databases to verify external version upgrades, reopen through a new store
+instance, record preservation, abort behavior, closed-connection recovery,
+and database-name isolation. No application database is cleared or
+automatically reset. Recovery from browser storage eviction/corruption and
+per-account separation remain unresolved.

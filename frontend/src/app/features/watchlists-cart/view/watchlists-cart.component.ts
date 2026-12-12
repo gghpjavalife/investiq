@@ -15,13 +15,14 @@ import { TradingApiService } from '../../trading/service/trading-api.service';
 import { ErrorMessageComponent } from '../../../shared/error-message/error-message.component';
 import { LoadingComponent } from '../../../shared/loading/loading.component';
 import { ResearchCartItem } from '../model/research-workspace.models';
+import { formatCartEstimate, formatCartTotals } from '../service/cart-estimate';
 import { ResearchWorkspaceService } from '../service/research-workspace.service';
 
 interface CartTotals {
   currency: string;
-  buys: number;
-  sells: number;
-  net: number;
+  buys: string;
+  sells: string;
+  net: string;
 }
 
 @Component({
@@ -204,12 +205,8 @@ export class WatchlistsCartComponent implements OnInit {
     }
   }
 
-  estimate(item: ResearchCartItem): number | null {
-    if (item.price === null || item.price <= 0) {
-      return null;
-    }
-    const estimate = Math.abs(item.quantity) * item.price;
-    return Number.isFinite(estimate) ? estimate : null;
+  estimate(item: ResearchCartItem): string | null {
+    return formatCartEstimate(item.quantity, item.price);
   }
 
   private calculateTotals(items: ResearchCartItem[]): CartTotals | null {
@@ -225,13 +222,8 @@ export class WatchlistsCartComponent implements OnInit {
     if (!currency) {
       return null;
     }
-    const buys = active
-      .filter(item => item.quantity > 0)
-      .reduce((sum, item) => sum + (this.estimate(item) ?? 0), 0);
-    const sells = active
-      .filter(item => item.quantity < 0)
-      .reduce((sum, item) => sum + (this.estimate(item) ?? 0), 0);
-    return { currency, buys, sells, net: buys - sells };
+    const amounts = formatCartTotals(active);
+    return amounts === null ? null : { currency, ...amounts };
   }
 
   private errorMessage(error: unknown, fallback: string): string {
