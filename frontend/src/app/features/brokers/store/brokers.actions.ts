@@ -13,7 +13,7 @@ export const loadBrokersSuccess = createAction(
 );
 export const initiateBrokerConnection = createAction(
   '[Brokers] Initiate Connection',
-  props<{ broker: BrokerId }>()
+  props<{ broker: BrokerId; consentToStoreCredentials: boolean }>()
 );
 export const initiateBrokerConnectionSuccess = createAction(
   '[Brokers] Initiate Connection Success',
@@ -22,6 +22,14 @@ export const initiateBrokerConnectionSuccess = createAction(
 export const syncBroker = createAction(
   '[Brokers] Sync',
   props<{ broker: BrokerId }>()
+);
+export const disconnectBroker = createAction(
+  '[Brokers] Disconnect',
+  props<{ broker: BrokerId }>()
+);
+export const disconnectBrokerSuccess = createAction(
+  '[Brokers] Disconnect Success',
+  props<{ broker: BrokerId; status: BrokerDescriptor['connectionStatus']; message: string }>()
 );
 export const syncBrokerSuccess = createAction(
   '[Brokers] Sync Success',

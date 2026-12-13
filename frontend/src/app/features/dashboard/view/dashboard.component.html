@@ -7,8 +7,8 @@
     <section class="account-context disconnected-state" aria-label="Broker connection">
       <p class="portfolio-guidance">
         Connect a broker to load your portfolio, cash balance, and supported holdings.
-        The GGHP reference configures credentials and callback URL in User settings.
-        That broker flow is unavailable here; this page never accepts credentials.
+        Open the Brokers page to authorize a supported provider. This page never
+        accepts credentials or starts provider authorization.
       </p>
 
       <app-loading [visible]="brokersLoading()" />
@@ -16,8 +16,8 @@
 
       @if (!brokersLoading() && !brokersError() && brokers().length === 0) {
         <p class="broker-empty" role="status">
-          No supported broker configuration is available. Open
-          <strong>User settings → Brokers</strong> to review your settings.
+          No supported broker configuration is available. Open the Brokers page
+          to review the available connections.
         </p>
       }
 
@@ -88,8 +88,8 @@
               }
             </div>
             <p class="credential-safety-note" role="note">
-              Credential entry, saving, OAuth, and broker authentication are disabled.
-              These blank controls do not accept or retain values.
+              Credential entry is disabled on this page. Use the Brokers page for
+              supported OAuth connections; these blank controls do not accept or retain values.
             </p>
           }
 

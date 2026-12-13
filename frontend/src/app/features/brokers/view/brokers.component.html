@@ -6,6 +6,18 @@
 
   <app-loading [visible]="loading()" />
   <app-error-message [message]="error()" />
+  @if (callbackMessage(); as message) {
+    <p class="notice" role="status">{{ message }}</p>
+  }
+
+  <label class="credential-consent">
+    <input
+      type="checkbox"
+      [checked]="storageConsent()"
+      (change)="updateConsent($event)" />
+    I explicitly consent to storing broker access and refresh credentials in the
+    encrypted local vault. They are never returned to the browser.
+  </label>
 
   @if (!brokers().length && !loading() && !error()) {
     <section class="empty" role="status">
@@ -22,6 +34,7 @@
         </mat-card-header>
         <mat-card-content>
           <p>Authentication: {{ broker.authMethod.replaceAll('_', ' ').toLowerCase() }}</p>
+          <p class="notice" role="status">{{ broker.connectionMessage }}</p>
           <ul>
             @for (capability of broker.capabilities; track capability) {
               <li>{{ capability.toLowerCase() }}</li>
@@ -40,10 +53,19 @@
           <button
             mat-button
             type="button"
-            [disabled]="!canStartConnection(broker) || loading()"
+            [disabled]="!canStartConnection(broker) || !storageConsent() || loading()"
             (click)="connect(broker)">
-            Prepare connection
+            Connect
           </button>
+          @if (canDisconnect(broker)) {
+            <button
+              mat-button
+              type="button"
+              [disabled]="loading()"
+              (click)="disconnect(broker)">
+              Disconnect
+            </button>
+          }
           <button
             mat-button
             type="button"
@@ -57,7 +79,7 @@
   </section>
 
   <p class="safety-note" role="note">
-    Live broker calls, token exchange, and credential storage are disabled in this environment.
-    No order execution is available.
+    Provider authorization runs only when server-side credentials and the encrypted local vault
+    are configured. Read-only synchronization and order execution remain unavailable.
   </p>
 </main>

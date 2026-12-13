@@ -3,9 +3,14 @@ package com.investiq.brokers.service;
 import com.investiq.brokers.model.BrokerAuthMethod;
 import com.investiq.brokers.model.BrokerConnectionInitiation;
 import com.investiq.brokers.model.BrokerConnectionStatus;
+import com.investiq.brokers.model.BrokerConnectionStatusInfo;
 import com.investiq.brokers.model.BrokerId;
 import com.investiq.brokers.model.BrokerOAuthCallbackResult;
 import com.investiq.brokers.model.BrokerOAuthCallbackResult.CallbackStatus;
+import com.investiq.brokers.service.BrokerCredentialVault.BrokerSecret;
+import com.investiq.brokers.service.BrokerCredentialVault.CredentialMetadata;
+import com.investiq.brokers.service.BrokerOAuthProviderClient.TokenSet;
+import com.investiq.security.VerifiedOwnerScope;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -14,6 +19,12 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Optional;
+import java.util.function.Supplier;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -21,85 +32,340 @@ import org.springframework.stereotype.Service;
 public class BrokerOAuthService {
     private static final Duration STATE_TTL = Duration.ofMinutes(5);
     private final BrokerOAuthStateRepository states;
+    private final BrokerOAuthProviderClient providers;
+    private final Supplier<BrokerCredentialVault> vaultSupplier;
     private final Clock clock;
     private final SecureRandom secureRandom;
 
     @Autowired
-    public BrokerOAuthService(BrokerOAuthStateRepository states) {
-        this(states, Clock.systemUTC(), new SecureRandom());
+    public BrokerOAuthService(
+        BrokerOAuthStateRepository states,
+        BrokerOAuthProviderClient providers,
+        ObjectProvider<BrokerCredentialVault> vault
+    ) {
+        this(states, providers, vault::getIfAvailable, Clock.systemUTC(), new SecureRandom());
     }
 
     public BrokerOAuthService(
         BrokerOAuthStateRepository states,
+        BrokerOAuthProviderClient providers,
+        BrokerCredentialVault vault,
+        Clock clock,
+        SecureRandom secureRandom
+    ) {
+        this(states, providers, () -> vault, clock, secureRandom);
+    }
+
+    BrokerOAuthService(
+        BrokerOAuthStateRepository states,
+        BrokerOAuthProviderClient providers,
+        Supplier<BrokerCredentialVault> vaultSupplier,
         Clock clock,
         SecureRandom secureRandom
     ) {
         this.states = states;
+        this.providers = providers;
+        this.vaultSupplier = vaultSupplier;
         this.clock = clock;
         this.secureRandom = secureRandom;
     }
 
-    public BrokerConnectionInitiation initiate(BrokerId broker, String ownerId) {
+    public BrokerConnectionInitiation initiate(
+        BrokerId broker,
+        VerifiedOwnerScope owner,
+        boolean consentToStoreCredentials
+    ) {
+        if (!consentToStoreCredentials) {
+            throw new IllegalArgumentException(
+                "Explicit consent is required before storing broker tokens."
+            );
+        }
         BrokerAuthMethod method = authMethod(broker);
-        if (method == BrokerAuthMethod.ANGEL_ONE_CREDENTIAL_TOTP
-            || method == BrokerAuthMethod.CUSTOM_OPERATOR_CONFIG) {
+        BrokerCredentialVault vault = vaultSupplier.get();
+        if (vault == null || !providers.isConfigured(broker)) {
             return new BrokerConnectionInitiation(
                 broker,
                 BrokerConnectionStatus.NOT_CONFIGURED,
                 method,
                 null,
-                null,
-                "Credential-based authentication is not enabled in this environment."
+                "Broker authorization is not configured for this local installation."
             );
         }
-
         byte[] random = new byte[32];
-        secureRandom.nextBytes(random);
-        String state = Base64.getUrlEncoder().withoutPadding().encodeToString(random);
-        Instant now = clock.instant();
-        states.save(
-            digest(state),
-            new BrokerOAuthStateRepository.PendingOAuthState(
-                ownerId,
+        try {
+            secureRandom.nextBytes(random);
+            String state = Base64.getUrlEncoder().withoutPadding().encodeToString(random);
+            String authorizationUrl = providers.authorizationUrl(broker, state);
+            Instant now = clock.instant();
+            states.save(
+                digest(state),
+                new BrokerOAuthStateRepository.PendingOAuthState(
+                    owner.value(),
+                    broker,
+                    now.plus(STATE_TTL)
+                ),
+                now
+            );
+            return new BrokerConnectionInitiation(
                 broker,
-                now.plus(STATE_TTL)
-            ),
-            now
-        );
-        return new BrokerConnectionInitiation(
-            broker,
-            BrokerConnectionStatus.CONNECTING,
-            method,
-            state,
-            "/api/v1/brokers/" + broker.name() + "/oauth/callback",
-            "Authorization exchange remains disabled until a provider client is configured."
-        );
+                BrokerConnectionStatus.CONNECTING,
+                method,
+                authorizationUrl,
+                "Continue at the broker to authorize this connection."
+            );
+        } finally {
+            Arrays.fill(random, (byte) 0);
+        }
     }
 
     public BrokerOAuthCallbackResult complete(
         BrokerId broker,
-        String ownerId,
+        VerifiedOwnerScope owner,
         String state,
         String code,
-        String providerError
+        String requestToken,
+        String tokenId,
+        String providerError,
+        String providerStatus
     ) {
         if (state == null || state.isBlank() || state.length() > 256
-            || authMethod(broker) == BrokerAuthMethod.ANGEL_ONE_CREDENTIAL_TOTP
-            || authMethod(broker) == BrokerAuthMethod.CUSTOM_OPERATOR_CONFIG) {
-            return new BrokerOAuthCallbackResult(broker, CallbackStatus.INVALID_STATE);
+            || !providers.isConfigured(broker)) {
+            return callbackResult(broker, CallbackStatus.INVALID_STATE,
+                "This broker authorization is invalid or has expired.");
         }
-        var stored = states.consume(digest(state), ownerId, broker, clock.instant());
+        var stored = states.consume(digest(state), owner.value(), broker, clock.instant());
         if (stored.isEmpty()) {
-            return new BrokerOAuthCallbackResult(broker, CallbackStatus.INVALID_STATE);
+            return callbackResult(broker, CallbackStatus.INVALID_STATE,
+                "This broker authorization is invalid or has expired.");
         }
         if (providerError != null && !providerError.isBlank()
-            || code == null || code.isBlank() || code.length() > 4096) {
-            return new BrokerOAuthCallbackResult(broker, CallbackStatus.REJECTED);
+            || providerStatus != null && !providerStatus.isBlank()
+                && !"success".equalsIgnoreCase(providerStatus)) {
+            return callbackResult(broker, CallbackStatus.REJECTED,
+                "The broker declined or cancelled authorization.");
         }
-        return new BrokerOAuthCallbackResult(
-            broker,
-            CallbackStatus.ACCEPTED_EXCHANGE_DEFERRED
+        String authorizationCode = callbackCode(broker, code, requestToken, tokenId);
+        if (authorizationCode == null) {
+            return callbackResult(broker, CallbackStatus.REJECTED,
+                "The broker callback did not contain a valid authorization code.");
+        }
+        BrokerCredentialVault vault = vaultSupplier.get();
+        if (vault == null) {
+            return callbackResult(broker, CallbackStatus.REJECTED,
+                "The encrypted local credential vault is unavailable.");
+        }
+        try (TokenSet tokenSet = providers.exchange(broker, authorizationCode)) {
+            storeTokens(vault, owner, broker, tokenSet, null, null);
+            return callbackResult(broker, CallbackStatus.CONNECTED,
+                "Broker authorization completed and tokens were stored in the encrypted local vault.");
+        } catch (BrokerOAuthException exception) {
+            return callbackResult(broker, CallbackStatus.REJECTED, exception.getMessage());
+        }
+    }
+
+    public BrokerConnectionStatusInfo connectionStatus(
+        VerifiedOwnerScope owner,
+        BrokerId broker
+    ) {
+        BrokerCredentialVault vault = vaultSupplier.get();
+        if (vault == null || !providers.isConfigured(broker)) {
+            return status(broker, BrokerConnectionStatus.NOT_CONFIGURED,
+                "Broker authorization or the encrypted local vault is not configured.");
+        }
+        CredentialMetadata metadata = vault.metadata(owner, broker);
+        if (!metadata.present()) {
+            return status(broker, BrokerConnectionStatus.DISCONNECTED,
+                "No broker credentials are stored for this local user.");
+        }
+        if (metadata.expiresAt() != null && !metadata.expiresAt().isAfter(clock.instant())) {
+            return status(broker, BrokerConnectionStatus.EXPIRED,
+                "Stored broker credentials have expired; reconnect the broker.");
+        }
+        Optional<BrokerSecret> loaded = vault.load(owner, broker);
+        if (loaded.isEmpty()) {
+            return status(broker, BrokerConnectionStatus.EXPIRED,
+                "Stored broker credentials are no longer valid; reconnect the broker.");
+        }
+        try (BrokerSecret secret = loaded.get()) {
+            Instant accessExpiry = secretInstant(secret, "access_token_expires_at");
+            if (accessExpiry == null || !accessExpiry.isAfter(clock.instant())) {
+                return status(broker, BrokerConnectionStatus.EXPIRED,
+                    "The broker access token has expired; reconnect or refresh the connection.");
+            }
+            return status(broker, BrokerConnectionStatus.CONNECTED,
+                "Broker is connected; credentials remain on this device.");
+        }
+    }
+
+    public BrokerConnectionStatusInfo disconnect(
+        VerifiedOwnerScope owner,
+        BrokerId broker
+    ) {
+        BrokerCredentialVault vault = vaultSupplier.get();
+        if (vault == null) {
+            return status(broker, BrokerConnectionStatus.NOT_CONFIGURED,
+                "The encrypted local credential vault is unavailable.");
+        }
+        boolean remoteRevocationConfirmed = false;
+        BrokerSecret secret = null;
+        char[] accessToken = null;
+        try {
+            secret = vault.load(owner, broker).orElse(null);
+            if (secret != null) {
+                accessToken = secret.credential("access_token");
+                if (accessToken != null) {
+                    try {
+                        remoteRevocationConfirmed = providers.revoke(broker, accessToken);
+                    } catch (IllegalArgumentException exception) {
+                        remoteRevocationConfirmed = false;
+                    }
+                }
+            }
+        } catch (CredentialVaultException exception) {
+            remoteRevocationConfirmed = false;
+        } finally {
+            if (accessToken != null) {
+                Arrays.fill(accessToken, '\0');
+            }
+            try {
+                if (secret != null) {
+                    secret.close();
+                }
+            } finally {
+                vault.delete(owner, broker);
+            }
+        }
+        String message = remoteRevocationConfirmed
+            ? "Local credentials were removed and broker logout was confirmed."
+            : "Local credentials were removed; remote broker logout is unsupported or unconfirmed.";
+        return status(broker, BrokerConnectionStatus.DISCONNECTED, message);
+    }
+
+    public char[] accessToken(VerifiedOwnerScope owner, BrokerId broker) {
+        BrokerCredentialVault vault = vaultSupplier.get();
+        if (vault == null) {
+            throw new CredentialVaultException("The encrypted local credential vault is unavailable.");
+        }
+        BrokerSecret secret = vault.load(owner, broker).orElseThrow(() ->
+            new CredentialVaultException("Broker credentials are missing or expired.")
         );
+        try (secret) {
+            char[] accessToken = secret.credential("access_token");
+            Instant accessExpiry = secretInstant(secret, "access_token_expires_at");
+            if (accessToken == null) {
+                throw new CredentialVaultException("A broker access token is unavailable.");
+            }
+            if (accessExpiry == null || accessExpiry.isAfter(clock.instant().plusSeconds(30))) {
+                return accessToken;
+            }
+            Arrays.fill(accessToken, '\0');
+            char[] refreshToken = secret.credential("refresh_token");
+            if (refreshToken == null) {
+                throw new CredentialVaultException(
+                    "The broker access token has expired; reconnect the broker."
+                );
+            }
+            Instant refreshExpiry = secretInstant(secret, "refresh_token_expires_at");
+            try (TokenSet refreshed = providers.refresh(broker, refreshToken)) {
+                storeTokens(vault, owner, broker, refreshed, refreshToken, refreshExpiry);
+                return refreshed.accessToken();
+            } finally {
+                Arrays.fill(refreshToken, '\0');
+            }
+        }
+    }
+
+    private void storeTokens(
+        BrokerCredentialVault vault,
+        VerifiedOwnerScope owner,
+        BrokerId broker,
+        TokenSet tokenSet,
+        char[] previousRefreshToken,
+        Instant previousRefreshExpiry
+    ) {
+        char[] accessToken = tokenSet.accessToken();
+        char[] refreshToken = tokenSet.refreshToken();
+        if (refreshToken == null && previousRefreshToken != null) {
+            refreshToken = previousRefreshToken.clone();
+        }
+        Instant refreshExpiry = tokenSet.refreshExpiresAt() == null
+            ? previousRefreshExpiry
+            : tokenSet.refreshExpiresAt();
+        Instant recordExpiry = refreshToken == null
+            ? tokenSet.accessExpiresAt()
+            : refreshExpiry;
+        Map<String, char[]> credentials = new LinkedHashMap<>();
+        credentials.put("access_token", accessToken);
+        credentials.put(
+            "access_token_expires_at",
+            tokenSet.accessExpiresAt().toString().toCharArray()
+        );
+        if (refreshToken != null) {
+            credentials.put("refresh_token", refreshToken);
+        }
+        if (refreshExpiry != null) {
+            credentials.put("refresh_token_expires_at", refreshExpiry.toString().toCharArray());
+        }
+        try (BrokerSecret secret = new BrokerSecret(credentials, recordExpiry)) {
+            vault.store(owner, broker, secret);
+        } finally {
+            credentials.values().forEach(value -> Arrays.fill(value, '\0'));
+        }
+    }
+
+    private Instant secretInstant(BrokerSecret secret, String field) {
+        char[] value = secret.credential(field);
+        if (value == null) {
+            return null;
+        }
+        try {
+            return Instant.parse(new String(value));
+        } catch (java.time.format.DateTimeParseException exception) {
+            throw new CredentialVaultException(
+                "Stored broker expiry metadata could not be verified."
+            );
+        } finally {
+            Arrays.fill(value, '\0');
+        }
+    }
+
+    private String callbackCode(
+        BrokerId broker,
+        String code,
+        String requestToken,
+        String tokenId
+    ) {
+        int supplied = present(code) + present(requestToken) + present(tokenId);
+        if (supplied != 1) {
+            return null;
+        }
+        String expected = switch (broker) {
+            case UPSTOX -> code;
+            case ZERODHA -> requestToken;
+            case DHAN -> tokenId;
+            case ANGEL_ONE, CUSTOM -> null;
+        };
+        return expected != null && expected.length() <= 4096 ? expected : null;
+    }
+
+    private int present(String value) {
+        return value == null || value.isBlank() ? 0 : 1;
+    }
+
+    private BrokerOAuthCallbackResult callbackResult(
+        BrokerId broker,
+        CallbackStatus callbackStatus,
+        String message
+    ) {
+        return new BrokerOAuthCallbackResult(broker, callbackStatus, message);
+    }
+
+    private BrokerConnectionStatusInfo status(
+        BrokerId broker,
+        BrokerConnectionStatus status,
+        String message
+    ) {
+        return new BrokerConnectionStatusInfo(broker, status, message);
     }
 
     private BrokerAuthMethod authMethod(BrokerId broker) {

@@ -136,29 +136,56 @@ class InvestiqBackendApplicationTests {
     }
 
     @Test
-    void brokerCapabilityAndOauthContractsAreReadOnlyAndUserScoped() throws Exception {
+    void brokerCapabilitiesExposeOnlyConfiguredConnectionStatus() throws Exception {
         mockMvc.perform(localUserRequest(get("/api/v1/brokers")))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.length()").value(5))
-            .andExpect(jsonPath("$.data[0].capabilities").isArray());
+            .andExpect(jsonPath("$.data[0].capabilities").isArray())
+            .andExpect(jsonPath("$.data[0].connectionStatus").value("NOT_CONFIGURED"));
 
-        String state = mockMvc.perform(localUserRequest(post("/api/v1/brokers/UPSTOX/connect")))
+        mockMvc.perform(localUserRequest(post("/api/v1/brokers/UPSTOX/connect"))
+                .contentType("application/json")
+                .content("{}"))
+            .andExpect(status().isBadRequest());
+
+        mockMvc.perform(localUserRequest(post("/api/v1/brokers/UPSTOX/connect"))
+                .contentType("application/json")
+                .content("{\"consentToStoreCredentials\":true}"))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.status").value("CONNECTING"))
-            .andReturn()
-            .getResponse()
-            .getContentAsString();
-        String oauthState = com.jayway.jsonpath.JsonPath.read(state, "$.data.state");
+            .andExpect(jsonPath("$.data.status").value("NOT_CONFIGURED"))
+            .andExpect(jsonPath("$.data.authorizationUrl").doesNotExist());
 
         mockMvc.perform(localUserRequest(get("/api/v1/brokers/UPSTOX/oauth/callback"))
-                .param("state", oauthState)
+                .param("state", "unmatched-state")
                 .param("code", "fixture-authorization-code"))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.status").value("ACCEPTED_EXCHANGE_DEFERRED"));
+            .andExpect(status().isSeeOther())
+            .andExpect(header().string("Location", containsString("brokerConnection=error")));
 
         mockMvc.perform(localUserRequest(post("/api/v1/brokers/UPSTOX/sync")))
             .andExpect(status().isServiceUnavailable())
             .andExpect(jsonPath("$.code").value("BROKER_INTEGRATION_UNAVAILABLE"));
+    }
+
+    @Test
+    void loopbackProviderCallbackRequiresStateWhenOriginIsAbsent() throws Exception {
+        mockMvc.perform(get("/api/v1/brokers/UPSTOX/oauth/callback")
+                .param("state", "unmatched-state")
+                .with(request -> {
+                    request.setRemoteAddr("127.0.0.1");
+                    request.setServerName("127.0.0.1");
+                    return request;
+                })
+                .header("Host", "127.0.0.1:8080"))
+            .andExpect(status().isSeeOther());
+
+        mockMvc.perform(get("/api/v1/brokers/UPSTOX/oauth/callback")
+                .with(request -> {
+                    request.setRemoteAddr("127.0.0.1");
+                    request.setServerName("127.0.0.1");
+                    return request;
+                })
+                .header("Host", "127.0.0.1:8080"))
+            .andExpect(status().isUnauthorized());
     }
 
     private MockHttpServletRequestBuilder localUserRequest(

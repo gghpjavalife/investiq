@@ -21,13 +21,19 @@ export interface BrokerDescriptor {
   authMethod: BrokerAuthMethod;
   capabilities: BrokerCapability[];
   connectionStatus: BrokerConnectionStatus;
+  connectionMessage: string;
 }
 
 export interface BrokerConnectionInitiation {
   broker: BrokerId;
   status: BrokerConnectionStatus;
   authMethod: BrokerAuthMethod;
-  callbackPath: string | null;
+  message: string;
+}
+
+export interface BrokerConnectionStatusInfo {
+  broker: BrokerId;
+  status: BrokerConnectionStatus;
   message: string;
 }
 

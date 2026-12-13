@@ -868,31 +868,17 @@ export class DashboardComponent implements OnInit {
   }
 
   brokerStatusMessage(broker: BrokerDescriptor): string {
-    switch (broker.connectionStatus) {
-      case 'NOT_CONFIGURED':
-        return 'This broker is not configured in the backend.';
-      case 'CONNECTED':
-      case 'DISCONNECTED':
-        return 'Credential configuration is not exposed by the broker catalogue.';
-      case 'CONNECTING':
-        return 'The backend reports a connection in progress. New authorization is disabled here.';
-      case 'EXPIRED':
-        return 'The backend reports an expired connection. Reauthentication is disabled here.';
-      case 'ERROR':
-        return 'The backend reports a connection error. Reconnection is disabled here.';
-      case 'LOADING':
-        return 'The backend is checking this broker connection.';
-    }
+    return broker.connectionMessage;
   }
 
   brokerConnectionGuidance(broker: BrokerDescriptor): string {
     switch (broker.authMethod) {
       case 'UPSTOX_OAUTH2':
-        return 'Upstox OAuth authorization and token exchange are disabled in this environment. No provider redirect will be started from this page.';
+        return 'Start Upstox authorization from the Brokers page. This dashboard does not initiate provider redirects.';
       case 'ZERODHA_REQUEST_TOKEN':
-        return 'Zerodha request-token authorization is disabled in this environment. No provider redirect will be started from this page.';
+        return 'Start Zerodha authorization from the Brokers page. This dashboard does not initiate provider redirects.';
       case 'DHAN_CONSENT':
-        return 'Dhan consent authorization and token exchange are disabled in this environment. No provider redirect will be started from this page.';
+        return 'Start Dhan consent authorization from the Brokers page. This dashboard does not initiate provider redirects.';
       case 'ANGEL_ONE_CREDENTIAL_TOTP':
         return 'Angel One credential and TOTP sign-in are disabled in this environment. This page will not collect credentials.';
       case 'CUSTOM_OPERATOR_CONFIG':

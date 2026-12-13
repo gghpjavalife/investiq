@@ -74,7 +74,8 @@ describe('DashboardComponent', () => {
       displayName: 'Upstox',
       authMethod: 'UPSTOX_OAUTH2',
       capabilities: ['ACCOUNT', 'HOLDINGS', 'POSITIONS'],
-      connectionStatus
+      connectionStatus,
+      connectionMessage: 'Synthetic broker status.'
     };
   }
 
@@ -96,7 +97,8 @@ describe('DashboardComponent', () => {
         displayName: 'Upstox',
         authMethod: 'UPSTOX_OAUTH2',
         capabilities: ['ACCOUNT', 'HOLDINGS', 'POSITIONS'],
-        connectionStatus: 'DISCONNECTED'
+        connectionStatus: 'DISCONNECTED',
+        connectionMessage: 'No broker credentials are stored.'
       }]
     }));
     fixture.detectChanges();
@@ -106,8 +108,8 @@ describe('DashboardComponent', () => {
 
     const brokerSelect = page.querySelector('select') as HTMLSelectElement;
     expect(brokerSelect.value).toBe('UPSTOX');
-    expect(page.textContent).toContain('Credential configuration is not exposed');
-    expect(page.textContent).toContain('Upstox OAuth authorization and token exchange are disabled');
+    expect(page.textContent).toContain('No broker credentials are stored.');
+    expect(page.textContent).toContain('Start Upstox authorization from the Brokers page');
     expect(page.querySelectorAll('.broker-credential-field')).toHaveLength(2);
     expect(Array.from(page.querySelectorAll<HTMLInputElement>('.broker-credential-field input'))
       .every(input => input.disabled && input.value === '')).toBe(true);
@@ -135,13 +137,14 @@ describe('DashboardComponent', () => {
         displayName: 'Angel One',
         authMethod: 'ANGEL_ONE_CREDENTIAL_TOTP',
         capabilities: ['ACCOUNT', 'HOLDINGS', 'POSITIONS'],
-        connectionStatus: 'NOT_CONFIGURED'
+        connectionStatus: 'NOT_CONFIGURED',
+        connectionMessage: 'Angel One is not configured.'
       }]
     }));
     fixture.detectChanges();
 
     const page = fixture.nativeElement as HTMLElement;
-    expect(page.textContent).toContain('This broker is not configured in the backend.');
+    expect(page.textContent).toContain('Angel One is not configured.');
     expect(page.textContent).toContain('Angel One credential and TOTP sign-in are disabled');
     expect(page.querySelectorAll('.broker-credential-field')).toHaveLength(4);
     expect(page.textContent).toContain('Use the authenticator secret from your Angel One TOTP setup, not a current 6-digit code.');

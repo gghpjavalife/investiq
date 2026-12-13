@@ -1,9 +1,15 @@
-import { Component, OnInit, inject } from '@angular/core';
+import { Component, OnInit, inject, signal } from '@angular/core';
+import { ActivatedRoute } from '@angular/router';
 import { MatButtonModule } from '@angular/material/button';
 import { MatCardModule } from '@angular/material/card';
 import { Store } from '@ngrx/store';
 import { BrokerDescriptor, BrokerId } from '../model/broker.models';
-import { initiateBrokerConnection, loadBrokers, syncBroker } from '../store/brokers.actions';
+import {
+  disconnectBroker,
+  initiateBrokerConnection,
+  loadBrokers,
+  syncBroker
+} from '../store/brokers.actions';
 import {
   selectBrokerInitiations,
   selectBrokerSyncResults,
@@ -23,7 +29,10 @@ import { LoadingComponent } from '../../../shared/loading/loading.component';
 })
 export class BrokersComponent implements OnInit {
   private readonly store = inject(Store);
+  private readonly route = inject(ActivatedRoute);
 
+  readonly storageConsent = signal(false);
+  readonly callbackMessage = signal<string | null>(null);
   readonly brokers = this.store.selectSignal(selectBrokers);
   readonly initiations = this.store.selectSignal(selectBrokerInitiations);
   readonly syncResults = this.store.selectSignal(selectBrokerSyncResults);
@@ -31,11 +40,35 @@ export class BrokersComponent implements OnInit {
   readonly error = this.store.selectSignal(selectBrokersError);
 
   ngOnInit(): void {
+    const callbackStatus = this.route.snapshot.queryParamMap.get('brokerConnection');
+    if (callbackStatus === 'connected') {
+      this.callbackMessage.set('Broker authorization completed. Tokens remain on the backend.');
+    } else if (callbackStatus === 'error') {
+      this.callbackMessage.set(
+        'Broker authorization did not complete. No credentials were returned to the browser.'
+      );
+    }
     this.store.dispatch(loadBrokers());
   }
 
   connect(broker: BrokerDescriptor): void {
-    this.store.dispatch(initiateBrokerConnection({ broker: broker.id }));
+    if (!this.storageConsent()) {
+      return;
+    }
+    this.store.dispatch(initiateBrokerConnection({
+      broker: broker.id,
+      consentToStoreCredentials: true
+    }));
+  }
+
+  disconnect(broker: BrokerDescriptor): void {
+    this.store.dispatch(disconnectBroker({ broker: broker.id }));
+  }
+
+  updateConsent(event: Event): void {
+    if (event.target instanceof HTMLInputElement) {
+      this.storageConsent.set(event.target.checked);
+    }
   }
 
   sync(broker: BrokerDescriptor): void {
@@ -46,6 +79,10 @@ export class BrokersComponent implements OnInit {
     return broker.connectionStatus !== 'CONNECTED'
       && broker.authMethod !== 'ANGEL_ONE_CREDENTIAL_TOTP'
       && broker.authMethod !== 'CUSTOM_OPERATOR_CONFIG';
+  }
+
+  canDisconnect(broker: BrokerDescriptor): boolean {
+    return broker.connectionStatus === 'CONNECTED' || broker.connectionStatus === 'EXPIRED';
   }
 
   statusLabel(broker: BrokerDescriptor): string {

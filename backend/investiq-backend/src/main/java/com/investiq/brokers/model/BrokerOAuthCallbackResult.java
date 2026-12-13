@@ -1,8 +1,12 @@
 package com.investiq.brokers.model;
 
-public record BrokerOAuthCallbackResult(BrokerId broker, CallbackStatus status) {
+public record BrokerOAuthCallbackResult(
+    BrokerId broker,
+    CallbackStatus status,
+    String message
+) {
     public enum CallbackStatus {
-        ACCEPTED_EXCHANGE_DEFERRED,
+        CONNECTED,
         REJECTED,
         INVALID_STATE
     }

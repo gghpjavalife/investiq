@@ -12,12 +12,17 @@ import java.util.Set;
 public interface BrokerCredentialVault {
     Optional<BrokerSecret> load(VerifiedOwnerScope owner, BrokerId broker);
 
+    CredentialMetadata metadata(VerifiedOwnerScope owner, BrokerId broker);
+
     void store(VerifiedOwnerScope owner, BrokerId broker, BrokerSecret secret);
 
     void delete(VerifiedOwnerScope owner, BrokerId broker);
 
     default void revoke(VerifiedOwnerScope owner, BrokerId broker) {
         delete(owner, broker);
+    }
+
+    record CredentialMetadata(boolean present, Instant expiresAt) {
     }
 
     final class BrokerSecret implements AutoCloseable {

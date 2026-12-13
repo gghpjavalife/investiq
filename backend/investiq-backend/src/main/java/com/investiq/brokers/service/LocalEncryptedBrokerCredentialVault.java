@@ -88,6 +88,34 @@ final class LocalEncryptedBrokerCredentialVault implements BrokerCredentialVault
     }
 
     @Override
+    public CredentialMetadata metadata(VerifiedOwnerScope owner, BrokerId broker) {
+        validateScope(owner, broker);
+        try {
+            List<CredentialMetadata> rows = jdbc.query(
+                """
+                    SELECT expires_at
+                    FROM broker_credentials
+                    WHERE owner_id = ? AND broker_id = ?
+                    """,
+                (result, rowNumber) -> {
+                    long expiresAt = result.getLong("expires_at");
+                    return new CredentialMetadata(
+                        true,
+                        result.wasNull() ? null : java.time.Instant.ofEpochMilli(expiresAt)
+                    );
+                },
+                owner.value(),
+                broker.name()
+            );
+            return rows.isEmpty() ? new CredentialMetadata(false, null) : rows.get(0);
+        } catch (RuntimeException exception) {
+            throw new CredentialVaultException(
+                "The local credential vault could not retrieve broker status."
+            );
+        }
+    }
+
+    @Override
     public void store(VerifiedOwnerScope owner, BrokerId broker, BrokerSecret secret) {
         validateScope(owner, broker);
         if (secret == null) {

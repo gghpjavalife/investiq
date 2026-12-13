@@ -4,6 +4,7 @@ import { map, Observable } from 'rxjs';
 import { environment } from '../../../../environments/environment';
 import {
   BrokerConnectionInitiation,
+  BrokerConnectionStatusInfo,
   BrokerDescriptor,
   BrokerId,
   BrokerSyncResponse
@@ -14,8 +15,8 @@ interface ApiEnvelope<T> {
   data: T;
 }
 
-interface ConnectionInitiationResponse extends BrokerConnectionInitiation {
-  state: string | null;
+export interface ConnectionInitiationResponse extends BrokerConnectionInitiation {
+  authorizationUrl: string | null;
 }
 
 @Injectable()
@@ -29,19 +30,22 @@ export class BrokersApiService {
       .pipe(map(response => response.data));
   }
 
-  initiateConnection(broker: BrokerId): Observable<BrokerConnectionInitiation> {
+  initiateConnection(
+    broker: BrokerId,
+    consentToStoreCredentials: boolean
+  ): Observable<ConnectionInitiationResponse> {
     return this.http
       .post<ApiEnvelope<ConnectionInitiationResponse>>(
         `${this.baseUrl}/${broker}/connect`,
-        {}
+        { consentToStoreCredentials }
       )
-      .pipe(map(response => ({
-        broker: response.data.broker,
-        status: response.data.status,
-        authMethod: response.data.authMethod,
-        callbackPath: response.data.callbackPath,
-        message: response.data.message
-      })));
+      .pipe(map(response => response.data));
+  }
+
+  disconnect(broker: BrokerId): Observable<BrokerConnectionStatusInfo> {
+    return this.http
+      .delete<ApiEnvelope<BrokerConnectionStatusInfo>>(`${this.baseUrl}/${broker}`)
+      .pipe(map(response => response.data));
   }
 
   sync(broker: BrokerId): Observable<BrokerSyncResponse> {

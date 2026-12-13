@@ -4,8 +4,7 @@ public record BrokerConnectionInitiation(
     BrokerId broker,
     BrokerConnectionStatus status,
     BrokerAuthMethod authMethod,
-    String state,
-    String callbackPath,
+    String authorizationUrl,
     String message
 ) {
 }

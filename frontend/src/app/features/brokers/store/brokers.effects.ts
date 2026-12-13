@@ -1,6 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { Actions, createEffect, ofType } from '@ngrx/effects';
-import { catchError, map, switchMap } from 'rxjs';
+import { catchError, map, switchMap, tap } from 'rxjs';
 import { BrokersApiService } from '../service/brokers-api.service';
 import * as actions from './brokers.actions';
 
@@ -24,10 +24,34 @@ export class BrokersEffects {
   readonly connect$ = createEffect(() =>
     this.actions$.pipe(
       ofType(actions.initiateBrokerConnection),
-      switchMap(({ broker }) => this.api.initiateConnection(broker).pipe(
-        map(initiation => actions.initiateBrokerConnectionSuccess({ initiation })),
+      switchMap(({ broker, consentToStoreCredentials }) => this.api
+        .initiateConnection(broker, consentToStoreCredentials).pipe(
+        tap(response => {
+          if (response.authorizationUrl) {
+            window.location.assign(response.authorizationUrl);
+          }
+        }),
+        map(({ authorizationUrl, ...initiation }) =>
+          actions.initiateBrokerConnectionSuccess({ initiation })
+        ),
         catchError(error => [actions.brokersFailure({
           message: error?.message ?? 'Could not prepare broker authorization'
+        })])
+      ))
+    )
+  );
+
+  readonly disconnect$ = createEffect(() =>
+    this.actions$.pipe(
+      ofType(actions.disconnectBroker),
+      switchMap(({ broker }) => this.api.disconnect(broker).pipe(
+        map(result => actions.disconnectBrokerSuccess({
+          broker: result.broker,
+          status: result.status,
+          message: result.message
+        })),
+        catchError(error => [actions.brokersFailure({
+          message: error?.message ?? 'Could not disconnect broker'
         })])
       ))
     )

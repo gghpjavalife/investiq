@@ -12,3 +12,18 @@ investiq:
     vault:
       database-path: ${INVESTIQ_BROKER_VAULT_DATABASE_PATH:${user.home}/.investiq/broker-vault.sqlite3}
       key-base64: ${INVESTIQ_BROKER_VAULT_KEY_BASE64:}
+    oauth:
+      frontend-return-uri: ${INVESTIQ_BROKER_OAUTH_FRONTEND_RETURN_URI:http://localhost:4200/brokers}
+      upstox:
+        client-id: ${INVESTIQ_UPSTOX_CLIENT_ID:}
+        client-secret: ${INVESTIQ_UPSTOX_CLIENT_SECRET:}
+        redirect-uri: ${INVESTIQ_UPSTOX_REDIRECT_URI:}
+      zerodha:
+        client-id: ${INVESTIQ_ZERODHA_CLIENT_ID:}
+        client-secret: ${INVESTIQ_ZERODHA_CLIENT_SECRET:}
+        redirect-uri: ${INVESTIQ_ZERODHA_REDIRECT_URI:}
+      dhan:
+        client-id: ${INVESTIQ_DHAN_CLIENT_ID:}
+        app-id: ${INVESTIQ_DHAN_APP_ID:}
+        app-secret: ${INVESTIQ_DHAN_APP_SECRET:}
+        redirect-uri: ${INVESTIQ_DHAN_REDIRECT_URI:}

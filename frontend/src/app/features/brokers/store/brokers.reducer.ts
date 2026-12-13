@@ -38,6 +38,18 @@ export const brokersReducer = createReducer(
     loading: false,
     initiations: { ...state.initiations, [initiation.broker]: initiation }
   })),
+  on(actions.disconnectBroker, state => ({
+    ...state,
+    loading: true,
+    error: null
+  })),
+  on(actions.disconnectBrokerSuccess, (state, { broker, status, message }) => ({
+    ...state,
+    loading: false,
+    brokers: state.brokers.map(item => item.id === broker
+      ? { ...item, connectionStatus: status, connectionMessage: message }
+      : item)
+  })),
   on(actions.syncBroker, (state, { broker }) => {
     const syncErrors = { ...state.syncErrors };
     delete syncErrors[broker];

@@ -40,10 +40,12 @@ investiq/
 ```
 
 The repository includes the foundations and migrations through Step 5G.
-Broker adapters and OAuth state contracts are present, but live provider
-requests, token exchange/storage, and order execution remain disabled. Turso
-Cloud compatibility is not verified; see the architecture and migration
-reports under `docs/`.
+Broker OAuth initiation and token lifecycle handling are implemented for the
+configured Upstox, Zerodha, and Dhan flows, with tokens stored only in the
+opt-in local encrypted vault. Providers are unconfigured by default, live
+provider behavior has not been verified, and order execution remains
+disabled. Turso Cloud compatibility is not verified; see the architecture
+and migration reports under `docs/`.
 
 ## Local prerequisites
 

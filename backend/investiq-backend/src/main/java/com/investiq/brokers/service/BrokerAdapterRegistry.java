@@ -27,7 +27,8 @@ public class BrokerAdapterRegistry {
                 adapter.displayName(),
                 adapter.authMethod(),
                 Set.copyOf(adapter.capabilities()),
-                BrokerConnectionStatus.DISCONNECTED
+                BrokerConnectionStatus.DISCONNECTED,
+                "Connection status has not been checked."
             ))
             .sorted(java.util.Comparator.comparing(BrokerDescriptor::displayName))
             .toList();

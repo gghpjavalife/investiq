@@ -35,6 +35,13 @@
   color: #7a4d00;
 }
 
+.credential-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: .5rem;
+  margin: 1rem 0;
+}
+
 .safety-note,
 .empty {
   margin-top: 1rem;

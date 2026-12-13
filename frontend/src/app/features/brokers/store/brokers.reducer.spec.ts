@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   initiateBrokerConnectionSuccess,
+  disconnectBrokerSuccess,
   loadBrokersSuccess,
   syncBrokerFailure,
   syncBrokerSuccess
@@ -15,7 +16,8 @@ describe('brokersReducer', () => {
         displayName: 'Upstox',
         authMethod: 'UPSTOX_OAUTH2',
         capabilities: ['ACCOUNT', 'HOLDINGS', 'POSITIONS'],
-        connectionStatus: 'DISCONNECTED'
+        connectionStatus: 'DISCONNECTED',
+        connectionMessage: 'No broker credentials are stored.'
       }]
     }));
     const connected = brokersReducer(listed, initiateBrokerConnectionSuccess({
@@ -23,8 +25,7 @@ describe('brokersReducer', () => {
         broker: 'UPSTOX',
         status: 'CONNECTING',
         authMethod: 'UPSTOX_OAUTH2',
-        callbackPath: '/api/v1/brokers/UPSTOX/oauth/callback',
-        message: 'Provider exchange deferred'
+        message: 'Continue at the broker to authorize this connection.'
       }
     }));
 
@@ -32,6 +33,28 @@ describe('brokersReducer', () => {
     expect(connected.initiations.UPSTOX?.status).toBe('CONNECTING');
     expect(JSON.stringify(connected)).not.toContain('state');
     expect(JSON.stringify(connected)).not.toContain('token');
+  });
+
+  it('updates only safe connection status when a broker is disconnected', () => {
+    const listed = brokersReducer(initialBrokersState, loadBrokersSuccess({
+      brokers: [{
+        id: 'UPSTOX',
+        displayName: 'Upstox',
+        authMethod: 'UPSTOX_OAUTH2',
+        capabilities: ['ACCOUNT'],
+        connectionStatus: 'CONNECTED',
+        connectionMessage: 'Broker is connected.'
+      }]
+    }));
+    const disconnected = brokersReducer(listed, disconnectBrokerSuccess({
+      broker: 'UPSTOX',
+      status: 'DISCONNECTED',
+      message: 'Local credentials were removed.'
+    }));
+
+    expect(disconnected.brokers[0].connectionStatus).toBe('DISCONNECTED');
+    expect(disconnected.brokers[0].connectionMessage).toBe('Local credentials were removed.');
+    expect(JSON.stringify(disconnected)).not.toContain('access_token');
   });
 
   it('keeps synchronization failures scoped to a broker and preserves last successful data', () => {

@@ -7,6 +7,7 @@ public record BrokerDescriptor(
     String displayName,
     BrokerAuthMethod authMethod,
     Set<BrokerCapability> capabilities,
-    BrokerConnectionStatus connectionStatus
+    BrokerConnectionStatus connectionStatus,
+    String connectionMessage
 ) {
 }

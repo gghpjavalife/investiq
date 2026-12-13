@@ -201,19 +201,29 @@ does not change the application's in-memory H2 database. The vault interface
 is the boundary for a future storage implementation. Remote Turso compatibility
 remains unverified and is not used by this local vault.
 
-The default read-only broker client still performs no network requests.
-Provider OAuth exchange, token refresh, and live synchronization remain
-disabled until configured provider clients are implemented and separately
-validated.
+Broker OAuth initiation, authorization-code/token exchange, refresh where
+implemented, status, and disconnect are available for the configured Upstox,
+Zerodha, and Dhan flows. Provider app credentials are read from server-side
+environment configuration and are empty by default. Tokens are stored only
+in the opt-in encrypted local vault; Angular receives only connection status
+and diagnostics. OAuth initiation requires explicit consent. No real provider
+credentials or live provider endpoints were used for validation, and broker
+synchronization and order execution remain unavailable.
 
 OAuth state is 256-bit random data. Only its SHA-256 digest is stored, scoped
 to broker and authenticated owner, with a five-minute expiry and atomic
-single-use consumption. Provider callback codes are neither logged nor stored;
-token exchange remains disabled. The current state repository is in-memory
-and suitable only for this single-instance local foundation. Before shared
-deployment, replace it with an encrypted, durable implementation supporting
-atomic consume and owner isolation. Custom broker endpoint validation requires
-operator allow-listing of HTTPS hosts and safe endpoint paths.
+single-use consumption. Provider callback codes are neither logged nor stored.
+The current state repository is in-memory and suitable only for this
+single-instance local foundation. Before shared deployment, replace it with
+an encrypted, durable implementation supporting atomic consume and owner
+isolation. Provider callback state round-tripping and token lifetime/refresh
+behavior must be verified against each provider's current registration and
+documentation before live use; in particular, Dhan state handling and
+Upstox refresh/lifetime assumptions remain unverified. Dhan refresh and
+provider-side revocation are not implemented. Local credential deletion is
+performed even when remote revocation is unsupported or fails. Custom broker
+endpoint validation requires operator allow-listing of HTTPS hosts and safe
+endpoint paths.
 
 ## AI integration boundary
 

@@ -54,8 +54,26 @@ final class LocalLoopbackAuthenticationFilter extends OncePerRequestFilter {
         return isLoopbackAddress(request.getRemoteAddr())
             && isLoopbackHost(request.getServerName())
             && request.getHeader("Host") != null
-            && origin != null
-            && allowedOrigins.contains(origin);
+            && (origin != null && allowedOrigins.contains(origin)
+                || isStatefulBrokerCallback(request));
+    }
+
+    private boolean isStatefulBrokerCallback(HttpServletRequest request) {
+        if (!"GET".equals(request.getMethod())) {
+            return false;
+        }
+        String path = request.getRequestURI();
+        String contextPath = request.getContextPath();
+        if (contextPath != null && !contextPath.isEmpty() && path.startsWith(contextPath)) {
+            path = path.substring(contextPath.length());
+        }
+        if (!path.matches(
+            "/api/v1/brokers/(UPSTOX|ZERODHA|DHAN)/oauth/callback"
+        )) {
+            return false;
+        }
+        String state = request.getParameter("state");
+        return state != null && !state.isBlank() && state.length() <= 256;
     }
 
     private boolean isProtectedPath(String requestUri, String contextPath) {
