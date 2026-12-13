@@ -8,6 +8,7 @@ import com.investiq.brokers.service.CredentialVaultException;
 import com.investiq.intelligence.exception.AiResponseException;
 import com.investiq.intelligence.service.AiConfigurationValidationException;
 import com.investiq.mutualfunds.exception.MutualFundValidationException;
+import com.investiq.settings.exception.UserProfileSettingsValidationException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import java.util.List;
@@ -60,6 +61,20 @@ public class GlobalExceptionHandler {
         return response(
             HttpStatus.BAD_REQUEST,
             "MUTUAL_FUND_VALIDATION_ERROR",
+            exception.getMessage(),
+            List.of(),
+            request
+        );
+    }
+
+    @ExceptionHandler(UserProfileSettingsValidationException.class)
+    ResponseEntity<ApiError> handleUserProfileSettingsValidation(
+        UserProfileSettingsValidationException exception,
+        HttpServletRequest request
+    ) {
+        return response(
+            HttpStatus.BAD_REQUEST,
+            "USER_PROFILE_SETTINGS_INVALID",
             exception.getMessage(),
             List.of(),
             request

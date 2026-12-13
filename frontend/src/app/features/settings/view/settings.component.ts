@@ -1,14 +1,21 @@
-import { ChangeDetectionStrategy, Component, effect, inject, signal } from '@angular/core';
 import {
+  ChangeDetectionStrategy,
+  Component,
+  effect,
+  inject,
+  signal
+} from '@angular/core';
+import {
+  AbstractControl,
   FormControl,
   FormGroup,
   ReactiveFormsModule,
+  ValidationErrors,
+  ValidatorFn,
   Validators
 } from '@angular/forms';
-import { RouterLink } from '@angular/router';
+import { Router } from '@angular/router';
 import { MatButtonModule } from '@angular/material/button';
-import { MatCardModule } from '@angular/material/card';
-import { MatCheckboxModule } from '@angular/material/checkbox';
 import { Store } from '@ngrx/store';
 import { firstValueFrom } from 'rxjs';
 import { ErrorMessageComponent } from '../../../shared/error-message/error-message.component';
@@ -28,6 +35,12 @@ import {
   DEFAULT_APPLICATION_PREFERENCES
 } from '../model/application-preferences.models';
 import { SettingsStorageService } from '../service/settings-storage.service';
+import { UserProfileSettingsApiService } from '../service/user-profile-settings-api.service';
+import {
+  DEFAULT_USER_PROFILE_SETTINGS,
+  UserProfileSettings,
+  UserProfileSettingsResponse
+} from '../model/user-profile-settings.models';
 import { IntelligenceApiService } from '../../intelligence/service/intelligence-api.service';
 import { AiCredentialStatus } from '../../intelligence/model/intelligence.models';
 
@@ -55,12 +68,107 @@ interface AiProviderDefinition {
   readonly guide?: string;
 }
 
+interface PhoneCountry {
+  readonly name: string;
+  readonly callingCode: string;
+  readonly flag: string;
+  readonly label: string;
+}
+
+const PHONE_COUNTRIES: readonly PhoneCountry[] = [
+  ['India', '+91', '🇮🇳'],
+  ['United States', '+1', '🇺🇸'],
+  ['Canada', '+1', '🇨🇦'],
+  ['United Kingdom', '+44', '🇬🇧'],
+  ['Australia', '+61', '🇦🇺'],
+  ['New Zealand', '+64', '🇳🇿'],
+  ['Singapore', '+65', '🇸🇬'],
+  ['United Arab Emirates', '+971', '🇦🇪'],
+  ['Saudi Arabia', '+966', '🇸🇦'],
+  ['Qatar', '+974', '🇶🇦'],
+  ['Kuwait', '+965', '🇰🇼'],
+  ['Oman', '+968', '🇴🇲'],
+  ['Bahrain', '+973', '🇧🇭'],
+  ['South Africa', '+27', '🇿🇦'],
+  ['Nigeria', '+234', '🇳🇬'],
+  ['Kenya', '+254', '🇰🇪'],
+  ['Pakistan', '+92', '🇵🇰'],
+  ['Bangladesh', '+880', '🇧🇩'],
+  ['Sri Lanka', '+94', '🇱🇰'],
+  ['Nepal', '+977', '🇳🇵'],
+  ['Philippines', '+63', '🇵🇭'],
+  ['Malaysia', '+60', '🇲🇾'],
+  ['Indonesia', '+62', '🇮🇩'],
+  ['Thailand', '+66', '🇹🇭'],
+  ['Vietnam', '+84', '🇻🇳'],
+  ['Japan', '+81', '🇯🇵'],
+  ['South Korea', '+82', '🇰🇷'],
+  ['China', '+86', '🇨🇳'],
+  ['Hong Kong', '+852', '🇭🇰'],
+  ['Taiwan', '+886', '🇹🇼'],
+  ['Germany', '+49', '🇩🇪'],
+  ['France', '+33', '🇫🇷'],
+  ['Italy', '+39', '🇮🇹'],
+  ['Spain', '+34', '🇪🇸'],
+  ['Netherlands', '+31', '🇳🇱'],
+  ['Belgium', '+32', '🇧🇪'],
+  ['Switzerland', '+41', '🇨🇭'],
+  ['Sweden', '+46', '🇸🇪'],
+  ['Norway', '+47', '🇳🇴'],
+  ['Denmark', '+45', '🇩🇰'],
+  ['Finland', '+358', '🇫🇮'],
+  ['Ireland', '+353', '🇮🇪'],
+  ['Poland', '+48', '🇵🇱'],
+  ['Portugal', '+351', '🇵🇹'],
+  ['Greece', '+30', '🇬🇷'],
+  ['Turkey', '+90', '🇹🇷'],
+  ['Ukraine', '+380', '🇺🇦'],
+  ['Brazil', '+55', '🇧🇷'],
+  ['Mexico', '+52', '🇲🇽'],
+  ['Argentina', '+54', '🇦🇷'],
+  ['Chile', '+56', '🇨🇱'],
+  ['Colombia', '+57', '🇨🇴'],
+  ['Peru', '+51', '🇵🇪']
+].map(([name, callingCode, flag]) => ({
+  name,
+  callingCode,
+  flag,
+  label: `${flag} ${name} (${callingCode})`
+}));
+
+const optionalEmailValidator: ValidatorFn = (
+  control: AbstractControl<string>
+): ValidationErrors | null => {
+  const email = control.value.trim();
+  if (!email) {
+    return null;
+  }
+  const match = email.match(
+    /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))+$/u
+  );
+  const localPart = email.split('@', 1)[0] ?? '';
+  return email.length <= 254
+    && match !== null
+    && localPart.length <= 64
+    && !localPart.startsWith('.')
+    && !localPart.endsWith('.')
+    && !localPart.includes('..')
+    ? null
+    : { email: true };
+};
+
+const optionalNameValidator: ValidatorFn = (
+  control: AbstractControl<string>
+): ValidationErrors | null => /^[^\u0000-\u001F\u007F]*$/u.test(control.value)
+  ? null
+  : { name: true };
+
 const AI_PROVIDER_DEFINITIONS: readonly AiProviderDefinition[] = [
   {
     id: 'GEMINI',
     name: 'Gemini',
     models: ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'],
-    guide: 'https://ai.google.dev/gemini-api/docs/api-key'
+    guide: 'https://aistudio.google.com/app/apikey'
   },
   {
     id: 'OPENAI',
@@ -96,13 +204,13 @@ const AI_PROVIDER_DEFINITIONS: readonly AiProviderDefinition[] = [
       'meta-llama/Llama-3.1-8B-Instruct-Turbo',
       'Qwen/Qwen2.5-72B-Instruct-Turbo'
     ],
-    guide: 'https://api.together.ai/settings/api-keys'
+    guide: 'https://api.together.xyz/settings/api-keys'
   },
   {
     id: 'MISTRAL',
     name: 'Mistral',
     models: ['mistral-small-latest', 'mistral-large-latest', 'open-mistral-nemo'],
-    guide: 'https://console.mistral.ai/api-keys'
+    guide: 'https://console.mistral.ai/api-keys/'
   },
   {
     id: 'DEEPSEEK',
@@ -118,7 +226,7 @@ const AI_PROVIDER_DEFINITIONS: readonly AiProviderDefinition[] = [
       'anthropic/claude-3.5-sonnet',
       'google/gemini-2.5-flash'
     ],
-    guide: 'https://openrouter.ai/keys'
+    guide: 'https://openrouter.ai/settings/keys'
   },
   {
     id: 'XAI',
@@ -130,7 +238,7 @@ const AI_PROVIDER_DEFINITIONS: readonly AiProviderDefinition[] = [
     id: 'CEREBRAS',
     name: 'Cerebras',
     models: ['llama-3.3-70b', 'qwen-3-32b', 'llama3.1-8b'],
-    guide: 'https://cloud.cerebras.ai/platform'
+    guide: 'https://cloud.cerebras.ai/'
   },
   {
     id: 'CUSTOM_OPENAI_COMPATIBLE',
@@ -152,10 +260,7 @@ const credentialValidators = [
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ReactiveFormsModule,
-    RouterLink,
     MatButtonModule,
-    MatCardModule,
-    MatCheckboxModule,
     LoadingComponent,
     ErrorMessageComponent
   ],
@@ -164,17 +269,30 @@ const credentialValidators = [
 })
 export class SettingsComponent {
   private readonly authentication = inject(AUTHENTICATION);
+  private readonly router = inject(Router);
+  private readonly returnUrl =
+    this.router.getCurrentNavigation()?.previousNavigation?.finalUrl?.toString()
+      ?? '/dashboard';
   private readonly storage = inject(SettingsStorageService);
   private readonly brokersApi = inject(BrokersApiService);
+  private readonly profileApi = inject(UserProfileSettingsApiService);
   private readonly intelligenceApi = inject(IntelligenceApiService);
   private readonly store = inject(Store);
 
+  readonly activeTab = signal<'profile' | 'brokers' | 'ai'>('profile');
   readonly loading = signal(true);
   readonly ready = signal(false);
   readonly saving = signal(false);
   readonly error = signal<string | null>(null);
   readonly stale = signal(false);
   readonly message = signal<string | null>(null);
+  readonly savedSuccessfully = signal(false);
+  readonly savedMessage = signal<string | null>(null);
+  readonly profileStorageStatus = signal<UserProfileSettingsResponse | null>(null);
+  readonly phoneCountries = PHONE_COUNTRIES;
+  readonly aiModelIsCustom = signal(false);
+  readonly aiApiKeyVisible = signal(false);
+  readonly visibleBrokerCredentialFields = signal<Record<string, boolean>>({});
   readonly brokerConfigurationError = signal<string | null>(null);
   readonly brokerConfigurationMessage = signal<string | null>(null);
   readonly brokerConfigurations = signal<BrokerConfigurationStatus[]>([]);
@@ -310,9 +428,30 @@ export class SettingsComponent {
     whatsappAlertsEnabled: new FormControl(false, { nonNullable: true }),
     brokerCredentialStorageConsent: new FormControl(false, { nonNullable: true })
   });
+  readonly profileForm = new FormGroup({
+    name: new FormControl('', {
+      nonNullable: true,
+      validators: [Validators.maxLength(16_384), optionalNameValidator]
+    }),
+    email: new FormControl('', {
+      nonNullable: true,
+      validators: [Validators.maxLength(254), optionalEmailValidator]
+    }),
+    phoneCountry: new FormControl('India', {
+      nonNullable: true,
+      validators: [Validators.required]
+    }),
+    phoneNationalNumber: new FormControl('', {
+      nonNullable: true,
+      validators: [Validators.maxLength(10), Validators.pattern(/^\d{10}$/)]
+    })
+  });
   readonly aiProviderForm = new FormGroup({
     providerId: new FormControl<AiProviderId>('GEMINI', { nonNullable: true }),
-    name: new FormControl('', { nonNullable: true }),
+    name: new FormControl('', {
+      nonNullable: true,
+      validators: [Validators.maxLength(80)]
+    }),
     model: new FormControl('gemini-3.8-flash', {
       nonNullable: true,
       validators: [Validators.required, Validators.maxLength(200)]
@@ -346,6 +485,10 @@ export class SettingsComponent {
         return;
       }
 
+      const previousScope = this.activeScopeKey;
+      if (previousScope && previousScope !== scopeKey) {
+        this.storage.clearSessionOnlyProfile(previousScope);
+      }
       this.activeScopeKey = scopeKey;
       this.observedPreferenceRevision =
         preferenceChange?.scopeKey === scopeKey
@@ -364,10 +507,23 @@ export class SettingsComponent {
     generation: number
   ): Promise<void> {
     try {
-      const preferences = await this.storage.getPreferences();
+      const [preferences, profileStatus] = await Promise.all([
+        this.storage.getPreferences(),
+        firstValueFrom(this.profileApi.load())
+      ]);
       if (!this.isCurrentScope(scopeKey, generation)) {
         return;
       }
+      this.profileStorageStatus.set(profileStatus);
+      const transientProfile = this.storage.getSessionOnlyProfile(scopeKey);
+      this.profileForm.setValue(profileStatus.stored
+        ? {
+          name: profileStatus.name,
+          email: profileStatus.email,
+          phoneCountry: profileStatus.phoneCountry,
+          phoneNationalNumber: profileStatus.phoneNationalNumber
+        }
+        : transientProfile ?? DEFAULT_USER_PROFILE_SETTINGS);
       this.preferences.set(preferences);
       this.form.setValue({
         inAppMarketExitAlertsEnabled: preferences.inAppMarketExitAlertsEnabled,
@@ -463,12 +619,18 @@ export class SettingsComponent {
       this.error.set('Settings are unavailable without a verified storage scope.');
       return;
     }
+    if (this.profileForm.invalid) {
+      this.profileForm.markAllAsTouched();
+      this.error.set('Correct the highlighted profile fields before saving.');
+      return;
+    }
 
     const generation = this.scopeGeneration;
     const preferences: ApplicationPreferences = {
       ...this.preferences(),
       ...this.form.getRawValue()
     };
+    const profile: UserProfileSettings = this.profileForm.getRawValue();
     const consentWithdrawalRequested = !preferences.brokerCredentialStorageConsent
       && (
         this.preferences().brokerCredentialStorageConsent
@@ -504,6 +666,16 @@ export class SettingsComponent {
         this.brokerConfigurations.set(statuses);
         this.clearCredentialForms();
         this.store.dispatch(loadBrokers());
+        this.storage.setSessionOnlyProfile(profile, scopeKey);
+        this.profileStorageStatus.update(current => ({
+          ...(current ?? {
+            ...DEFAULT_USER_PROFILE_SETTINGS,
+            credentialStorageAvailable: true,
+            stored: false
+          }),
+          ...profile,
+          stored: false
+        }));
         await this.loadAiCredentialStatuses(
           scopeKey,
           generation,
@@ -516,12 +688,41 @@ export class SettingsComponent {
           return;
         }
         this.preferences.set(preferences);
+        const profileStatus = await firstValueFrom(this.profileApi.save(
+          profile,
+          preferences.brokerCredentialStorageConsent,
+          scopeKey
+        ));
+        if (!this.isCurrentScope(scopeKey, generation)) {
+          return;
+        }
+        this.profileStorageStatus.update(current => ({
+          ...(current ?? {
+            ...DEFAULT_USER_PROFILE_SETTINGS,
+            credentialStorageAvailable: profileStatus.credentialStorageAvailable,
+            stored: false
+          }),
+          ...profile,
+          credentialStorageAvailable: profileStatus.credentialStorageAvailable,
+          stored: profileStatus.stored
+        }));
+        if (preferences.brokerCredentialStorageConsent && profileStatus.stored) {
+          this.storage.clearSessionOnlyProfile(scopeKey);
+        } else {
+          this.storage.setSessionOnlyProfile(profile, scopeKey);
+        }
       }
       this.ready.set(true);
       this.stale.set(false);
-      this.message.set(withdrawingConsent
-        ? 'Settings saved. Stored broker credentials, tokens, and AI provider keys were removed from this device.'
-        : 'Settings saved in this browser.');
+      this.savedMessage.set(
+        'Settings saved successfully. Your profile, broker preferences, and AI provider settings are up to date. '
+        + (
+          preferences.brokerCredentialStorageConsent
+            ? 'Confidential fields are encrypted for future sessions.'
+            : 'Confidential fields remain session-only and will need to be entered again in a future session.'
+        )
+      );
+      this.savedSuccessfully.set(true);
     } catch (error: unknown) {
       if (!this.isCurrentScope(scopeKey, generation)) {
         return;
@@ -696,6 +897,11 @@ export class SettingsComponent {
       baseUrl: profile?.baseUrl ?? '',
       apiKey: ''
     });
+    const models = this.aiModelSuggestions(profile?.providerId ?? 'GEMINI');
+    this.aiModelIsCustom.set(
+      profile !== undefined && !models.includes(profile.model)
+    );
+    this.aiApiKeyVisible.set(false);
     this.aiEditorOpen.set(true);
   }
 
@@ -709,6 +915,8 @@ export class SettingsComponent {
       baseUrl: '',
       apiKey: ''
     });
+    this.aiModelIsCustom.set(false);
+    this.aiApiKeyVisible.set(false);
   }
 
   async saveAiProviderConfiguration(): Promise<void> {
@@ -942,6 +1150,53 @@ export class SettingsComponent {
       && this.brokerConfigurations().some(status => status.credentialStorageAvailable);
   }
 
+  closeSettings(): void {
+    const destination = this.returnUrl === '/settings' ? '/dashboard' : this.returnUrl;
+    void this.router.navigateByUrl(destination);
+  }
+
+  handleDialogBackdropClick(event: MouseEvent): void {
+    if (event.target === event.currentTarget && !this.saving()) {
+      this.closeSettings();
+    }
+  }
+
+  isBrokerCredentialVisible(broker: BrokerId, field: string): boolean {
+    return this.visibleBrokerCredentialFields()[`${broker}.${field}`] ?? false;
+  }
+
+  toggleBrokerCredentialVisibility(broker: BrokerId, field: string): void {
+    const key = `${broker}.${field}`;
+    this.visibleBrokerCredentialFields.update(current => ({
+      ...current,
+      [key]: !current[key]
+    }));
+  }
+
+  setAiModelSelection(event: Event): void {
+    const selection = (event.target as HTMLSelectElement).value;
+    const custom = selection === 'Other';
+    this.aiModelIsCustom.set(custom);
+    if (!custom) {
+      this.aiProviderForm.controls.model.setValue(selection);
+    } else if (this.aiModelSuggestions(
+      this.aiProviderForm.controls.providerId.value
+    ).includes(this.aiProviderForm.controls.model.value)) {
+      this.aiProviderForm.controls.model.setValue('');
+    }
+  }
+
+  onAiProviderChange(): void {
+    const models = this.aiModelSuggestions(
+      this.aiProviderForm.controls.providerId.value
+    );
+    this.aiProviderForm.controls.model.setValue(models[0] ?? '');
+    this.aiModelIsCustom.set(models.length === 0);
+    this.aiProviderForm.controls.baseUrl.setValue('');
+    this.aiProviderForm.controls.name.setValue('');
+    this.aiApiKeyVisible.set(false);
+  }
+
   private createAiConfigurationId(): string | null {
     return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID()
@@ -988,6 +1243,14 @@ export class SettingsComponent {
   }
 
   private resetForScope(scopeKey: string | null): void {
+    this.activeTab.set('profile');
+    this.savedSuccessfully.set(false);
+    this.savedMessage.set(null);
+    this.profileStorageStatus.set(null);
+    this.profileForm.reset(DEFAULT_USER_PROFILE_SETTINGS, { emitEvent: false });
+    this.visibleBrokerCredentialFields.set({});
+    this.aiApiKeyVisible.set(false);
+    this.aiModelIsCustom.set(false);
     this.form.reset({
       inAppMarketExitAlertsEnabled:
         DEFAULT_APPLICATION_PREFERENCES.inAppMarketExitAlertsEnabled,

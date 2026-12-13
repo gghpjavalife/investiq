@@ -1,333 +1,556 @@
-<main class="settings">
-  <header>
-    <h1>Settings</h1>
-    <a mat-button routerLink="/notifications">Notification center</a>
-  </header>
+<div class="settings-backdrop" (click)="handleDialogBackdropClick($event)">
+  <section
+    class="settings-dialog"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="settings-title"
+    tabindex="-1"
+    (click)="$event.stopPropagation()"
+    (keydown.escape)="closeSettings()">
+    @if (savedSuccessfully()) {
+      <header class="dialog-header">
+        <h1 id="settings-title">User settings</h1>
+      </header>
+      <div class="settings-success" role="status">
+        <span class="success-icon" aria-hidden="true">✓</span>
+        <p>{{ savedMessage() }}</p>
+        <button mat-raised-button color="primary" type="button" (click)="closeSettings()">
+          OK
+        </button>
+      </div>
+    } @else {
+      <header class="dialog-header">
+        <h1 id="settings-title">User settings</h1>
+        <button
+          mat-button
+          class="dialog-close"
+          type="button"
+          [disabled]="saving()"
+          aria-label="Cancel and close user settings"
+          (click)="closeSettings()">
+          Cancel
+        </button>
+      </header>
 
-  <app-loading [visible]="loading()" />
-  <app-error-message [message]="error()" />
-  @if (stale()) {
-    <p class="stale" role="status">
-      Showing the last loaded preferences; the latest change could not be confirmed.
-    </p>
-  }
-  @if (message()) {
-    <p class="message" role="status">{{ message() }}</p>
-  }
+      <div class="dialog-content">
+        <app-loading [visible]="loading()" />
+        <app-error-message [message]="error()" />
+        @if (stale()) {
+          <p class="stale" role="status">
+            Showing the last loaded preferences; the latest change could not be confirmed.
+          </p>
+        }
 
-  <mat-card>
-    <mat-card-header>
-      <mat-card-title>Notification preferences</mat-card-title>
-    </mat-card-header>
-    <mat-card-content>
-      <p>
-        Preferences are stored locally. Email and WhatsApp delivery are disabled;
-        selecting them does not send or queue a message.
-      </p>
-      <form [formGroup]="form" (ngSubmit)="save()">
-        <fieldset [disabled]="!ready() || saving() || loading()">
-          <mat-checkbox formControlName="inAppMarketExitAlertsEnabled" [disabled]="!ready()">
-            Show Market Exit risk alerts in this application
-          </mat-checkbox>
-          <mat-checkbox formControlName="emailAlertsEnabled" [disabled]="!ready()">
-            Email alerts (preference only; delivery disabled)
-          </mat-checkbox>
-          <mat-checkbox formControlName="whatsappAlertsEnabled" [disabled]="!ready()">
-            WhatsApp alerts (preference only; delivery disabled)
-          </mat-checkbox>
-          <mat-checkbox
-            formControlName="brokerCredentialStorageConsent"
-            [disabled]="!ready()
-              || saving()
-              || brokerConfigurationLoading()
-              || (!canPersistBrokerCredentials()
-                && !form.controls.brokerCredentialStorageConsent.value)">
-            I explicitly consent to storing broker credentials, OAuth tokens, and AI
-            provider API keys in this device's encrypted local vault.
-          </mat-checkbox>
+        <p class="privacy-intro">
+          Your non-confidential preferences are stored on this device.
+          Contact details and credentials are session-only unless you explicitly
+          approve their additional encrypted local storage below.
+        </p>
+
+        <nav class="settings-tabs" role="tablist" aria-label="User settings sections">
+          <button
+            id="profile-tab"
+            type="button"
+            role="tab"
+            aria-controls="profile-panel"
+            [attr.aria-selected]="activeTab() === 'profile'"
+            [class.active]="activeTab() === 'profile'"
+            (click)="activeTab.set('profile')">
+            Profile
+          </button>
+          <button
+            id="brokers-tab"
+            type="button"
+            role="tab"
+            aria-controls="brokers-panel"
+            [attr.aria-selected]="activeTab() === 'brokers'"
+            [class.active]="activeTab() === 'brokers'"
+            (click)="activeTab.set('brokers')">
+            Brokers
+          </button>
+          <button
+            id="ai-tab"
+            type="button"
+            role="tab"
+            aria-controls="ai-panel"
+            [attr.aria-selected]="activeTab() === 'ai'"
+            [class.active]="activeTab() === 'ai'"
+            (click)="activeTab.set('ai')">
+            AI providers
+          </button>
+        </nav>
+
+        @if (activeTab() === 'profile') {
+          <section
+            id="profile-panel"
+            class="tab-panel profile-panel"
+            role="tabpanel"
+            aria-labelledby="profile-tab">
+            <form [formGroup]="profileForm" (ngSubmit)="save()">
+              <fieldset [disabled]="!ready() || saving() || loading()">
+                <label class="settings-field">
+                  <span>Your name</span>
+                  <input
+                    type="text"
+                    formControlName="name"
+                    autocomplete="name"
+                    [attr.maxlength]="16384" />
+                  @if (profileForm.controls.name.touched
+                    && profileForm.controls.name.hasError('name')) {
+                    <small class="field-error" role="alert">
+                      Enter a valid name or leave it blank.
+                    </small>
+                  }
+                </label>
+
+                <label class="settings-field">
+                  <span>Email address</span>
+                  <input
+                    type="email"
+                    formControlName="email"
+                    autocomplete="email"
+                    placeholder="you@example.com"
+                    maxlength="254" />
+                  @if (profileForm.controls.email.touched
+                    && profileForm.controls.email.invalid) {
+                    <small class="field-error" role="alert">
+                      Enter a valid email address or leave it blank.
+                    </small>
+                  }
+                </label>
+
+                <div class="phone-fields">
+                  <label class="settings-field country-field">
+                    <span>Country code</span>
+                    <select formControlName="phoneCountry">
+                      @for (country of phoneCountries; track country.name) {
+                        <option [value]="country.name">{{ country.label }}</option>
+                      }
+                    </select>
+                  </label>
+                  <label class="settings-field phone-field">
+                    <span>10-digit phone number</span>
+                    <input
+                      type="tel"
+                      inputmode="numeric"
+                      formControlName="phoneNationalNumber"
+                      autocomplete="tel-national"
+                      placeholder="9876543210"
+                      maxlength="10" />
+                    @if (profileForm.controls.phoneNationalNumber.touched
+                      && profileForm.controls.phoneNationalNumber.invalid) {
+                      <small class="field-error" role="alert">
+                        Enter exactly 10 digits after the selected country code.
+                      </small>
+                    }
+                  </label>
+                </div>
+              </fieldset>
+            </form>
+
+            <p class="field-guidance">
+              Optional. These are the destinations for email and WhatsApp
+              notifications you request. Delivery requires the app operator to
+              configure Resend and/or Twilio. Phone notifications use WhatsApp,
+              not SMS. Choose your country code and enter exactly 10 digits.
+            </p>
+            @if (profileStorageStatus(); as profileStatus) {
+              <p class="configuration-status" role="status">
+                @if (profileStatus.stored) {
+                  Profile details are encrypted for future sessions.
+                } @else if (profileStatus.credentialStorageAvailable) {
+                  Profile details will remain session-only unless encrypted-storage consent is enabled.
+                } @else {
+                  Encrypted profile storage is available only in local mode with the vault enabled.
+                }
+              </p>
+            }
+          </section>
+        }
+
+        @if (activeTab() === 'brokers') {
+          <section
+            id="brokers-panel"
+            class="tab-panel broker-panel"
+            role="tabpanel"
+            aria-labelledby="brokers-tab">
+            <p class="section-intro">
+              Only the four built-in broker integrations are available. Configure
+              each account below; credentials are confidential and saved only with
+              your encrypted-storage consent.
+            </p>
+            <app-loading [visible]="brokerConfigurationLoading()" />
+            <app-error-message [message]="brokerConfigurationError()" />
+            @if (brokerConfigurationMessage(); as message) {
+              <p class="message" role="status">{{ message }}</p>
+            }
+
+            <details class="callback-expander">
+              <summary>OAuth callback URL</summary>
+              <p>
+                The callback address is managed by this installation. Register
+                the configured callback with each broker app; User Settings
+                cannot override it.
+              </p>
+            </details>
+
+            @for (broker of configurationDefinitions; track broker.id) {
+              <details class="broker-expander">
+                <summary>
+                  <span>{{ broker.name }} credentials</span>
+                  @if (configurationStatus(broker.id); as status) {
+                    <span class="summary-status">
+                      {{ status.configured ? 'Configuration saved' : 'Not configured' }}
+                    </span>
+                  }
+                </summary>
+                <div class="broker-details">
+                  @if (configurationStatus(broker.id); as status) {
+                    <p class="configuration-status" role="status">{{ status.message }}</p>
+                    @if (!status.credentialStorageAvailable) {
+                      <p class="configuration-status">
+                        Sensitive configuration is unavailable for this account or vault setup.
+                      </p>
+                    }
+                  }
+                  <div class="broker-guidance">
+                    <span>PRIVATE / CONFIDENTIAL · Credentials are sent to this broker only.</span>
+                    <a [href]="broker.guide" target="_blank" rel="noopener noreferrer">
+                      API setup guide
+                    </a>
+                  </div>
+                  <form
+                    [formGroup]="credentialForms[broker.id]"
+                    (ngSubmit)="saveBrokerConfiguration(broker)">
+                    @for (field of broker.fields; track field.name) {
+                      <label class="settings-field">
+                        <span>{{ field.label }}</span>
+                        <span class="input-with-action">
+                          <input
+                            [type]="field.secret && !isBrokerCredentialVisible(broker.id, field.name)
+                              ? 'password'
+                              : 'text'"
+                            [formControlName]="field.name"
+                            autocomplete="off"
+                            spellcheck="false" />
+                          @if (field.secret) {
+                            <button
+                              class="visibility-toggle"
+                              type="button"
+                              [attr.aria-pressed]="isBrokerCredentialVisible(broker.id, field.name)"
+                              [attr.aria-label]="
+                                (isBrokerCredentialVisible(broker.id, field.name) ? 'Hide ' : 'Show ')
+                                + field.label
+                              "
+                              (click)="toggleBrokerCredentialVisibility(broker.id, field.name)">
+                              {{ isBrokerCredentialVisible(broker.id, field.name) ? 'Hide' : 'Show' }}
+                            </button>
+                          }
+                        </span>
+                        <small>{{ field.help }}</small>
+                        @if (credentialForms[broker.id].controls[field.name].touched
+                          && credentialForms[broker.id].controls[field.name].invalid) {
+                          <small class="field-error" role="alert">
+                            Enter a non-empty value without control characters.
+                          </small>
+                        }
+                      </label>
+                    }
+                    <div class="broker-actions">
+                      <button
+                        mat-raised-button
+                        color="primary"
+                        type="submit"
+                        [disabled]="!ready()
+                          || !form.controls.brokerCredentialStorageConsent.value
+                          || !configurationStatus(broker.id)?.credentialStorageAvailable
+                          || configurationSaving() !== null">
+                        {{ configurationSaving() === broker.id ? 'Saving...' : 'Save' }}
+                      </button>
+                      @if (configurationStatus(broker.id)?.configured) {
+                        <button
+                          mat-button
+                          type="button"
+                          [disabled]="configurationSaving() !== null
+                            || !configurationStatus(broker.id)?.credentialStorageAvailable"
+                          (click)="removeBrokerConfiguration(broker)">
+                          Remove configuration
+                        </button>
+                      }
+                    </div>
+                  </form>
+                </div>
+              </details>
+            }
+          </section>
+        }
+
+        @if (activeTab() === 'ai') {
+          <section
+            id="ai-panel"
+            class="tab-panel ai-panel"
+            role="tabpanel"
+            aria-labelledby="ai-tab">
+            <p class="section-intro">
+              Configure a supported AI provider or an OpenAI-compatible endpoint.
+              API keys are confidential and are saved only with your explicit
+              encrypted-storage consent.
+            </p>
+            @if (aiConfigurationLoading()) {
+              <app-loading [visible]="true" />
+            }
+            <app-error-message [message]="aiConfigurationError()" />
+            @if (aiConfigurationMessage(); as message) {
+              <p class="message" role="status">{{ message }}</p>
+            }
+
+            <button
+              mat-raised-button
+              type="button"
+              [disabled]="!ready() || aiConfigurationSaving()"
+              (click)="openAiProviderEditor()">
+              Add Provider
+            </button>
+
+            @if (aiEditorOpen()) {
+              <section class="ai-provider-editor">
+                <h2>{{ editingAiProfileId() ? 'Edit provider' : 'New provider' }}</h2>
+                <form
+                  [formGroup]="aiProviderForm"
+                  (ngSubmit)="saveAiProviderConfiguration()">
+                  <label class="settings-field">
+                    <span>AI provider</span>
+                    <select
+                      formControlName="providerId"
+                      (change)="onAiProviderChange()">
+                      @for (provider of aiProviderDefinitions; track provider.id) {
+                        <option [value]="provider.id">{{ provider.name }}</option>
+                      }
+                    </select>
+                    <small>
+                      Choose a supported provider or enter a custom
+                      OpenAI-compatible provider name below.
+                    </small>
+                  </label>
+                  @if (aiProviderForm.controls.providerId.value === 'CUSTOM_OPENAI_COMPATIBLE') {
+                    <label class="settings-field">
+                      <span>Provider name</span>
+                      <input
+                        formControlName="name"
+                        maxlength="80"
+                        autocomplete="off"
+                        placeholder="For example, OpenRouter" />
+                    </label>
+                  }
+                  <label class="settings-field">
+                    <span>Model</span>
+                    <select
+                      [value]="aiModelIsCustom() ? 'Other' : aiProviderForm.controls.model.value"
+                      (change)="setAiModelSelection($event)">
+                      @for (model of aiModelSuggestions(aiProviderForm.controls.providerId.value); track model) {
+                        <option [value]="model">{{ model }}</option>
+                      }
+                      <option value="Other">Other</option>
+                    </select>
+                    <small>Choose a suggested model or select Other to enter a model ID.</small>
+                  </label>
+                  @if (aiModelIsCustom()) {
+                    <label class="settings-field">
+                      <span>Custom model</span>
+                      <input
+                        formControlName="model"
+                        maxlength="200"
+                        autocomplete="off"
+                        placeholder="Enter a custom model ID" />
+                    </label>
+                  }
+                  @if (aiProviderForm.controls.providerId.value === 'CUSTOM_OPENAI_COMPATIBLE') {
+                    <label class="settings-field">
+                      <span>API base URL</span>
+                      <input
+                        type="url"
+                        formControlName="baseUrl"
+                        maxlength="2048"
+                        placeholder="https://api.example.com/v1"
+                        autocomplete="url" />
+                      <small>HTTPS is required; HTTP is allowed only for loopback hosts.</small>
+                    </label>
+                  }
+                  <label class="settings-field">
+                    <span>API key</span>
+                    <span class="input-with-action">
+                      <input
+                        [type]="aiApiKeyVisible() ? 'text' : 'password'"
+                        formControlName="apiKey"
+                        autocomplete="new-password"
+                        spellcheck="false" />
+                      <button
+                        class="visibility-toggle"
+                        type="button"
+                        [attr.aria-pressed]="aiApiKeyVisible()"
+                        [attr.aria-label]="aiApiKeyVisible() ? 'Hide API key' : 'Show API key'"
+                        (click)="aiApiKeyVisible.set(!aiApiKeyVisible())">
+                        {{ aiApiKeyVisible() ? 'Hide' : 'Show' }}
+                      </button>
+                    </span>
+                    <small>
+                      The API key is confidential and is saved only with your consent.
+                    </small>
+                  </label>
+                  @if (aiProviderGuide(aiProviderForm.controls.providerId.value); as guide) {
+                    <a [href]="guide" target="_blank" rel="noopener noreferrer">
+                      {{ aiProviderName(aiProviderForm.controls.providerId.value) }} API key setup
+                    </a>
+                  }
+                  <p class="field-guidance">
+                    Saving an API key for future sessions requires your explicit
+                    encrypted-storage consent.
+                  </p>
+                  <div class="broker-actions">
+                    <button
+                      mat-raised-button
+                      color="primary"
+                      type="submit"
+                      [disabled]="!ready() || aiConfigurationSaving()">
+                      {{ aiConfigurationSaving() ? 'Saving...' : 'Save' }}
+                    </button>
+                    <button
+                      mat-button
+                      type="button"
+                      [disabled]="aiConfigurationSaving()"
+                      (click)="closeAiProviderEditor()">
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              </section>
+            }
+
+            @if ((preferences().aiProviderProfiles ?? []).length > 0) {
+              <div class="ai-configurations" role="table" aria-label="Configured AI providers">
+                <div class="ai-config-row ai-config-header" role="row">
+                  <span role="columnheader">Provider</span>
+                  <span role="columnheader">Model</span>
+                  <span role="columnheader">Active</span>
+                  <span role="columnheader">Edit</span>
+                  <span role="columnheader">Delete</span>
+                </div>
+                @for (profile of preferences().aiProviderProfiles ?? []; track profile.id) {
+                  <div class="ai-config-row" role="row">
+                    <span role="cell">
+                      {{ profile.name || aiProviderName(profile.providerId) }}
+                      @if (aiCredentialStatus(profile); as status) {
+                        <small class="configuration-status">
+                          {{ status.configured ? 'Encrypted'
+                            : status.expired ? 'Saved API key expired'
+                              : 'No API key saved' }}
+                        </small>
+                      } @else if (isLocalCredentialScope()) {
+                        <small class="configuration-status">Credential status has not been verified.</small>
+                      } @else {
+                        <small class="configuration-status">
+                          Encrypted credentials are disabled for this account mode.
+                        </small>
+                      }
+                      @if (profile.providerId === 'GEMINI') {
+                        <small class="configuration-status">
+                          Portfolio AI Thesis
+                          {{ preferences().activeAiProviderProfileId === profile.id
+                            ? 'uses this Gemini profile when its key is available.'
+                            : 'can use this Gemini profile when its key is available.' }}
+                        </small>
+                      }
+                    </span>
+                    <span role="cell">{{ profile.model }}</span>
+                    <span role="cell">
+                      @if (preferences().activeAiProviderProfileId === profile.id) {
+                        Selected
+                      } @else {
+                        <button
+                          mat-button
+                          type="button"
+                          [disabled]="!ready() || aiConfigurationSaving()"
+                          (click)="setActiveAiProviderProfile(profile)">
+                          Use
+                        </button>
+                      }
+                    </span>
+                    <span role="cell">
+                      <button
+                        mat-button
+                        type="button"
+                        [disabled]="!ready() || aiConfigurationSaving()"
+                        (click)="openAiProviderEditor(profile)">
+                        Edit
+                      </button>
+                    </span>
+                    <span role="cell">
+                      <button
+                        mat-button
+                        type="button"
+                        [disabled]="!ready() || aiConfigurationSaving()"
+                        (click)="removeAiProviderConfiguration(profile)">
+                        Delete
+                      </button>
+                    </span>
+                  </div>
+                }
+              </div>
+            }
+          </section>
+        }
+      </div>
+
+      <footer class="dialog-footer">
+        <div class="privacy-notice" role="note">
+          <strong>Privacy notice:</strong> Sensitive profile fields and credentials
+          are stored only in the encrypted backend vault with your consent. The
+          vault is available only in local mode; encryption does not protect data
+          from someone with access to the device.
+        </div>
+        <div class="consent-area" [formGroup]="form">
+          <label class="consent-check">
+            <input
+              type="checkbox"
+              formControlName="brokerCredentialStorageConsent"
+              [disabled]="!ready()
+                || saving()
+                || brokerConfigurationLoading()
+                || (!canPersistBrokerCredentials()
+                  && !form.controls.brokerCredentialStorageConsent.value)" />
+            <span>
+              I explicitly consent to save my private/confidential fields encrypted
+              for future sessions.
+            </span>
+          </label>
+          <p class="field-guidance">
+            Optional. If unchecked, public preferences are still saved but
+            private/confidential values are removed from saved storage.
+          </p>
+        </div>
+        <p class="data-classification">
+          <strong>PUBLIC:</strong> broker names/types, endpoint URLs/paths, and model
+          choices are saved by default.
+          <strong>PRIVATE / CONFIDENTIAL:</strong> your name, email, phone, broker
+          keys/secrets/passwords, and AI API keys are saved only with the consent
+          above; otherwise enter them again in each new app session. Notification
+          delivery credentials are configured by the app operator and are not
+          entered here.
+        </p>
+        <div class="dialog-actions">
+          <button mat-button type="button" [disabled]="saving()" (click)="closeSettings()">
+            Cancel
+          </button>
           <button
             mat-raised-button
             color="primary"
-            type="submit"
-            [disabled]="!ready() || saving() || loading()">
-            Save settings
+            type="button"
+            [disabled]="!ready() || saving() || loading()"
+            (click)="save()">
+            {{ saving() ? 'Saving...' : 'Save user settings' }}
           </button>
-        </fieldset>
-      </form>
-    </mat-card-content>
-  </mat-card>
-
-  <section class="broker-settings" aria-labelledby="broker-settings-title">
-    <header>
-      <h2 id="broker-settings-title">Broker configuration</h2>
-      <p>
-        Configure broker-specific app credentials here. Sensitive fields are sent
-        directly to the local backend vault and are not saved in IndexedDB or NgRx.
-      </p>
-      <p class="callback-note" role="note">
-        OAuth callback URLs are managed by this installation. Register the configured
-        callback with each broker app; User Settings cannot override it.
-      </p>
-    </header>
-
-    <app-loading [visible]="brokerConfigurationLoading()" />
-    <app-error-message [message]="brokerConfigurationError()" />
-    @if (brokerConfigurationMessage(); as message) {
-      <p class="message" role="status">{{ message }}</p>
-    }
-
-    @for (broker of configurationDefinitions; track broker.id) {
-      <mat-card class="broker-configuration">
-        <mat-card-header>
-          <mat-card-title>{{ broker.name }}</mat-card-title>
-          @if (configurationStatus(broker.id); as status) {
-            <mat-card-subtitle>
-              {{ status.configured ? 'Configuration saved' : 'Not configured' }}
-            </mat-card-subtitle>
-          }
-        </mat-card-header>
-        <mat-card-content>
-          @if (configurationStatus(broker.id); as status) {
-            <p class="configuration-status" role="status">{{ status.message }}</p>
-            @if (!status.credentialStorageAvailable) {
-              <p class="configuration-status">
-                Sensitive configuration is unavailable for this account or vault setup.
-              </p>
-            }
-          }
-          <a [href]="broker.guide" target="_blank" rel="noopener noreferrer">
-            {{ broker.name }} API setup guide
-          </a>
-          <form
-            [formGroup]="credentialForms[broker.id]"
-            (ngSubmit)="saveBrokerConfiguration(broker)">
-            @for (field of broker.fields; track field.name) {
-              <label class="credential-field">
-                <span>{{ field.label }}</span>
-                <input
-                  [type]="field.secret ? 'password' : 'text'"
-                  [formControlName]="field.name"
-                  autocomplete="off"
-                  spellcheck="false" />
-                <small>{{ field.help }}</small>
-                @if (credentialForms[broker.id].controls[field.name].touched
-                  && credentialForms[broker.id].controls[field.name].invalid) {
-                  <small class="field-error" role="alert">
-                    Enter a non-empty value without control characters.
-                  </small>
-                }
-              </label>
-            }
-            <div class="broker-actions">
-              <button
-                mat-raised-button
-                color="primary"
-                type="submit"
-                [disabled]="!ready()
-                  || !form.controls.brokerCredentialStorageConsent.value
-                  || !configurationStatus(broker.id)?.credentialStorageAvailable
-                  || configurationSaving() !== null">
-                {{ configurationSaving() === broker.id ? 'Saving...' : 'Save encrypted configuration' }}
-              </button>
-              @if (configurationStatus(broker.id)?.configured) {
-                <button
-                  mat-button
-                  type="button"
-                  [disabled]="configurationSaving() !== null
-                    || !configurationStatus(broker.id)?.credentialStorageAvailable"
-                  (click)="removeBrokerConfiguration(broker)">
-                  Remove configuration
-                </button>
-              }
-            </div>
-          </form>
-        </mat-card-content>
-      </mat-card>
+        </div>
+      </footer>
     }
   </section>
-
-  <section class="ai-settings" aria-labelledby="ai-settings-title">
-    <header>
-      <h2 id="ai-settings-title">AI provider settings</h2>
-      <p>
-        Provider names, models, and non-sensitive preferences are stored in this
-        account's local settings. API keys are sent only to the backend vault and
-        are saved there only with explicit consent.
-      </p>
-      <p class="callback-note" role="note">
-        Portfolio AI Thesis currently uses Gemini only. Other configured providers
-        remain available for future Intelligence workflows and are not used by Thesis.
-      </p>
-    </header>
-
-    @if (aiConfigurationLoading()) {
-      <app-loading [visible]="true" />
-    }
-    <app-error-message [message]="aiConfigurationError()" />
-    @if (aiConfigurationMessage(); as message) {
-      <p class="message" role="status">{{ message }}</p>
-    }
-
-    @for (profile of preferences().aiProviderProfiles ?? []; track profile.id) {
-      <mat-card class="ai-provider-configuration">
-        <mat-card-header>
-          <mat-card-title>{{ profile.name }}</mat-card-title>
-          <mat-card-subtitle>{{ profile.model }}</mat-card-subtitle>
-        </mat-card-header>
-        <mat-card-content>
-          @if (aiCredentialStatus(profile); as status) {
-            <p class="configuration-status" role="status">
-              {{ status.configured ? 'Encrypted API key saved'
-                : status.expired ? 'Saved API key expired'
-                  : 'No API key saved' }}
-            </p>
-            @if (!status.credentialStorageAvailable) {
-              <p class="configuration-status">
-                Encrypted AI credential storage is available only in local mode.
-              </p>
-            }
-          } @else if (isLocalCredentialScope()) {
-            <p class="configuration-status" role="status">
-              Credential status has not been verified.
-            </p>
-          } @else {
-            <p class="configuration-status" role="status">
-              Encrypted credentials are disabled for this account mode.
-            </p>
-          }
-          @if (profile.providerId === 'GEMINI') {
-            <p class="configuration-status">
-              Portfolio AI Thesis {{ preferences().activeAiProviderProfileId === profile.id
-                ? 'uses this Gemini profile when its key is available.'
-                : 'can use this Gemini profile when its key is available.' }}
-            </p>
-          }
-          <div class="broker-actions">
-            @if (preferences().activeAiProviderProfileId !== profile.id) {
-              <button
-                mat-button
-                type="button"
-                [disabled]="!ready() || aiConfigurationSaving()"
-                (click)="setActiveAiProviderProfile(profile)">
-                Select provider
-              </button>
-            }
-            <button
-              mat-button
-              type="button"
-              [disabled]="!ready() || aiConfigurationSaving()"
-              (click)="openAiProviderEditor(profile)">
-              Edit
-            </button>
-            <button
-              mat-button
-              type="button"
-              [disabled]="!ready() || aiConfigurationSaving()"
-              (click)="removeAiProviderConfiguration(profile)">
-              Remove
-            </button>
-          </div>
-        </mat-card-content>
-      </mat-card>
-    }
-
-    @if (aiEditorOpen()) {
-      <mat-card class="ai-provider-editor">
-        <mat-card-header>
-          <mat-card-title>
-            {{ editingAiProfileId() ? 'Edit AI provider' : 'Add AI provider' }}
-          </mat-card-title>
-        </mat-card-header>
-        <mat-card-content>
-          <form
-            [formGroup]="aiProviderForm"
-            (ngSubmit)="saveAiProviderConfiguration()">
-            <label class="credential-field">
-              <span>AI provider</span>
-              <select formControlName="providerId">
-                @for (provider of aiProviderDefinitions; track provider.id) {
-                  <option [value]="provider.id">{{ provider.name }}</option>
-                }
-              </select>
-            </label>
-            @if (aiProviderForm.controls.providerId.value === 'CUSTOM_OPENAI_COMPATIBLE') {
-              <label class="credential-field">
-                <span>Provider name</span>
-                <input formControlName="name" maxlength="80" autocomplete="off" />
-              </label>
-            }
-            <label class="credential-field">
-              <span>Model</span>
-              <input
-                formControlName="model"
-                maxlength="200"
-                autocomplete="off"
-                [attr.list]="'ai-model-suggestions'" />
-              <datalist id="ai-model-suggestions">
-                @for (model of aiModelSuggestions(aiProviderForm.controls.providerId.value); track model) {
-                  <option [value]="model"></option>
-                }
-              </datalist>
-            </label>
-            @if (aiProviderForm.controls.providerId.value === 'CUSTOM_OPENAI_COMPATIBLE') {
-              <label class="credential-field">
-                <span>API base URL</span>
-                <input
-                  type="url"
-                  formControlName="baseUrl"
-                  maxlength="2048"
-                  placeholder="https://api.example.com/v1"
-                  autocomplete="url" />
-                <small>HTTPS is required; HTTP is allowed only for loopback hosts.</small>
-              </label>
-            }
-            <label class="credential-field">
-              <span>API key (leave blank to keep an existing key)</span>
-              <input
-                type="password"
-                formControlName="apiKey"
-                autocomplete="new-password"
-                spellcheck="false" />
-              <small>
-                This field is never saved in IndexedDB or returned by the backend.
-              </small>
-            </label>
-            @if (aiProviderGuide(aiProviderForm.controls.providerId.value); as guide) {
-              <a [href]="guide" target="_blank" rel="noopener noreferrer">
-                {{ aiProviderName(aiProviderForm.controls.providerId.value) }} API key setup guide
-              </a>
-            }
-            <div class="broker-actions">
-              <button
-                mat-raised-button
-                color="primary"
-                type="submit"
-                [disabled]="!ready() || aiConfigurationSaving()">
-                {{ aiConfigurationSaving() ? 'Saving...' : 'Save provider settings' }}
-              </button>
-              <button
-                mat-button
-                type="button"
-                [disabled]="aiConfigurationSaving()"
-                (click)="closeAiProviderEditor()">
-                Cancel
-              </button>
-            </div>
-          </form>
-        </mat-card-content>
-      </mat-card>
-    }
-    <button
-      mat-raised-button
-      type="button"
-      [disabled]="!ready() || aiConfigurationSaving()"
-      (click)="openAiProviderEditor()">
-      Add AI provider
-    </button>
-  </section>
-
-  <p class="privacy-note" role="note">
-    Credentials are transiently present in this form when entered and during submission.
-    The backend never returns them; they are not persisted to NgRx or IndexedDB.
-  </p>
-</main>
+</div>

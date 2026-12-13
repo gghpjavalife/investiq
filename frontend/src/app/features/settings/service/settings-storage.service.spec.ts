@@ -1,4 +1,9 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import {
+  AUTHENTICATION,
+  AuthenticationState
+} from '../../../core/auth/authentication';
 import {
   PERSONAL_DATA_STORE,
   PersonalDataStore
@@ -39,14 +44,31 @@ class InMemoryDataStore implements PersonalDataStore {
 }
 
 describe('SettingsStorageService', () => {
+  const authenticationState = signal<AuthenticationState>({
+    authenticated: true,
+    displayName: 'Local user',
+    mode: 'local',
+    storageScope: { kind: 'local' },
+    status: 'authenticated',
+    error: null
+  });
   let service: SettingsStorageService;
   let store: InMemoryDataStore;
 
   beforeEach(() => {
+    authenticationState.set({
+      authenticated: true,
+      displayName: 'Local user',
+      mode: 'local',
+      storageScope: { kind: 'local' },
+      status: 'authenticated',
+      error: null
+    });
     store = new InMemoryDataStore();
     TestBed.configureTestingModule({
       providers: [
         SettingsStorageService,
+        { provide: AUTHENTICATION, useValue: { state: authenticationState } },
         { provide: PERSONAL_DATA_STORE, useValue: store }
       ]
     });
@@ -96,6 +118,32 @@ describe('SettingsStorageService', () => {
       aiProviderProfiles: [],
       activeAiProviderProfileId: null
     });
+  });
+
+  it('keeps session-only contact details in memory and clears them on account switch', async () => {
+    const profile = {
+      name: 'Session User',
+      email: 'session@example.com',
+      phoneCountry: 'India',
+      phoneNationalNumber: '9876543210'
+    };
+
+    service.setSessionOnlyProfile(profile, 'local');
+
+    expect(service.getSessionOnlyProfile('local')).toEqual(profile);
+    expect(store.values).toEqual(new Map());
+
+    authenticationState.set({
+      authenticated: true,
+      displayName: null,
+      mode: 'oidc',
+      storageScope: { kind: 'account', id: `account-${'a'.repeat(64)}` },
+      status: 'authenticated',
+      error: null
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(service.getSessionOnlyProfile('local')).toBeNull();
   });
 
   it('persists consent and broker profile choices without credential values', async () => {

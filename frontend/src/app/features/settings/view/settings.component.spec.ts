@@ -10,6 +10,11 @@ import {
   SettingsPreferenceChange,
   SettingsStorageService
 } from '../service/settings-storage.service';
+import { UserProfileSettingsApiService } from '../service/user-profile-settings-api.service';
+import {
+  DEFAULT_USER_PROFILE_SETTINGS,
+  UserProfileSettings
+} from '../model/user-profile-settings.models';
 import { DEFAULT_APPLICATION_PREFERENCES } from '../model/application-preferences.models';
 import { SettingsComponent } from './settings.component';
 
@@ -23,10 +28,20 @@ describe('SettingsComponent', () => {
     error: null
   });
   const preferenceChanges = signal<SettingsPreferenceChange | null>(null);
+  const sessionProfiles = new Map<string, UserProfileSettings>();
   const storage = {
     preferenceChanges,
     getPreferences: vi.fn(),
-    savePreferences: vi.fn()
+    savePreferences: vi.fn(),
+    setSessionOnlyProfile: vi.fn((profile: UserProfileSettings, scopeKey: string) => {
+      sessionProfiles.set(scopeKey, { ...profile });
+    }),
+    getSessionOnlyProfile: vi.fn((scopeKey: string) =>
+      sessionProfiles.get(scopeKey) ?? null
+    ),
+    clearSessionOnlyProfile: vi.fn((scopeKey: string) => {
+      sessionProfiles.delete(scopeKey);
+    })
   };
   const defaultBrokerStatuses = [
     { broker: 'UPSTOX' as const, configured: false, credentialStorageAvailable: true, message: 'not configured' },
@@ -45,10 +60,15 @@ describe('SettingsComponent', () => {
     saveCredential: vi.fn(),
     removeCredential: vi.fn()
   };
+  const profileApi = {
+    load: vi.fn(),
+    save: vi.fn()
+  };
   const applicationStore = { dispatch: vi.fn() };
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    sessionProfiles.clear();
     authenticationState.set({
       authenticated: true,
       displayName: 'Local user',
@@ -96,12 +116,22 @@ describe('SettingsComponent', () => {
       expired: false,
       expiresAt: null
     }));
+    profileApi.load.mockReturnValue(of({
+      ...DEFAULT_USER_PROFILE_SETTINGS,
+      credentialStorageAvailable: true,
+      stored: false
+    }));
+    profileApi.save.mockReturnValue(of({
+      credentialStorageAvailable: true,
+      stored: false
+    }));
     await TestBed.configureTestingModule({
       imports: [SettingsComponent],
       providers: [
         provideRouter([]),
         { provide: BrokersApiService, useValue: brokerApi },
         { provide: IntelligenceApiService, useValue: intelligenceApi },
+        { provide: UserProfileSettingsApiService, useValue: profileApi },
         { provide: Store, useValue: applicationStore },
         {
           provide: AUTHENTICATION,
@@ -138,7 +168,9 @@ describe('SettingsComponent', () => {
       },
       'local'
     );
-    expect(fixture.nativeElement.textContent).toContain('delivery are disabled');
+    expect(fixture.nativeElement.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(fixture.nativeElement.textContent).toContain('Profile');
+    expect(fixture.nativeElement.textContent).not.toContain('Notification preferences');
   });
 
   it('shows local storage errors without substituting defaults', async () => {
@@ -150,6 +182,150 @@ describe('SettingsComponent', () => {
 
     expect(fixture.nativeElement.textContent).toContain('IndexedDB unavailable');
     expect(fixture.componentInstance.error()).toContain('IndexedDB unavailable');
+  });
+
+  it('switches between the GGHP Profile, Brokers, and AI providers tabs', async () => {
+    const fixture = TestBed.createComponent(SettingsComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    fixture.detectChanges();
+
+    const brokerTab = fixture.nativeElement.querySelector(
+      '#brokers-tab'
+    ) as HTMLButtonElement;
+    brokerTab.click();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.activeTab()).toBe('brokers');
+    expect(fixture.nativeElement.querySelector('#brokers-panel')).not.toBeNull();
+
+    const aiTab = fixture.nativeElement.querySelector('#ai-tab') as HTMLButtonElement;
+    aiTab.click();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.activeTab()).toBe('ai');
+    expect(fixture.nativeElement.querySelector('#ai-panel')).not.toBeNull();
+  });
+
+  it('validates optional contact fields and saves approved profiles only through the vault API', async () => {
+    storage.savePreferences.mockResolvedValue('application-preferences');
+    profileApi.save.mockReturnValue(of({
+      credentialStorageAvailable: true,
+      stored: true
+    }));
+    const fixture = TestBed.createComponent(SettingsComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const component = fixture.componentInstance;
+    component.profileForm.controls.email.setValue('not-an-email');
+    component.profileForm.controls.phoneNationalNumber.setValue('12345');
+
+    await component.save();
+
+    expect(storage.savePreferences).not.toHaveBeenCalled();
+    expect(profileApi.save).not.toHaveBeenCalled();
+    expect(component.error()).toContain('highlighted profile fields');
+
+    component.profileForm.setValue({
+      name: 'Local User',
+      email: 'person@example.com',
+      phoneCountry: 'India',
+      phoneNationalNumber: '9876543210'
+    });
+    component.form.controls.brokerCredentialStorageConsent.setValue(true);
+    await component.save();
+
+    expect(profileApi.save).toHaveBeenCalledWith({
+      name: 'Local User',
+      email: 'person@example.com',
+      phoneCountry: 'India',
+      phoneNationalNumber: '9876543210'
+    }, true, 'local');
+    const savedPreferences = storage.savePreferences.mock.calls.at(-1)?.[0];
+    expect(JSON.stringify(savedPreferences)).not.toContain('person@example.com');
+    expect(JSON.stringify(savedPreferences)).not.toContain('9876543210');
+    expect(storage.setSessionOnlyProfile).not.toHaveBeenCalled();
+    expect(component.savedSuccessfully()).toBe(true);
+  });
+
+  it('keeps unconsented profile values in session memory and clears them on account switch', async () => {
+    storage.savePreferences.mockResolvedValue('application-preferences');
+    const fixture = TestBed.createComponent(SettingsComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const component = fixture.componentInstance;
+    component.profileForm.setValue({
+      name: 'Session User',
+      email: 'session@example.com',
+      phoneCountry: 'India',
+      phoneNationalNumber: ''
+    });
+
+    await component.save();
+
+    expect(profileApi.save).toHaveBeenCalledWith({
+      name: 'Session User',
+      email: 'session@example.com',
+      phoneCountry: 'India',
+      phoneNationalNumber: ''
+    }, false, 'local');
+    expect(storage.setSessionOnlyProfile).toHaveBeenCalledWith(
+      expect.objectContaining({ email: 'session@example.com' }),
+      'local'
+    );
+    expect(JSON.stringify(storage.savePreferences.mock.calls[0]?.[0]))
+      .not.toContain('session@example.com');
+
+    authenticationState.set({
+      authenticated: true,
+      displayName: null,
+      mode: 'oidc',
+      storageScope: { kind: 'account', id: `account-${'a'.repeat(64)}` },
+      status: 'authenticated',
+      error: null
+    });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    fixture.detectChanges();
+
+    expect(storage.clearSessionOnlyProfile).toHaveBeenCalledWith('local');
+    expect(component.profileForm.controls.email.value).toBe('');
+  });
+
+  it('restores a consented profile from the backend after reload', async () => {
+    profileApi.load.mockReturnValue(of({
+      name: 'Persisted User',
+      email: 'persisted@example.com',
+      phoneCountry: 'Canada',
+      phoneNationalNumber: '2345678901',
+      credentialStorageAvailable: true,
+      stored: true
+    }));
+    const fixture = TestBed.createComponent(SettingsComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(fixture.componentInstance.profileForm.getRawValue()).toEqual({
+      name: 'Persisted User',
+      email: 'persisted@example.com',
+      phoneCountry: 'Canada',
+      phoneNationalNumber: '2345678901'
+    });
+  });
+
+  it('surfaces encrypted profile load errors', async () => {
+    profileApi.load.mockReturnValue(
+      throwError(() => new Error('Vault unavailable'))
+    );
+    const fixture = TestBed.createComponent(SettingsComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(fixture.componentInstance.error()).toContain('Vault unavailable');
   });
 
   it('requires explicit consent and keeps AI API keys out of stored preferences', async () => {
@@ -370,6 +546,7 @@ describe('SettingsComponent', () => {
     });
     fixture.detectChanges();
     await fixture.whenStable();
+    await new Promise(resolve => setTimeout(resolve, 0));
     fixture.detectChanges();
 
     expect(storage.getPreferences).toHaveBeenCalledTimes(2);
@@ -403,6 +580,7 @@ describe('SettingsComponent', () => {
     });
     fixture.detectChanges();
     await fixture.whenStable();
+    await new Promise(resolve => setTimeout(resolve, 0));
     fixture.detectChanges();
     expect(storage.getPreferences).toHaveBeenCalledTimes(3);
     expect(fixture.componentInstance.form.getRawValue()).toEqual({

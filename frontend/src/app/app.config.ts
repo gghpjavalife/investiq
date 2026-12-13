@@ -43,6 +43,7 @@ import { MutualFundApiService } from './features/mutual-funds/service/mutual-fun
 import { MutualFundStorageService } from './features/mutual-funds/service/mutual-fund-storage.service';
 import { ResearchWorkspaceService } from './features/watchlists-cart/service/research-workspace.service';
 import { SettingsStorageService } from './features/settings/service/settings-storage.service';
+import { UserProfileSettingsApiService } from './features/settings/service/user-profile-settings-api.service';
 import { NotificationsApiService } from './features/notifications/service/notifications-api.service';
 import { MarketDataApiService } from './features/market-data/service/market-data-api.service';
 
@@ -92,6 +93,7 @@ export const appConfig: ApplicationConfig = {
     MutualFundStorageService,
     ResearchWorkspaceService,
     SettingsStorageService,
+    UserProfileSettingsApiService,
     NotificationsApiService,
     MarketDataApiService,
     provideStoreDevtools({ maxAge: 25, logOnly: !isDevMode() })

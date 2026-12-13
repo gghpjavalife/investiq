@@ -97,7 +97,7 @@ class BrokerConfigurationServiceTests {
     }
 
     @Test
-    void removesOneConfigurationAndWithdrawsConsentAcrossBrokers() {
+    void removesOneConfigurationAndWithdrawsConsentAcrossBrokers() throws Exception {
         service.save(localOwner, BrokerId.UPSTOX,
             new BrokerConfigurationRequest(true, upstoxCredentials()));
         service.save(localOwner, BrokerId.DHAN,
@@ -116,6 +116,13 @@ class BrokerConfigurationServiceTests {
             aiCredential
         );
         aiCredential.close();
+        BrokerSecret profile = new BrokerSecret(Map.of(
+            "email", "person@example.com".toCharArray()
+        ), null);
+        vault.store(localOwner, "USER_PROFILE", profile);
+        profile.close();
+        assertThat(Files.readString(databasePath, StandardCharsets.ISO_8859_1))
+            .doesNotContain("person@example.com");
 
         assertThat(service.remove(localOwner, BrokerId.UPSTOX).configured()).isFalse();
         var withdrawn = service.withdrawConsent(localOwner);
@@ -126,6 +133,7 @@ class BrokerConfigurationServiceTests {
             localOwner,
             "AI_PROVIDER:00000000-0000-4000-8000-000000000001"
         ).present()).isFalse();
+        assertThat(vault.metadata(localOwner, "USER_PROFILE").present()).isFalse();
     }
 
     @Test

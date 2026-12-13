@@ -1,4 +1,8 @@
-import { DestroyRef, Injectable, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, effect, inject, signal } from '@angular/core';
+import {
+  AUTHENTICATION,
+  AuthenticationState
+} from '../../../core/auth/authentication';
 import { PERSONAL_DATA_STORE } from '../../../core/persistence/personal-data-store';
 import {
   ApplicationPreferences,
@@ -11,17 +15,35 @@ export interface SettingsPreferenceChange {
   readonly revision: number;
 }
 
+export interface SessionOnlyUserProfile {
+  readonly name: string;
+  readonly email: string;
+  readonly phoneCountry: string;
+  readonly phoneNationalNumber: string;
+}
+
 @Injectable()
 export class SettingsStorageService {
+  private readonly authentication = inject(AUTHENTICATION);
   private readonly store = inject(PERSONAL_DATA_STORE);
   private readonly destroyRef = inject(DestroyRef);
   private readonly storeName = 'settings';
   private readonly preferencesKey = 'application-preferences';
   private readonly channel = this.createChangeChannel();
   private changeRevision = 0;
+  private activeSessionScope: string | null;
+  private readonly sessionProfiles = new Map<string, SessionOnlyUserProfile>();
   readonly preferenceChanges = signal<SettingsPreferenceChange | null>(null);
 
   constructor() {
+    this.activeSessionScope = this.scopeKey(this.authentication.state());
+    effect(() => {
+      const currentScope = this.scopeKey(this.authentication.state());
+      if (currentScope !== this.activeSessionScope) {
+        this.sessionProfiles.clear();
+        this.activeSessionScope = currentScope;
+      }
+    });
     if (this.channel === null) {
       return;
     }
@@ -61,6 +83,31 @@ export class SettingsStorageService {
       this.channel?.postMessage({ type: 'preferences-changed', scopeKey });
       return key;
     });
+  }
+
+  setSessionOnlyProfile(
+    profile: SessionOnlyUserProfile,
+    scopeKey: string
+  ): void {
+    if (!this.isValidScopeKey(scopeKey)) {
+      throw new Error('The authenticated profile scope is invalid.');
+    }
+    this.sessionProfiles.set(scopeKey, { ...profile });
+  }
+
+  getSessionOnlyProfile(scopeKey: string): SessionOnlyUserProfile | null {
+    if (!this.isValidScopeKey(scopeKey)) {
+      throw new Error('The authenticated profile scope is invalid.');
+    }
+    const profile = this.sessionProfiles.get(scopeKey);
+    return profile === undefined ? null : { ...profile };
+  }
+
+  clearSessionOnlyProfile(scopeKey: string): void {
+    if (!this.isValidScopeKey(scopeKey)) {
+      throw new Error('The authenticated profile scope is invalid.');
+    }
+    this.sessionProfiles.delete(scopeKey);
   }
 
   private copyPreferences(value: ApplicationPreferences): ApplicationPreferences {
@@ -111,5 +158,18 @@ export class SettingsStorageService {
 
   private isValidScopeKey(scopeKey: string): boolean {
     return scopeKey === 'local' || /^account-[a-f0-9]{64}$/.test(scopeKey);
+  }
+
+  private scopeKey(state: AuthenticationState): string | null {
+    if (
+      state.status !== 'authenticated'
+      || !state.authenticated
+      || state.storageScope === null
+    ) {
+      return null;
+    }
+    return state.storageScope.kind === 'local'
+      ? 'local'
+      : state.storageScope.id;
   }
 }
