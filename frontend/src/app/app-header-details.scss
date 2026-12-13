@@ -1,0 +1,106 @@
+.feature-badges {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.feature-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  padding: 0.3rem 0.56rem;
+  border: 1px solid rgb(255 255 255 / 12%);
+  border-radius: 999px;
+  box-shadow: 0 2px 12px rgb(0 0 0 / 20%);
+  color: #f2c94c;
+  font-size: 0.78rem;
+  font-weight: 750;
+  white-space: nowrap;
+}
+
+.ai-pill {
+  border-color: rgb(167 139 250 / 52%);
+  box-shadow: 0 0 0 1px rgb(167 139 250 / 14%), 0 3px 12px rgb(124 58 237 / 18%);
+}
+
+.guardrails-pill {
+  border-color: rgb(230 184 0 / 62%);
+  box-shadow: 0 0 0 1px rgb(230 184 0 / 16%), 0 3px 12px rgb(201 162 39 / 20%);
+}
+
+.feature-pill > svg {
+  width: 1rem;
+  height: 1rem;
+  fill: currentColor;
+}
+
+.info-popover {
+  position: relative;
+  display: inline-flex;
+}
+
+.info-popover summary {
+  display: grid;
+  width: 1.25rem;
+  height: 1.25rem;
+  place-items: center;
+  border: 1px solid rgb(230 184 0 / 55%);
+  border-radius: 50%;
+  color: #e6b800;
+  cursor: pointer;
+  font-size: 0.76rem;
+  font-weight: 800;
+  list-style: none;
+}
+
+.info-popover summary::-webkit-details-marker {
+  display: none;
+}
+
+.info-popover summary:focus-visible,
+.additional-navigation summary:focus-visible {
+  outline: 2px solid #e6b800;
+  outline-offset: 2px;
+}
+
+.popover-content {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 0.6rem);
+  left: 0;
+  width: min(28rem, calc(100vw - 3rem));
+  box-sizing: border-box;
+  padding: 1rem;
+  border: 1px solid rgb(201 162 39 / 65%);
+  border-radius: 0.75rem;
+  background: #101827;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 42%);
+  color: #e6eaf2;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  white-space: normal;
+}
+
+.popover-content p {
+  margin: 0.55rem 0;
+}
+
+.popover-content ol {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0.55rem 0;
+  padding-left: 1.25rem;
+}
+
+.popover-content a {
+  color: #f2c94c;
+  text-decoration: underline;
+  text-underline-offset: 0.15rem;
+}
+
+.popover-note {
+  color: #b5bfce;
+}

@@ -1,6 +1,11 @@
-import { Injectable, inject } from '@angular/core';
+import { effect, Injectable, inject, signal } from '@angular/core';
+import {
+  AUTHENTICATION,
+  type AuthenticationState
+} from '../../../core/auth/authentication';
 import { PERSONAL_DATA_STORE } from '../../../core/persistence/personal-data-store';
-import { ScannerResult } from '../../equities/model/equity-scanner.models';
+import { type ScannerResult } from '../../equities/model/equity-scanner.models';
+import { type CalculatedHolding } from '../../portfolio/model/portfolio.models';
 import {
   CartAddResult,
   DEFAULT_WATCHLIST_SYMBOLS,
@@ -9,9 +14,27 @@ import {
 
 @Injectable()
 export class ResearchWorkspaceService {
+  private readonly authentication = inject(AUTHENTICATION);
   private readonly store = inject(PERSONAL_DATA_STORE);
   private readonly watchlistStore = 'watchlists';
   private readonly cartStore = 'research-cart';
+  readonly cartCount = signal<number | null>(null);
+  readonly cartCountError = signal<string | null>(null);
+  private cartCountGeneration = 0;
+  private cartRevision = 0;
+
+  constructor() {
+    effect(() => {
+      const scopeKey = this.currentScopeKey();
+      const generation = ++this.cartCountGeneration;
+      this.cartRevision++;
+      this.cartCount.set(null);
+      this.cartCountError.set(null);
+      if (scopeKey !== null) {
+        void this.refreshCartCount(scopeKey, generation);
+      }
+    });
+  }
 
   getWatchlist(): Promise<string[]> {
     return this.store
@@ -28,13 +51,26 @@ export class ResearchWorkspaceService {
   }
 
   getCart(): Promise<ResearchCartItem[]> {
+    const scopeKey = this.currentScopeKey();
+    const revision = this.cartRevision;
     return this.store
       .get<ResearchCartItem[]>(this.cartStore, 'items')
-      .then(items => this.normalizeCart(items ?? []));
+      .then(items => {
+        const normalized = this.normalizeCart(items ?? []);
+        this.publishCartCount(scopeKey, normalized.length, revision);
+        return normalized;
+      });
   }
 
   saveCart(items: ResearchCartItem[]): Promise<IDBValidKey> {
-    return this.store.put(this.cartStore, items, 'items');
+    const scopeKey = this.currentScopeKey();
+    return this.store.put(this.cartStore, items, 'items').then(key => {
+      if (scopeKey !== null && this.currentScopeKey() === scopeKey) {
+        this.cartRevision++;
+        this.publishCartCount(scopeKey, items.length, this.cartRevision);
+      }
+      return key;
+    });
   }
 
   private async addSymbolsToWatchlist(
@@ -76,6 +112,91 @@ export class ResearchWorkspaceService {
     rows: ScannerResult[]
   ): Promise<{ items: ResearchCartItem[]; result: CartAddResult }> {
     return this.addScannerRowsToCart(await this.getCart(), rows);
+  }
+
+  async addPortfolioHoldings(
+    holdings: CalculatedHolding[]
+  ): Promise<{ items: ResearchCartItem[]; result: CartAddResult }> {
+    const items = await this.getCart();
+    const byId = new Map(items.map(item => [item.id, item]));
+    const processed = new Set<string>();
+    let added = 0;
+    let skipped = 0;
+
+    for (const holding of holdings) {
+      if (holding.assetType && !['Equity', 'Trading'].includes(holding.assetType)) {
+        skipped++;
+        continue;
+      }
+
+      const ticker = holding.symbol.trim();
+      if (!ticker) {
+        skipped++;
+        continue;
+      }
+
+      const id = ticker.toUpperCase();
+      if (processed.has(id)) {
+        skipped++;
+        continue;
+      }
+      processed.add(id);
+
+      const snapshot: ScannerResult = {
+        ticker,
+        instrumentKey: ticker,
+        recommendation: 'NOT RATED',
+        price: this.usablePrice(holding.marketPrice),
+        rsi14: null,
+        averageVolume20: null,
+        relativeVolume: null,
+        atrPct: null,
+        sma50: null,
+        positiveSignals: null,
+        signalScore: null,
+        passesFilters: false
+      };
+      const holdingQuantity = Math.max(
+        0,
+        this.finiteNumber(Math.abs(holding.quantity), 0)
+      );
+      const existing = byId.get(id);
+      if (existing) {
+        const refreshed = {
+          ...existing,
+          ticker,
+          name: ticker,
+          holdingQuantity,
+          price: snapshot.price,
+          currency: this.quoteCurrency(ticker),
+          snapshot
+        };
+        items[items.indexOf(existing)] = refreshed;
+        byId.set(id, refreshed);
+        skipped++;
+        continue;
+      }
+
+      const item: ResearchCartItem = {
+        id,
+        ticker,
+        name: ticker,
+        signal: 'NOT RATED',
+        quantity: 0,
+        holdingQuantity,
+        price: snapshot.price,
+        currency: this.quoteCurrency(ticker),
+        snapshot
+      };
+      items.push(item);
+      byId.set(id, item);
+      added++;
+    }
+
+    if (added || skipped) {
+      await this.saveCart(items);
+    }
+    return { items, result: { added, skipped } };
   }
 
   private async addScannerRowsToCart(
@@ -177,5 +298,64 @@ export class ResearchWorkspaceService {
     }
     const number = Number(value);
     return Number.isFinite(number) ? number : fallback;
+  }
+
+  private async refreshCartCount(
+    scopeKey: string,
+    generation: number
+  ): Promise<void> {
+    const revision = this.cartRevision;
+    try {
+      const items = await this.getCart();
+      if (
+        this.isCurrentScope(scopeKey, generation)
+        && revision === this.cartRevision
+      ) {
+        this.cartCount.set(items.length);
+      }
+    } catch (error: unknown) {
+      if (
+        this.isCurrentScope(scopeKey, generation)
+        && revision === this.cartRevision
+      ) {
+        this.cartCountError.set(
+          error instanceof Error ? error.message : 'Could not load the research cart.'
+        );
+      }
+    }
+  }
+
+  private publishCartCount(
+    scopeKey: string | null,
+    count: number,
+    revision: number
+  ): void {
+    if (
+      scopeKey !== null
+      && this.currentScopeKey() === scopeKey
+      && revision === this.cartRevision
+    ) {
+      this.cartCount.set(count);
+      this.cartCountError.set(null);
+    }
+  }
+
+  private currentScopeKey(): string | null {
+    const state = this.authentication.state();
+    if (
+      state.status !== 'authenticated'
+      || !state.authenticated
+      || state.storageScope === null
+    ) {
+      return null;
+    }
+    return state.storageScope.kind === 'local'
+      ? 'local'
+      : `account:${state.storageScope.id}`;
+  }
+
+  private isCurrentScope(scopeKey: string, generation: number): boolean {
+    return generation === this.cartCountGeneration
+      && this.currentScopeKey() === scopeKey;
   }
 }

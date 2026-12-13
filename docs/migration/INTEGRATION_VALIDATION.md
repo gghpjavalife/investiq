@@ -12,12 +12,15 @@ or notification-delivery service was contacted.
 
 ### Routing and navigation
 
-The root router lazily loads all 12 feature routes and redirects `/` to
-`/dashboard`. The app shell now provides persistent primary navigation to
-Dashboard, Portfolio, Equities, Risk, Trading, Brokers, Intelligence, Mutual
-Funds, Watchlists & Cart, Settings, Notifications, and Market Data. A focused
-app test verifies each route link. The production build confirms all lazy
-feature chunks compile.
+The root router lazily loads 14 feature routes and redirects `/` to
+`/dashboard`. The visible shell follows GGHP's four primary workspaces
+(Portfolio, Positions, Explore, Cart) and shows Equities, Debts, F&O, and
+Mutual Funds subtabs on Explore routes. Angular-only routes remain available
+from an additional-workspaces disclosure while their parity is unresolved.
+Focused app tests verify the primary and Explore navigation; the production
+build confirms lazy feature chunks compile. Source-based shell parity and
+remaining screen gaps are tracked in
+[UI_UX_PARITY.md](./UI_UX_PARITY.md); no screenshot comparison is claimed.
 
 ### Frontend/backend contracts
 
@@ -429,3 +432,30 @@ display-name changes do not change the resolved owner ID.
 
 Overall readiness: **PARTIAL**. Mock OIDC validation is not a substitute for
 real provider registration or confirmation of public TLS/ingress controls.
+
+### GGHP shell and Portfolio checkpoint
+
+InvestIQ was captured in fresh Playwright Chromium contexts at CSS viewport
+sizes 1440x900 and 390x844, with `deviceScaleFactor: 1`. Browser requests
+were restricted to `127.0.0.1` and `localhost`; no external requests were
+allowed. Both pages returned HTTP 200 with no browser page errors, showed the
+default Angel One selection and a disabled Connect action, and had no
+horizontal overflow. Screenshots are saved under
+`frontend/test-results/parity/` and are Git-ignored. These are InvestIQ
+captures only: no GGHP reference screenshots were available, and the Python
+application was not launched because safe runtime isolation from broker,
+market-data, AI, notification, and trading side effects was not established.
+
+| Check | Result |
+| --- | --- |
+| Focused Dashboard/Portfolio tests | **PASS** — 1 file, 4 tests. |
+| Angular unit suite | **PASS** — 28 files, 78 tests (`npm test -- --watch=false`). |
+| Angular production build | **PASS WITH WARNING** — `npm run build`; `dashboard.component.scss` is 4.64 kB, 641 bytes over the 4 kB component-style warning budget (8 kB error budget). |
+| Playwright security suite | **BLOCKED / NOT RUN** — its synthetic BFF requires port 8080. Port 8080 is occupied by the identified local InvestIQ backend (PID 22684, `InvestiqBackendApplication --spring.profiles.active=local`), not the synthetic test BFF; it was left running. |
+| GGHP visual comparison | **BLOCKED** — no source screenshots were available and Python was not launched. |
+| `git diff --check` | **PASS**. |
+| External services, personal browser databases, or Python files | Not accessed. |
+
+The verified differences and remaining Portfolio gaps are tracked in
+[UI_UX_PARITY.md](./UI_UX_PARITY.md). This checkpoint does not change
+authentication behavior or enable broker connections.

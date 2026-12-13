@@ -38,7 +38,8 @@ export class BrokersEffects {
       ofType(actions.syncBroker),
       switchMap(({ broker }) => this.api.sync(broker).pipe(
         map(result => actions.syncBrokerSuccess({ result })),
-        catchError(error => [actions.brokersFailure({
+        catchError(error => [actions.syncBrokerFailure({
+          broker,
           message: error?.message ?? 'Broker synchronization is unavailable'
         })])
       ))

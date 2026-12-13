@@ -20,6 +20,24 @@ export const routes: Routes = [
         .then(module => module.EQUITIES_ROUTES)
   },
   {
+    path: 'debts',
+    loadComponent: () =>
+      import('./features/explore/view/coming-soon.component')
+        .then(module => module.ComingSoonComponent)
+  },
+  {
+    path: 'derivatives',
+    loadComponent: () =>
+      import('./features/explore/view/coming-soon.component')
+        .then(module => module.ComingSoonComponent)
+  },
+  {
+    path: 'positions',
+    loadComponent: () =>
+      import('./features/explore/view/coming-soon.component')
+        .then(module => module.ComingSoonComponent)
+  },
+  {
     path: 'risk',
     loadChildren: () =>
       import('./features/risk/risk.routes')

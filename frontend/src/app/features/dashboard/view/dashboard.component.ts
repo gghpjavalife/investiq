@@ -1,9 +1,21 @@
-import { Component, OnInit, inject } from '@angular/core';
-import { CurrencyPipe, DecimalPipe } from '@angular/common';
-import { MatCardModule } from '@angular/material/card';
+import { CurrencyPipe } from '@angular/common';
+import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
-import { RouterLink } from '@angular/router';
 import { Store } from '@ngrx/store';
+import { loadBrokers } from '../../brokers/store/brokers.actions';
+import {
+  selectBrokers,
+  selectBrokersError,
+  selectBrokersLoading,
+  selectBrokerSyncErrors,
+  selectBrokerSyncResults
+} from '../../brokers/store/brokers.selectors';
+import {
+  type BrokerDescriptor,
+  type BrokerId
+} from '../../brokers/model/broker.models';
+import { type CalculatedHolding } from '../../portfolio/model/portfolio.models';
+import { ResearchWorkspaceService } from '../../watchlists-cart/service/research-workspace.service';
 import { loadPortfolio } from '../../portfolio/store/portfolio.actions';
 import {
   selectCalculatedHoldings,
@@ -12,24 +24,173 @@ import {
   selectPortfolioSummary
 } from '../../portfolio/store/portfolio.selectors';
 import { MetricCardComponent } from '../../../shared/metric-card/metric-card.component';
-import {
-  AllocationChartComponent,
-  AllocationSlice
-} from '../../../shared/allocation-chart/allocation-chart.component';
 import { LoadingComponent } from '../../../shared/loading/loading.component';
 import { ErrorMessageComponent } from '../../../shared/error-message/error-message.component';
+
+type HoldingsTab = 'Equities' | 'Trading' | 'Mutual Funds' | 'F&O';
+type HoldingDetailTab =
+  | 'Position & Risk'
+  | 'Technicals & Gate'
+  | 'Fundamentals'
+  | 'Options & News';
+type PortfolioPresentationState =
+  | 'loading'
+  | 'disconnected'
+  | 'connected-empty'
+  | 'connected-holdings';
+type PortfolioColumnKey =
+  | 'symbol'
+  | 'action'
+  | 'allocationPercentage'
+  | 'profitLoss'
+  | 'returnPercentage'
+  | 'dailyChange'
+  | 'oneMonthChange'
+  | 'threeMonthChange'
+  | 'marketPrice'
+  | 'averageCost'
+  | 'marketValue'
+  | 'horizon'
+  | 'technicalScore'
+  | 'gateReason'
+  | 'aiReview'
+  | 'dayChange'
+  | 'rsi'
+  | 'volume'
+  | 'strength'
+  | 'quantity'
+  | 'fund'
+  | 'folio'
+  | 'isin'
+  | 'units'
+  | 'averageNav'
+  | 'latestNav'
+  | 'investedValue'
+  | 'currentValue'
+  | 'navDate'
+  | 'signal';
+type PortfolioColumnKind = 'text' | 'currency' | 'percent' | 'number';
+type FilterBound = 'min' | 'max';
+
+interface PortfolioColumn {
+  key: PortfolioColumnKey;
+  label: string;
+  kind: PortfolioColumnKind;
+  sortable?: boolean;
+  filterable?: boolean;
+  signed?: boolean;
+}
+
+interface HoldingDetailField {
+  label: string;
+  key: PortfolioColumnKey | null;
+  kind: PortfolioColumnKind;
+}
+
+interface ColumnFilter {
+  text: string;
+  min: string;
+  max: string;
+}
+
+interface BrokerCredentialField {
+  label: string;
+  inputType: 'text' | 'password';
+  guidance: string;
+  howToGet: string;
+  guideLabel: string;
+  guideUrl: string;
+}
+
+const HOLDING_DETAIL_FIELDS: Readonly<Record<HoldingDetailTab, readonly HoldingDetailField[]>> = {
+  'Position & Risk': [
+    { label: 'Qty', key: 'quantity', kind: 'number' },
+    { label: 'Invested Value', key: 'investedValue', kind: 'currency' },
+    { label: 'Market Value', key: 'marketValue', kind: 'currency' },
+    { label: 'Portfolio Weight %', key: 'allocationPercentage', kind: 'percent' },
+    { label: 'Unrealized P&L', key: 'profitLoss', kind: 'currency' },
+    { label: '1D %', key: 'dailyChange', kind: 'percent' },
+    { label: '1M %', key: 'oneMonthChange', kind: 'percent' },
+    { label: 'ATR Trailing Stop', key: null, kind: 'currency' }
+  ],
+  'Technicals & Gate': [
+    { label: 'TECH SCORE (X/22)', key: 'technicalScore', kind: 'text' },
+    { label: 'GATE WHY', key: 'gateReason', kind: 'text' },
+    { label: 'Indicator checks', key: null, kind: 'text' }
+  ],
+  Fundamentals: [
+    { label: 'Piotroski F-Score', key: null, kind: 'number' },
+    { label: 'Altman Z-Score', key: null, kind: 'number' },
+    { label: 'ROE', key: null, kind: 'percent' },
+    { label: 'ROCE', key: null, kind: 'percent' },
+    { label: 'Promoter Pledging %', key: null, kind: 'percent' }
+  ],
+  'Options & News': [
+    { label: 'PCR', key: null, kind: 'number' },
+    { label: 'Max Pain', key: null, kind: 'currency' },
+    { label: 'ATM IV', key: null, kind: 'percent' },
+    { label: 'Analyst consensus', key: null, kind: 'text' },
+    { label: '7-day headlines', key: null, kind: 'text' }
+  ]
+};
+
+const EQUITY_COLUMNS: readonly PortfolioColumn[] = [
+  { key: 'symbol', label: 'TICKER', kind: 'text', filterable: true },
+  { key: 'action', label: 'ACTION', kind: 'text' },
+  { key: 'allocationPercentage', label: 'WEIGHT %', kind: 'percent', filterable: true },
+  { key: 'profitLoss', label: 'P&L', kind: 'currency', filterable: true },
+  { key: 'returnPercentage', label: 'RETURN %', kind: 'percent', filterable: true, signed: true },
+  { key: 'dailyChange', label: '1D %', kind: 'percent', sortable: false, signed: true },
+  { key: 'oneMonthChange', label: '1M %', kind: 'percent', sortable: false, signed: true },
+  { key: 'threeMonthChange', label: '3M %', kind: 'percent', sortable: false, signed: true },
+  { key: 'marketPrice', label: 'LTP', kind: 'currency', filterable: true },
+  { key: 'averageCost', label: 'AVG COST', kind: 'currency', filterable: true },
+  { key: 'marketValue', label: 'MKT VALUE', kind: 'currency', filterable: true },
+  { key: 'horizon', label: 'HORIZON', kind: 'text', sortable: false },
+  { key: 'technicalScore', label: 'TECH SCORE', kind: 'text', sortable: false },
+  { key: 'gateReason', label: 'GATE WHY', kind: 'text', sortable: false },
+  { key: 'aiReview', label: 'AI REVIEW', kind: 'text', sortable: false }
+];
+
+const TRADING_COLUMNS: readonly PortfolioColumn[] = [
+  { key: 'symbol', label: 'Stock', kind: 'text', filterable: true },
+  { key: 'signal', label: 'Signal', kind: 'text' },
+  { key: 'profitLoss', label: 'Open P&L', kind: 'currency', filterable: true },
+  { key: 'returnPercentage', label: 'Return', kind: 'percent', filterable: true, signed: true },
+  { key: 'marketPrice', label: 'Price', kind: 'currency', filterable: true },
+  { key: 'dayChange', label: 'Day change', kind: 'percent', sortable: false, signed: true },
+  { key: 'oneMonthChange', label: '1 month', kind: 'percent', sortable: false, signed: true },
+  { key: 'rsi', label: 'RSI 14', kind: 'number', sortable: false },
+  { key: 'volume', label: 'Volume', kind: 'number', sortable: false },
+  { key: 'strength', label: 'Strength', kind: 'text', sortable: false },
+  { key: 'quantity', label: 'Open quantity', kind: 'number', filterable: true },
+  { key: 'averageCost', label: 'Average price', kind: 'currency', filterable: true },
+  { key: 'marketValue', label: 'Gross exposure', kind: 'currency', filterable: true }
+];
+
+const MUTUAL_FUND_COLUMNS: readonly PortfolioColumn[] = [
+  { key: 'fund', label: 'Fund', kind: 'text', filterable: true },
+  { key: 'folio', label: 'Folio', kind: 'text', sortable: false },
+  { key: 'isin', label: 'ISIN', kind: 'text', sortable: false },
+  { key: 'units', label: 'Units', kind: 'number', filterable: true },
+  { key: 'averageNav', label: 'Average NAV', kind: 'currency', filterable: true },
+  { key: 'latestNav', label: 'Latest NAV', kind: 'currency', filterable: true },
+  { key: 'investedValue', label: 'Invested value', kind: 'currency', sortable: false },
+  { key: 'currentValue', label: 'Current value', kind: 'currency', filterable: true },
+  { key: 'profitLoss', label: 'P&L', kind: 'currency', filterable: true },
+  { key: 'returnPercentage', label: 'Return', kind: 'percent', filterable: true, signed: true },
+  { key: 'allocationPercentage', label: 'Allocation %', kind: 'percent', filterable: true },
+  { key: 'navDate', label: 'NAV date', kind: 'text', sortable: false },
+  { key: 'signal', label: 'Signal', kind: 'text' }
+];
 
 @Component({
   selector: 'app-dashboard',
   standalone: true,
   imports: [
-    MatCardModule,
     MatButtonModule,
-    RouterLink,
     CurrencyPipe,
-    DecimalPipe,
     MetricCardComponent,
-    AllocationChartComponent,
     LoadingComponent,
     ErrorMessageComponent
   ],
@@ -38,23 +199,874 @@ import { ErrorMessageComponent } from '../../../shared/error-message/error-messa
 })
 export class DashboardComponent implements OnInit {
   private readonly store = inject(Store);
+  private readonly researchWorkspace = inject(ResearchWorkspaceService);
 
+  readonly brokers = this.store.selectSignal(selectBrokers);
+  readonly brokersLoading = this.store.selectSignal(selectBrokersLoading);
+  readonly brokersError = this.store.selectSignal(selectBrokersError);
+  readonly brokerSyncResults = this.store.selectSignal(selectBrokerSyncResults);
+  readonly brokerSyncErrors = this.store.selectSignal(selectBrokerSyncErrors);
   readonly summary = this.store.selectSignal(selectPortfolioSummary);
   readonly holdings = this.store.selectSignal(selectCalculatedHoldings);
   readonly loading = this.store.selectSignal(selectPortfolioLoading);
   readonly error = this.store.selectSignal(selectPortfolioError);
-
-  readonly allocationColors = ['#3758f9', '#14b8a6', '#f59e0b', '#ef4444', '#8b5cf6'];
+  readonly selectedBrokerId = signal<BrokerId | null>(null);
+  readonly selectedHoldingsTab = signal<HoldingsTab>('Equities');
+  readonly holdingsTabs: readonly HoldingsTab[] = [
+    'Equities',
+    'Trading',
+    'Mutual Funds',
+    'F&O'
+  ];
+  readonly selectedBroker = computed(() => {
+    const brokers = this.brokers();
+    return brokers.find(broker => broker.id === this.selectedBrokerId())
+      ?? brokers[0]
+      ?? null;
+  });
+  readonly presentationState = computed<PortfolioPresentationState>(() => {
+    const broker = this.selectedBroker();
+    if (!broker) {
+      return this.brokersLoading() ? 'loading' : 'disconnected';
+    }
+    if (broker.connectionStatus !== 'CONNECTED') {
+      return this.brokersLoading() && this.brokers().length === 0
+        ? 'loading'
+        : 'disconnected';
+    }
+    return this.holdings().length > 0
+      ? 'connected-holdings'
+      : 'connected-empty';
+  });
+  readonly selectedHoldings = computed(() => {
+    const tab = this.selectedHoldingsTab();
+    const assetType = this.assetTypeForTab(tab);
+    return assetType === null
+      ? []
+      : this.holdings().filter(
+          holding => (holding.assetType ?? 'Equity') === assetType
+        );
+  });
+  readonly emptyHoldingsMessage = computed(() => {
+    switch (this.selectedHoldingsTab()) {
+      case 'Equities':
+        return 'No equity holdings were returned by the connected broker.';
+      case 'Trading':
+        return 'The broker returned no open trading positions.';
+      case 'Mutual Funds':
+        return 'No mutual-fund holdings were returned by the connected broker. Check the Mutual Funds tab to import a statement.';
+      case 'F&O':
+        return 'Options and futures are not separately classified by the connected broker yet.';
+    }
+  });
+  readonly tableColumns = computed(() =>
+    this.columnsForTab(this.selectedHoldingsTab())
+  );
+  readonly page = signal(1);
+  readonly pageSize = signal(10);
+  readonly sort = signal<{ key: PortfolioColumnKey; direction: 1 | -1 }>({
+    key: 'symbol',
+    direction: 1
+  });
+  readonly columnFilters = signal<Partial<Record<PortfolioColumnKey, ColumnFilter>>>({});
+  readonly selectedHoldingKeys = signal<ReadonlySet<string>>(new Set());
+  readonly expandedHoldingKeys = signal<ReadonlySet<string>>(new Set());
+  readonly selectedHoldingDetailTabs = signal<ReadonlyMap<string, HoldingDetailTab>>(new Map());
+  readonly holdingDetailTabs: readonly HoldingDetailTab[] = [
+    'Position & Risk',
+    'Technicals & Gate',
+    'Fundamentals',
+    'Options & News'
+  ];
+  readonly cartMessage = signal<string | null>(null);
+  readonly cartError = signal<string | null>(null);
+  readonly addingToCart = signal(false);
+  readonly filteredHoldings = computed(() => {
+    const columns = this.tableColumns();
+    const filters = this.columnFilters();
+    const rows = this.selectedHoldings().filter(holding =>
+      columns.every(column => this.matchesColumnFilter(
+        holding,
+        column,
+        filters[column.key]
+      ))
+    );
+    const order = this.sort();
+    return rows.sort((left, right) => {
+      const leftValue = this.valueFor(left, order.key);
+      const rightValue = this.valueFor(right, order.key);
+      if (leftValue === null) return rightValue === null ? 0 : 1;
+      if (rightValue === null) return -1;
+      return this.compareValues(leftValue, rightValue) * order.direction;
+    });
+  });
+  readonly pageCount = computed(() =>
+    Math.max(1, Math.ceil(this.filteredHoldings().length / this.pageSize()))
+  );
+  readonly displayedPage = computed(() => Math.min(this.page(), this.pageCount()));
+  readonly pageHoldings = computed(() => {
+    const start = (this.displayedPage() - 1) * this.pageSize();
+    return this.filteredHoldings().slice(start, start + this.pageSize());
+  });
+  readonly selectedOnTab = computed(() => {
+    const selected = this.selectedHoldingKeys();
+    return this.selectedHoldings().filter(holding =>
+      selected.has(this.holdingKey(holding))
+    );
+  });
+  readonly selectedCount = computed(() => this.selectedOnTab().length);
+  readonly allFilteredSelected = computed(() => {
+    const rows = this.filteredHoldings();
+    const selected = this.selectedHoldingKeys();
+    return rows.length > 0 && rows.every(row => selected.has(this.holdingKey(row)));
+  });
+  readonly someFilteredSelected = computed(() => {
+    const selected = this.selectedHoldingKeys();
+    return this.filteredHoldings().some(row => selected.has(this.holdingKey(row)))
+      && !this.allFilteredSelected();
+  });
+  readonly canAddSelectedToCart = computed(() =>
+    ['Equities', 'Trading'].includes(this.selectedHoldingsTab())
+      && this.selectedCount() > 0
+      && !this.addingToCart()
+  );
+  readonly selectedBrokerSync = computed(() => {
+    const broker = this.selectedBroker();
+    return broker ? this.brokerSyncResults()[broker.id] ?? null : null;
+  });
+  readonly selectedBrokerSyncError = computed(() => {
+    const broker = this.selectedBroker();
+    return broker ? this.brokerSyncErrors()[broker.id] ?? null : null;
+  });
+  readonly canRequestPortfolioThesis = computed(() =>
+    this.holdings().length > 0
+      || (this.selectedBrokerSync()?.availableCash ?? 0) > 0
+  );
+  readonly portfolioThesisFeedback = signal<string | null>(null);
 
   ngOnInit(): void {
     this.store.dispatch(loadPortfolio());
+    this.store.dispatch(loadBrokers());
   }
 
-  allocationSlices(): AllocationSlice[] {
-    return this.holdings().map((holding, index) => ({
-      label: holding.symbol,
-      percentage: holding.allocationPercentage,
-      color: this.allocationColors[index % this.allocationColors.length]
+  selectBroker(event: Event): void {
+    const target = event.target;
+    if (!(target instanceof HTMLSelectElement)) {
+      return;
+    }
+    const selected = this.brokers().find(
+      broker => broker.id === target.value
+    );
+    this.selectedBrokerId.set(selected?.id ?? null);
+  }
+
+  selectHoldingsTab(tab: HoldingsTab): void {
+    this.selectedHoldingsTab.set(tab);
+    this.page.set(1);
+  }
+
+  sortBy(column: PortfolioColumn): void {
+    if (column.sortable === false) {
+      return;
+    }
+    this.sort.update(current => ({
+      key: column.key,
+      direction: current.key === column.key && current.direction === 1 ? -1 : 1
     }));
+  }
+
+  isSortedBy(column: PortfolioColumn): boolean {
+    return this.sort().key === column.key;
+  }
+
+  sortIndicator(column: PortfolioColumn): string {
+    if (!this.isSortedBy(column)) {
+      return '';
+    }
+    return this.sort().direction === 1 ? 'ascending' : 'descending';
+  }
+
+  filterText(column: PortfolioColumn, event: Event): void {
+    const target = event.target;
+    if (target instanceof HTMLInputElement) {
+      this.updateColumnFilter(column.key, 'text', target.value);
+    }
+  }
+
+  filterBound(column: PortfolioColumn, bound: FilterBound, event: Event): void {
+    const target = event.target;
+    if (target instanceof HTMLInputElement) {
+      this.updateColumnFilter(column.key, bound, target.value);
+    }
+  }
+
+  setPageSize(event: Event): void {
+    const target = event.target;
+    if (!(target instanceof HTMLSelectElement)) {
+      return;
+    }
+    const value = Number(target.value);
+    if ([10, 25, 50, 100].includes(value)) {
+      this.pageSize.set(value);
+      this.page.set(1);
+    }
+  }
+
+  changePage(delta: number): void {
+    this.page.update(current =>
+      Math.max(1, Math.min(this.pageCount(), current + delta))
+    );
+  }
+
+  pageRangeStart(): number {
+    return this.filteredHoldings().length === 0
+      ? 0
+      : (this.displayedPage() - 1) * this.pageSize() + 1;
+  }
+
+  pageRangeEnd(): number {
+    return Math.min(
+      this.displayedPage() * this.pageSize(),
+      this.filteredHoldings().length
+    );
+  }
+
+  toggleFilteredSelection(event: Event): void {
+    const target = event.target;
+    if (!(target instanceof HTMLInputElement)) {
+      return;
+    }
+    const keys = this.filteredHoldings().map(holding => this.holdingKey(holding));
+    this.selectedHoldingKeys.update(current => {
+      const next = new Set(current);
+      for (const key of keys) {
+        if (target.checked) {
+          next.add(key);
+        } else {
+          next.delete(key);
+        }
+      }
+      return next;
+    });
+  }
+
+  toggleHoldingSelection(holding: CalculatedHolding, event: Event): void {
+    const target = event.target;
+    if (!(target instanceof HTMLInputElement)) {
+      return;
+    }
+    const key = this.holdingKey(holding);
+    this.selectedHoldingKeys.update(current => {
+      const next = new Set(current);
+      if (target.checked) {
+        next.add(key);
+      } else {
+        next.delete(key);
+      }
+      return next;
+    });
+  }
+
+  isHoldingSelected(holding: CalculatedHolding): boolean {
+    return this.selectedHoldingKeys().has(this.holdingKey(holding));
+  }
+
+  isHoldingExpanded(holding: CalculatedHolding): boolean {
+    return this.expandedHoldingKeys().has(this.holdingKey(holding));
+  }
+
+  toggleHoldingExpansion(holding: CalculatedHolding): void {
+    const key = this.holdingKey(holding);
+    this.expandedHoldingKeys.update(current => {
+      const next = new Set(current);
+      if (next.has(key)) {
+        next.delete(key);
+      } else {
+        next.add(key);
+      }
+      return next;
+    });
+  }
+
+  selectedHoldingDetailTab(holding: CalculatedHolding): HoldingDetailTab {
+    return this.selectedHoldingDetailTabs().get(this.holdingKey(holding))
+      ?? 'Position & Risk';
+  }
+
+  selectHoldingDetailTab(
+    holding: CalculatedHolding,
+    tab: HoldingDetailTab
+  ): void {
+    const key = this.holdingKey(holding);
+    this.selectedHoldingDetailTabs.update(current => {
+      const next = new Map(current);
+      next.set(key, tab);
+      return next;
+    });
+  }
+
+  holdingDetailFields(tab: HoldingDetailTab): readonly HoldingDetailField[] {
+    return HOLDING_DETAIL_FIELDS[tab];
+  }
+
+  formatHoldingDetailValue(
+    holding: CalculatedHolding,
+    field: HoldingDetailField
+  ): string {
+    const key = field.key;
+    return key === null
+      ? 'Unavailable'
+      : this.formatPortfolioValue(holding, { ...field, key });
+  }
+
+  holdingDetailsId(holding: CalculatedHolding): string {
+    return `portfolio-holding-details-${encodeURIComponent(this.holdingKey(holding))}`;
+  }
+
+  holdingDetailTabId(
+    holding: CalculatedHolding,
+    tab: HoldingDetailTab
+  ): string {
+    return `${this.holdingDetailsId(holding)}-${tab
+      .toLowerCase()
+      .replaceAll(/[^a-z0-9]+/g, '-')}`;
+  }
+
+  async addSelectedToCart(): Promise<void> {
+    const selected = this.selectedOnTab();
+    if (selected.length === 0 || !['Equities', 'Trading'].includes(this.selectedHoldingsTab())) {
+      return;
+    }
+    this.addingToCart.set(true);
+    this.cartMessage.set(null);
+    this.cartError.set(null);
+    try {
+      const result = await this.researchWorkspace.addPortfolioHoldings(selected);
+      this.cartMessage.set(
+        result.result.added > 0
+          ? `${result.result.added} holding${result.result.added === 1 ? '' : 's'} added to Cart as research-only rows. Existing Cart quantities were preserved.`
+          : 'No new holdings were added. Matching Cart rows were already present.'
+      );
+    } catch (error) {
+      this.cartError.set(
+        error instanceof Error
+          ? `Could not add portfolio holdings to Cart: ${error.message}`
+          : 'Could not add portfolio holdings to Cart.'
+      );
+    } finally {
+      this.addingToCart.set(false);
+    }
+  }
+
+  portfolioCsv(): string {
+    const columns = this.tableColumns();
+    const rows = [
+      columns.map(column => this.csvCell(column.label)).join(','),
+      ...this.filteredHoldings().map(holding =>
+        columns.map(column =>
+          this.csvCell(this.csvValue(this.valueFor(holding, column.key)))
+        ).join(',')
+      )
+    ];
+    return rows.join('\r\n');
+  }
+
+  downloadPortfolioCsv(): void {
+    const anchor = document.createElement('a');
+    let url: string | null = null;
+    this.cartError.set(null);
+    try {
+      const csv = this.portfolioCsv();
+      const blob = new Blob([`\ufeff${csv}`], { type: 'text/csv;charset=utf-8' });
+      url = URL.createObjectURL(blob);
+      anchor.href = url;
+      anchor.download = `investiq-portfolio-${this.selectedHoldingsTab().toLowerCase().replaceAll(' ', '-')}.csv`;
+      document.body.appendChild(anchor);
+      anchor.click();
+    } catch (error) {
+      this.cartError.set(
+        error instanceof Error
+          ? `Could not download the portfolio CSV: ${error.message}`
+          : 'Could not download the portfolio CSV.'
+      );
+    } finally {
+      anchor.remove();
+      if (url !== null) {
+        URL.revokeObjectURL(url);
+      }
+    }
+  }
+
+  async copyPortfolioPage(): Promise<void> {
+    const columns = this.tableColumns();
+    const content = [
+      columns.map(column => column.label).join('\t'),
+      ...this.pageHoldings().map(holding =>
+        columns.map(column =>
+          this.csvValue(this.valueFor(holding, column.key))
+        ).join('\t')
+      )
+    ].join('\n');
+    try {
+      if (typeof navigator.clipboard?.writeText === 'function') {
+        try {
+          await navigator.clipboard.writeText(content);
+        } catch {
+          this.copyUsingDocument(content);
+        }
+      } else {
+        this.copyUsingDocument(content);
+      }
+      this.cartMessage.set('Current portfolio page copied.');
+      this.cartError.set(null);
+    } catch (error) {
+      this.cartError.set(
+        error instanceof Error
+          ? `Could not copy the current portfolio page: ${error.message}`
+          : 'Could not copy the current portfolio page.'
+      );
+    }
+  }
+
+  formatPortfolioValue(holding: CalculatedHolding, column: PortfolioColumn): string {
+    const value = this.valueFor(holding, column.key);
+    if (value === null) {
+      return 'Unavailable';
+    }
+    if (column.kind === 'currency' && typeof value === 'number') {
+      return new Intl.NumberFormat('en-IN', {
+        style: 'currency',
+        currency: 'INR',
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+      }).format(value);
+    }
+    if (column.kind === 'percent' && typeof value === 'number') {
+      if (!column.signed) {
+        return `${value.toFixed(2)}%`;
+      }
+      const formatted = `${Math.abs(value).toFixed(2)}%`;
+      return value > 0 ? `+${formatted}` : value < 0 ? `-${formatted}` : formatted;
+    }
+    if (column.kind === 'number' && typeof value === 'number') {
+      return new Intl.NumberFormat('en-IN', { maximumFractionDigits: 4 }).format(value);
+    }
+    return String(value);
+  }
+
+  brokerSyncDiagnostics(): string {
+    const result = this.selectedBrokerSync();
+    if (!result) {
+      return 'Broker data sync pending';
+    }
+    const fetchedAt = new Date(result.fetchedAt);
+    const timestamp = Number.isNaN(fetchedAt.getTime())
+      ? result.fetchedAt
+      : fetchedAt.toLocaleString('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false
+        });
+    return `Last sync: ${timestamp}`;
+  }
+
+  requestPortfolioThesis(): void {
+    if (!this.canRequestPortfolioThesis()) {
+      return;
+    }
+    this.portfolioThesisFeedback.set(
+      'AI analysis is disabled in this environment. No provider request was sent.'
+    );
+  }
+
+  portfolioCashLabel(): string {
+    const cash = this.selectedBrokerSync()?.availableCash;
+    return cash === null || cash === undefined
+      ? 'Not synced'
+      : new Intl.NumberFormat('en-IN', {
+          style: 'currency',
+          currency: 'INR',
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2
+        }).format(cash);
+  }
+
+  shouldShowBrokerCredentialFields(broker: BrokerDescriptor): boolean {
+    return [
+      'DISCONNECTED',
+      'NOT_CONFIGURED',
+      'ERROR',
+      'EXPIRED'
+    ].includes(broker.connectionStatus);
+  }
+
+  brokerCredentialFields(broker: BrokerDescriptor): BrokerCredentialField[] {
+    switch (broker.authMethod) {
+      case 'UPSTOX_OAUTH2':
+        return [
+          {
+            label: 'API key',
+            inputType: 'text',
+            guidance: 'Identifies your Upstox developer app during OAuth sign-in.',
+            howToGet: 'Create an API app and copy its API key.',
+            guideLabel: 'Upstox authentication guide',
+            guideUrl: 'https://upstox.com/developer/api-documentation/authentication/'
+          },
+          {
+            label: 'API secret',
+            inputType: 'password',
+            guidance: "Proves your app's identity when the authorization code is exchanged.",
+            howToGet: 'Copy the API secret from the same API app; keep it private.',
+            guideLabel: 'Upstox authentication guide',
+            guideUrl: 'https://upstox.com/developer/api-documentation/authentication/'
+          }
+        ];
+      case 'ZERODHA_REQUEST_TOKEN':
+        return [
+          {
+            label: 'API key',
+            inputType: 'text',
+            guidance: 'Identifies your Kite Connect app on the Zerodha login page.',
+            howToGet: 'Create a Kite Connect app and copy its API key.',
+            guideLabel: 'Kite Connect login guide',
+            guideUrl: 'https://kite.trade/docs/connect/v3/user/'
+          },
+          {
+            label: 'API secret',
+            inputType: 'password',
+            guidance: 'Verifies your app while Zerodha exchanges the one-time request token.',
+            howToGet: 'Copy the API secret from the same Kite Connect app; keep it private.',
+            guideLabel: 'Kite Connect login guide',
+            guideUrl: 'https://kite.trade/docs/connect/v3/user/'
+          }
+        ];
+      case 'DHAN_CONSENT':
+        return [
+          {
+            label: 'Client ID',
+            inputType: 'text',
+            guidance: 'Identifies the Dhan account that will authorize this API app.',
+            howToGet: 'Find your client ID in your Dhan profile; use the same account as the API app.',
+            guideLabel: 'Dhan authentication guide',
+            guideUrl: 'https://dhanhq.co/docs/v2/authentication/'
+          },
+          {
+            label: 'API key',
+            inputType: 'text',
+            guidance: 'Identifies the account-specific Dhan API app during consent creation.',
+            howToGet: 'In Dhan Web, open My Profile → Access DhanHQ APIs → API key.',
+            guideLabel: 'Dhan authentication guide',
+            guideUrl: 'https://dhanhq.co/docs/v2/authentication/'
+          },
+          {
+            label: 'API secret',
+            inputType: 'password',
+            guidance: "Proves the Dhan API app's identity when consent is exchanged for a token.",
+            howToGet: 'Copy the API secret generated with that API key; keep it private.',
+            guideLabel: 'Dhan authentication guide',
+            guideUrl: 'https://dhanhq.co/docs/v2/authentication/'
+          }
+        ];
+      case 'ANGEL_ONE_CREDENTIAL_TOTP':
+        return [
+          {
+            label: 'API key',
+            inputType: 'text',
+            guidance: 'Identifies the SmartAPI application used to request broker data.',
+            howToGet: 'Create or view an API key in your SmartAPI account.',
+            guideLabel: 'Angel One SmartAPI',
+            guideUrl: 'https://smartapi.angelone.in/'
+          },
+          {
+            label: 'Client ID',
+            inputType: 'text',
+            guidance: 'Identifies your Angel One trading account for sign-in.',
+            howToGet: 'Use the client ID shown in your Angel One account profile.',
+            guideLabel: 'Angel One account',
+            guideUrl: 'https://www.angelone.in/'
+          },
+          {
+            label: 'Password',
+            inputType: 'password',
+            guidance: 'Authenticates your Angel One account for this broker session.',
+            howToGet: 'Enter your Angel One account password; it is cleared after sign-in.',
+            guideLabel: 'Angel One account',
+            guideUrl: 'https://www.angelone.in/'
+          },
+          {
+            label: 'TOTP secret',
+            inputType: 'password',
+            guidance: 'Generates the time-based one-time code required for SmartAPI sign-in.',
+            howToGet: 'Use the authenticator secret from your Angel One TOTP setup, not a current 6-digit code.',
+            guideLabel: 'Angel One support',
+            guideUrl: 'https://www.angelone.in/support'
+          }
+        ];
+      case 'CUSTOM_OPERATOR_CONFIG':
+        return [{
+          label: 'Custom broker bearer token',
+          inputType: 'password',
+          guidance: 'Custom broker tokens are not accepted by this page.',
+          howToGet: 'Token entry and custom broker connections are unavailable here.',
+          guideLabel: '',
+          guideUrl: ''
+        }];
+    }
+  }
+
+  onTabKeydown(event: KeyboardEvent): void {
+    const currentTarget = event.currentTarget;
+    if (!(currentTarget instanceof HTMLButtonElement)) {
+      return;
+    }
+
+    const buttons = Array.from(
+      currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
+        '[role="tab"]'
+      ) ?? []
+    );
+    const currentIndex = buttons.indexOf(currentTarget);
+    if (currentIndex < 0 || buttons.length === 0) {
+      return;
+    }
+
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') {
+      nextIndex = (currentIndex + 1) % buttons.length;
+    } else if (event.key === 'ArrowLeft') {
+      nextIndex = (currentIndex - 1 + buttons.length) % buttons.length;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = buttons.length - 1;
+    }
+
+    if (nextIndex !== null) {
+      event.preventDefault();
+      buttons[nextIndex].focus();
+      buttons[nextIndex].click();
+    }
+  }
+
+  holdingsTabLabel(tab: HoldingsTab): string {
+    const assetType = this.assetTypeForTab(tab);
+    if (assetType === null) {
+      return `${tab} · —`;
+    }
+    const allocation = this.holdings()
+      .filter(holding => (holding.assetType ?? 'Equity') === assetType)
+      .reduce((total, holding) => total + holding.allocationPercentage, 0);
+    return `${tab} · ${allocation.toFixed(1)}%`;
+  }
+
+  brokerStatusLabel(broker: BrokerDescriptor): string {
+    return broker.connectionStatus.replaceAll('_', ' ').toLowerCase();
+  }
+
+  brokerStatusMessage(broker: BrokerDescriptor): string {
+    switch (broker.connectionStatus) {
+      case 'NOT_CONFIGURED':
+        return 'This broker is not configured in the backend.';
+      case 'CONNECTED':
+      case 'DISCONNECTED':
+        return 'Credential configuration is not exposed by the broker catalogue.';
+      case 'CONNECTING':
+        return 'The backend reports a connection in progress. New authorization is disabled here.';
+      case 'EXPIRED':
+        return 'The backend reports an expired connection. Reauthentication is disabled here.';
+      case 'ERROR':
+        return 'The backend reports a connection error. Reconnection is disabled here.';
+      case 'LOADING':
+        return 'The backend is checking this broker connection.';
+    }
+  }
+
+  brokerConnectionGuidance(broker: BrokerDescriptor): string {
+    switch (broker.authMethod) {
+      case 'UPSTOX_OAUTH2':
+        return 'Upstox OAuth authorization and token exchange are disabled in this environment. No provider redirect will be started from this page.';
+      case 'ZERODHA_REQUEST_TOKEN':
+        return 'Zerodha request-token authorization is disabled in this environment. No provider redirect will be started from this page.';
+      case 'DHAN_CONSENT':
+        return 'Dhan consent authorization and token exchange are disabled in this environment. No provider redirect will be started from this page.';
+      case 'ANGEL_ONE_CREDENTIAL_TOTP':
+        return 'Angel One credential and TOTP sign-in are disabled in this environment. This page will not collect credentials.';
+      case 'CUSTOM_OPERATOR_CONFIG':
+        return 'Custom broker connections are disabled in this environment. This page does not accept operator credentials.';
+    }
+  }
+
+  brokerConnectButtonLabel(broker: BrokerDescriptor): string {
+    const arrow = broker.id === 'ANGEL_ONE' || broker.id === 'DHAN' ? ' →' : '';
+    return `Connect with ${broker.displayName}${arrow}`;
+  }
+
+  private updateColumnFilter(
+    key: PortfolioColumnKey,
+    field: keyof ColumnFilter,
+    value: string
+  ): void {
+    this.columnFilters.update(filters => ({
+      ...filters,
+      [key]: {
+        text: filters[key]?.text ?? '',
+        min: filters[key]?.min ?? '',
+        max: filters[key]?.max ?? '',
+        [field]: value
+      }
+    }));
+    this.page.set(1);
+  }
+
+  private columnsForTab(tab: HoldingsTab): readonly PortfolioColumn[] {
+    switch (tab) {
+      case 'Equities':
+        return EQUITY_COLUMNS;
+      case 'Trading':
+        return TRADING_COLUMNS;
+      case 'Mutual Funds':
+        return MUTUAL_FUND_COLUMNS;
+      case 'F&O':
+        return [];
+    }
+  }
+
+  private matchesColumnFilter(
+    holding: CalculatedHolding,
+    column: PortfolioColumn,
+    filter: ColumnFilter | undefined
+  ): boolean {
+    if (!filter) {
+      return true;
+    }
+    const value = this.valueFor(holding, column.key);
+    if (
+      filter.text.trim()
+      && (value === null || !String(value).toLocaleLowerCase().includes(filter.text.trim().toLocaleLowerCase()))
+    ) {
+      return false;
+    }
+    const minimum = filter.min.trim() ? Number(filter.min) : null;
+    const maximum = filter.max.trim() ? Number(filter.max) : null;
+    if (minimum === null && maximum === null) {
+      return true;
+    }
+    if (value === null || typeof value !== 'number') {
+      return false;
+    }
+    return (minimum === null || !Number.isFinite(minimum) || value >= minimum)
+      && (maximum === null || !Number.isFinite(maximum) || value <= maximum);
+  }
+
+  private valueFor(
+    holding: CalculatedHolding,
+    key: PortfolioColumnKey
+  ): string | number | null {
+    switch (key) {
+      case 'symbol':
+      case 'fund':
+        return holding.symbol;
+      case 'action':
+      case 'signal':
+        return 'Not rated';
+      case 'allocationPercentage':
+        return holding.allocationPercentage;
+      case 'profitLoss':
+        return holding.profitLoss;
+      case 'returnPercentage':
+        return holding.returnPercentage;
+      case 'marketPrice':
+      case 'latestNav':
+        return holding.marketPrice;
+      case 'averageCost':
+      case 'averageNav':
+        return holding.averageCost;
+      case 'marketValue':
+      case 'currentValue':
+        return holding.marketValue;
+      case 'quantity':
+      case 'units':
+        return holding.quantity;
+      case 'dailyChange':
+      case 'oneMonthChange':
+      case 'threeMonthChange':
+      case 'dayChange':
+      case 'horizon':
+      case 'technicalScore':
+      case 'gateReason':
+      case 'aiReview':
+      case 'rsi':
+      case 'volume':
+      case 'strength':
+      case 'folio':
+      case 'isin':
+      case 'investedValue':
+      case 'navDate':
+        return null;
+    }
+  }
+
+  private compareValues(left: string | number, right: string | number): number {
+    if (typeof left === 'number' && typeof right === 'number') {
+      return left - right;
+    }
+    return String(left).localeCompare(String(right), undefined, {
+      numeric: true,
+      sensitivity: 'base'
+    });
+  }
+
+  private csvValue(value: string | number | null): string {
+    if (value === null) {
+      return '';
+    }
+    const text = String(value);
+    return typeof value === 'string' && /^[=+\-@\t\r]/.test(text)
+      ? `'${text}`
+      : text;
+  }
+
+  private csvCell(value: string): string {
+    return `"${value.replaceAll('"', '""')}"`;
+  }
+
+  private copyUsingDocument(content: string): void {
+    const textarea = document.createElement('textarea');
+    textarea.value = content;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    try {
+      textarea.select();
+      if (!document.execCommand('copy')) {
+        throw new Error('The browser denied clipboard access.');
+      }
+    } finally {
+      textarea.remove();
+    }
+  }
+
+  private holdingKey(holding: CalculatedHolding): string {
+    return `${holding.assetType ?? 'Equity'}:${holding.symbol.toLocaleUpperCase()}`;
+  }
+
+  private assetTypeForTab(
+    tab: HoldingsTab
+  ): CalculatedHolding['assetType'] | null {
+    switch (tab) {
+      case 'Equities':
+        return 'Equity';
+      case 'Trading':
+        return 'Trading';
+      case 'Mutual Funds':
+        return 'Mutual fund';
+      case 'F&O':
+        return null;
+    }
   }
 }

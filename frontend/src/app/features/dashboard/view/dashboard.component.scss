@@ -1,32 +1,539 @@
 .dashboard {
-  max-width: 1200px;
-  margin: 0 auto;
-  padding: 1.5rem;
+  min-width: 0;
+}
+
+.account-context {
+  margin-bottom: 1.15rem;
+}
+
+.connected-state {
+  min-width: 0;
+}
+
+.connected-account-context {
+  margin-bottom: 0.8rem;
+}
+
+.portfolio-guidance,
+.oauth-guidance,
+.metric-note {
+  color: #b5bfce;
+  line-height: 1.5;
+}
+
+.portfolio-guidance {
+  margin: 0 0 0.8rem;
+  font-size: 0.75rem;
+}
+
+.broker-selection {
+  display: grid;
+  width: 100%;
+  gap: 0.35rem;
+  margin: 0.8rem 0;
+}
+
+.broker-selection label {
+  color: #e6eaf2;
+  font-size: 0.88rem;
+  font-weight: 650;
+}
+
+.broker-selection select {
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0 0.7rem;
+  border: 1px solid rgb(201 162 39 / 58%);
+  border-radius: 0.55rem;
+  background: #101827;
+  color: #e6eaf2;
+  font: inherit;
+}
+
+.broker-selection select:focus-visible,
+.holdings-tabs button:focus-visible {
+  outline: 2px solid #e6b800;
+  outline-offset: 2px;
+}
+
+.broker-credential-form {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.65rem;
+  margin: 0.85rem 0 0.35rem;
+}
+
+.broker-credential-field {
+  display: grid;
+  min-width: 0;
+  gap: 0.3rem;
+  color: #e6eaf2;
+  font-size: 0.82rem;
+  font-weight: 650;
+}
+
+.broker-credential-field input {
+  min-height: 2.45rem;
+  padding: 0 0.65rem;
+  border: 1px solid rgb(201 162 39 / 38%);
+  border-radius: 0.45rem;
+  background: #101827;
+  color: #b5bfce;
+  font: inherit;
+  opacity: 1;
+}
+
+.broker-credential-field input:disabled {
+  cursor: not-allowed;
+  opacity: 1;
+}
+
+.broker-credential-field small,
+.credential-safety-note,
+.sync-status {
+  color: #b5bfce;
+  font-size: 0.75rem;
+  font-weight: 400;
+  line-height: 1.45;
+}
+
+.credential-field-help {
+  color: #b5bfce;
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+
+.credential-field-help summary {
+  width: fit-content;
+  color: #f2c94c;
+  cursor: pointer;
+}
+
+.credential-field-help a {
+  color: #f2c94c;
+}
+
+.credential-safety-note {
+  margin: 0.5rem 0 0.8rem;
+}
+
+.broker-empty,
+.empty,
+.stale {
+  margin: 0.65rem 0;
+  padding: 0.8rem;
+  border: 1px solid rgb(201 162 39 / 32%);
+  border-radius: 0.55rem;
+  background: rgb(201 162 39 / 7%);
+  color: #e6eaf2;
+}
+
+.broker-state {
+  margin-top: 0.85rem;
+}
+
+.broker-status-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.connection-status {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.5rem;
+  padding: 0.15rem 0.55rem;
+  border: 1px solid rgb(255 255 255 / 16%);
+  border-radius: 999px;
+  color: #e6eaf2;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: capitalize;
+}
+
+.connection-status[data-status="connected"] {
+  border-color: rgb(74 222 128 / 50%);
+  color: #86efac;
+}
+
+.connection-status[data-status="not_configured"] {
+  border-color: #e6b800;
+  color: #f2c94c;
+}
+
+.connection-status[data-status="connecting"],
+.connection-status[data-status="loading"] {
+  border-color: rgb(96 165 250 / 65%);
+  color: #bfdbfe;
+}
+
+.connection-status[data-status="error"],
+.connection-status[data-status="expired"] {
+  border-color: rgb(248 113 113 / 55%);
+  color: #fca5a5;
+}
+
+.credential-status {
+  padding: 0.6rem 0.75rem;
+  border: 1px solid rgb(201 162 39 / 38%);
+  border-inline-start-width: 3px;
+  border-radius: 0.5rem;
+  background: rgb(201 162 39 / 7%);
+  color: #e6eaf2;
+}
+
+.credential-status[data-status="not_configured"] {
+  border-color: rgb(230 184 0 / 65%);
+  background: rgb(230 184 0 / 9%);
+  color: #f2c94c;
+}
+
+.credential-status[data-status="connecting"],
+.credential-status[data-status="loading"] {
+  border-color: rgb(96 165 250 / 65%);
+  background: rgb(96 165 250 / 8%);
+  color: #bfdbfe;
+}
+
+.credential-status[data-status="error"],
+.credential-status[data-status="expired"] {
+  border-color: rgb(248 113 113 / 65%);
+  background: rgb(248 113 113 / 8%);
+  color: #fecaca;
+}
+
+.broker-state > button:disabled {
+  border: 1px solid #7d8ba1 !important;
+  background: #2d3748 !important;
+  color: #f2f4f7 !important;
+  cursor: not-allowed;
+  font-family: inherit;
+  opacity: 1;
+}
+
+.broker-state > p {
+  margin: 0.5rem 0;
+}
+
+.connected-note {
+  color: #86efac;
+}
+
+.connected-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0.6rem 0;
+}
+
+.connected-controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: #b5bfce;
+}
+
+.connected-controls input[type="checkbox"] {
+  accent-color: #e6b800;
+}
+
+.connected-controls button:disabled {
+  color: #d5dce7 !important;
+  font-family: inherit;
+  opacity: 1;
+}
+
+.broker-status-grid {
+  display: grid;
+  grid-template-columns: 6fr 1fr 1.3fr 0.55fr;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.broker-status-grid > label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: #b5bfce;
+  font-size: 0.8rem;
+}
+
+.broker-status-grid input[type="checkbox"] {
+  accent-color: #e6b800;
+}
+
+.sync-status {
+  margin: 0.4rem 0;
+}
+
+.refresh-diagnostics {
+  color: #e6eaf2;
+  font-size: 0.8rem;
+}
+
+.refresh-diagnostics summary {
+  width: fit-content;
+  color: #f2c94c;
+  cursor: pointer;
+}
+
+.refresh-diagnostics p {
+  color: #fca5a5;
+}
+
+.oauth-guidance {
+  font-size: 0.75rem;
 }
 
 .metric-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 1rem;
-  margin-bottom: 1.5rem;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin: 0 0 0.55rem;
 }
 
-.allocation-card {
-  max-width: 640px;
-  padding: 1rem;
-  background: #fff;
-  border-radius: .5rem;
-  box-shadow: 0 1px 4px rgb(22 32 51 / 12%);
-}
-
-.empty,
-.stale {
-  border-radius: .5rem;
-  padding: 1rem;
-  background: #fff;
+.metric-note {
+  margin: 0 0 1.25rem;
+  font-size: 0.78rem;
 }
 
 .stale {
-  color: #9a6700;
-  border: 1px solid #d97706;
+  border-color: #d97706;
+  color: #fcd34d;
+}
+
+.portfolio-thesis {
+  display: flex;
+  justify-content: flex-end;
+  margin: 0.4rem 0 0.7rem;
+}
+
+.portfolio-thesis .credential-status {
+  flex-basis: 100%;
+}
+
+.holdings-section {
+  min-width: 0;
+}
+
+.holdings-tabs {
+  display: flex;
+  min-width: 0;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 0.55rem;
+  overflow-x: auto;
+  margin-bottom: 0.6rem;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  touch-action: pan-x;
+}
+
+.holdings-tabs button {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+  min-height: 2.75rem;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  padding: 0.6rem 0.5rem;
+  border: 1px solid rgb(201 162 39 / 32%);
+  border-radius: 0.7rem;
+  background: rgb(255 255 255 / 2.5%);
+  color: #e6eaf2;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.86rem;
+  white-space: nowrap;
+}
+
+.holdings-tabs button:hover {
+  background: rgb(255 255 255 / 7%);
+  border-color: rgb(230 184 0 / 70%);
+}
+
+.holdings-tabs button[aria-selected="true"] {
+  border-color: #c9a227;
+  background: linear-gradient(135deg, rgb(230 184 0 / 16%), rgb(201 162 39 / 6%));
+  color: #e6b800;
+}
+
+.holdings-panel {
+  min-width: 0;
+  padding-top: 0.8rem;
+}
+
+.holdings-panel:focus-visible {
+  outline: 2px solid #e6b800;
+  outline-offset: 2px;
+}
+
+.table-container {
+  max-width: 100%;
+  overflow-x: auto;
+  border: 2px solid #c9a227;
+  border-radius: 8px;
+}
+
+.holdings-table {
+  width: 100%;
+  min-width: 1200px;
+  border-collapse: separate;
+  border-spacing: 0;
+  color: #e6eaf2;
+  font-size: 0.84rem;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.holdings-table th,
+.holdings-table td {
+  padding: 0.6rem 0.7rem;
+  border-bottom: 1px solid rgb(201 162 39 / 18%);
+  white-space: nowrap;
+}
+
+.holdings-table thead th {
+  background: #141c2b;
+  color: #f2c94c;
+  font-weight: 700;
+  text-align: right;
+  vertical-align: bottom;
+}
+
+.holdings-table th:first-child,
+.holdings-table td:first-child {
+  text-align: left;
+}
+
+.holdings-table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.expansion-cell {
+  width: 2.5rem;
+  min-width: 2.5rem;
+  text-align: center !important;
+}
+
+.expansion-toggle {
+  min-width: 2rem;
+  min-height: 2rem;
+  border: 0;
+  background: transparent;
+  color: #f2c94c;
+  cursor: pointer;
+  font: inherit;
+}
+
+.expansion-toggle:focus-visible,
+.holding-detail-tabs button:focus-visible {
+  outline: 2px solid #e6b800;
+  outline-offset: 2px;
+}
+
+.holding-details-row > td {
+  padding: 0.75rem;
+  background: #101827;
+  text-align: left;
+  white-space: normal;
+}
+
+.holding-detail h3 {
+  margin: 0 0 0.55rem;
+  color: #f2c94c;
+  font-size: 0.95rem;
+}
+
+.holding-detail-tabs {
+  display: flex;
+  gap: 0.4rem;
+  overflow-x: auto;
+  margin-bottom: 0.55rem;
+}
+
+.holding-detail-tabs button {
+  min-height: 2.2rem;
+  padding: 0.35rem 0.55rem;
+  border: 1px solid rgb(201 162 39 / 32%);
+  border-radius: 0.55rem;
+  background: transparent;
+  color: #e6eaf2;
+  cursor: pointer;
+  font: inherit;
+  white-space: nowrap;
+}
+
+.holding-detail-tabs button[aria-selected="true"] {
+  border-color: #c9a227;
+  color: #e6b800;
+}
+
+.holding-detail-panel dl {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.65rem;
+  margin: 0;
+}
+
+.holding-detail-panel dl > div {
+  min-width: 0;
+}
+
+.holding-detail-panel dt {
+  color: #b5bfce;
+  font-size: 0.75rem;
+}
+
+.holding-detail-panel dd {
+  margin: 0.2rem 0 0;
+  color: #e6eaf2;
+}
+
+.holding-detail-panel p {
+  margin: 0.7rem 0 0;
+  color: #b5bfce;
+  font-size: 0.75rem;
+}
+
+@media (max-width: 900px) {
+  .holdings-tabs {
+    justify-content: flex-start;
+  }
+
+  .holdings-tabs button {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 640px) {
+  .broker-status-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .broker-status-grid .broker-status-line {
+    grid-column: 1 / -1;
+  }
+
+  .portfolio-thesis {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .metric-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .connected-controls {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .holding-detail-panel dl {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }

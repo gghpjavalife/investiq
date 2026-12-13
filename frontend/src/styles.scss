@@ -1,14 +1,127 @@
 @use "@angular/material/prebuilt-themes/azure-blue.css";
 @use "tailwindcss";
 
+html {
+  color-scheme: dark;
+  --gghp-gold: #c9a227;
+  --gghp-gold-bright: #e6b800;
+  --gghp-gold-soft: rgb(201 162 39 / 16%);
+  --mat-sys-background: #0b1220;
+  --mat-sys-on-background: #e6eaf2;
+  --mat-sys-surface: #101827;
+  --mat-sys-surface-bright: #141c2b;
+  --mat-sys-surface-container: #101827;
+  --mat-sys-surface-container-high: #141c2b;
+  --mat-sys-surface-container-highest: #1b2331;
+  --mat-sys-surface-container-low: #0d1320;
+  --mat-sys-surface-container-lowest: #0b1220;
+  --mat-sys-surface-dim: #0b1220;
+  --mat-sys-surface-variant: #141c2b;
+  --mat-sys-on-surface: #e6eaf2;
+  --mat-sys-on-surface-variant: #b5bfce;
+  --mat-sys-primary: #e6b800;
+  --mat-sys-on-primary: #1b1400;
+  --mat-sys-primary-container: #47380a;
+  --mat-sys-on-primary-container: #f2c94c;
+  --mat-sys-secondary: #c9a227;
+  --mat-sys-on-secondary: #1b1400;
+  --mat-sys-secondary-container: #342b14;
+  --mat-sys-on-secondary-container: #f2c94c;
+  --mat-sys-outline: #c9a227;
+  --mat-sys-outline-variant: rgb(201 162 39 / 32%);
+  --mat-sys-shadow: #000;
+}
+
 html,
 body {
-  height: 100%;
+  min-height: 100%;
 }
 
 body {
   margin: 0;
-  font-family: Inter, "Segoe UI", sans-serif;
-  background: #f7f9fc;
-  color: #162033;
+  font-family: system-ui, sans-serif;
+  background:
+    radial-gradient(130% 90% at 50% -20%, rgb(230 184 0 / 9%), transparent 62%),
+    #0b1220;
+  color: #e6eaf2;
+}
+
+app-dashboard .portfolio-metric mat-card {
+  min-height: 6rem;
+  border: 2px solid var(--gghp-gold);
+  border-top-width: 3px;
+  background: linear-gradient(180deg, var(--gghp-gold-soft), transparent 60%);
+  color: #e6eaf2;
+}
+
+app-dashboard .portfolio-metric mat-card-title {
+  color: #b5bfce;
+  font-size: 0.82rem;
+  font-family: system-ui, sans-serif;
+}
+
+app-dashboard .portfolio-metric mat-card-content {
+  color: #f2c94c;
+  font-size: 1.15rem;
+  font-weight: 750;
+}
+
+@keyframes gghp-gold-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgb(230 184 0 / 50%);
+  }
+  50% {
+    box-shadow: 0 0 0 10px rgb(230 184 0 / 0%);
+  }
+}
+
+@keyframes gghp-live-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgb(74 222 128 / 30%);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgb(74 222 128 / 0%);
+  }
+}
+
+@keyframes gghp-live-dance {
+  0%, 100% {
+    transform: scaleY(0.38);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes gghp-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .brand-badge {
+    animation: gghp-gold-pulse 3s ease-in-out infinite;
+  }
+
+  .brand-copy h1 {
+    animation: gghp-fade-up 0.6s both;
+  }
+
+  .brand-expansion {
+    animation: gghp-fade-up 0.6s 0.15s both;
+  }
+
+  .brand-tagline {
+    animation: gghp-fade-up 0.6s 0.3s both;
+  }
+
+  .live-badge {
+    animation: gghp-live-pulse 2.4s ease-in-out infinite;
+  }
 }

@@ -27,6 +27,10 @@ export const syncBrokerSuccess = createAction(
   '[Brokers] Sync Success',
   props<{ result: BrokerSyncResponse }>()
 );
+export const syncBrokerFailure = createAction(
+  '[Brokers] Sync Failure',
+  props<{ broker: BrokerId; message: string }>()
+);
 export const brokersFailure = createAction(
   '[Brokers] Failure',
   props<{ message: string }>()

@@ -1,32 +1,451 @@
-<main class="dashboard">
-  <header>
-    <h1>Portfolio Dashboard</h1>
-    <a mat-button routerLink="/market-data">Market data and job status</a>
-  </header>
+<main class="dashboard" [attr.data-presentation-state]="presentationState()">
+  @if (presentationState() === 'loading') {
+    <app-loading [visible]="true" />
+  }
+
+  @if (presentationState() === 'disconnected') {
+    <section class="account-context disconnected-state" aria-label="Broker connection">
+      <p class="portfolio-guidance">
+        Connect a broker to load your portfolio, cash balance, and supported holdings.
+        The GGHP reference configures credentials and callback URL in User settings.
+        That broker flow is unavailable here; this page never accepts credentials.
+      </p>
+
+      <app-loading [visible]="brokersLoading()" />
+      <app-error-message [message]="brokersError()" />
+
+      @if (!brokersLoading() && !brokersError() && brokers().length === 0) {
+        <p class="broker-empty" role="status">
+          No supported broker configuration is available. Open
+          <strong>User settings → Brokers</strong> to review your settings.
+        </p>
+      }
+
+      @if (brokers().length > 0) {
+        <div class="broker-selection">
+          <label for="portfolio-broker">Select a broker</label>
+          <select
+            id="portfolio-broker"
+            [disabled]="brokersLoading()"
+            (change)="selectBroker($event)"
+          >
+            @for (broker of brokers(); track broker.id) {
+              <option
+                [value]="broker.id"
+                [selected]="broker.id === selectedBroker()?.id"
+              >
+                {{ broker.displayName }}
+              </option>
+            }
+          </select>
+        </div>
+      }
+
+      @if (selectedBroker(); as broker) {
+        <div class="broker-state">
+          <div class="broker-status-line">
+            <strong>{{ broker.displayName }}</strong>
+            <span
+              class="connection-status"
+              [attr.data-status]="broker.connectionStatus.toLowerCase()"
+              role="status"
+            >
+              {{ brokerStatusLabel(broker) }}
+            </span>
+          </div>
+          <p
+            class="credential-status"
+            [attr.data-status]="broker.connectionStatus.toLowerCase()"
+            role="status"
+          >
+            {{ brokerStatusMessage(broker) }}
+          </p>
+
+          @if (shouldShowBrokerCredentialFields(broker)) {
+            <div class="broker-credential-form" aria-label="Broker credential requirements">
+              @for (field of brokerCredentialFields(broker); track field.label; let fieldIndex = $index) {
+                <div class="broker-credential-field">
+                  <label [for]="'portfolio-credential-' + broker.id + '-' + fieldIndex">
+                    {{ field.label }}
+                  </label>
+                  <input
+                    [id]="'portfolio-credential-' + broker.id + '-' + fieldIndex"
+                    [type]="field.inputType"
+                    disabled
+                    placeholder="Unavailable in this environment"
+                  />
+                  <details class="credential-field-help">
+                    <summary>Why this field is needed and how to get it</summary>
+                    <p><strong>Why you need this</strong> {{ field.guidance }}</p>
+                    <p><strong>How to get it</strong> {{ field.howToGet }}</p>
+                    @if (field.guideUrl) {
+                      <a [href]="field.guideUrl" target="_blank" rel="noopener noreferrer">
+                        {{ field.guideLabel }} ↗
+                      </a>
+                    }
+                  </details>
+                </div>
+              }
+            </div>
+            <p class="credential-safety-note" role="note">
+              Credential entry, saving, OAuth, and broker authentication are disabled.
+              These blank controls do not accept or retain values.
+            </p>
+          }
+
+          <button
+            mat-flat-button
+            color="primary"
+            type="button"
+            disabled
+            aria-describedby="broker-auth-guidance"
+          >
+            {{ brokerConnectButtonLabel(broker) }}
+          </button>
+          <p id="broker-auth-guidance" class="oauth-guidance">
+            {{ brokerConnectionGuidance(broker) }}
+          </p>
+        </div>
+      }
+    </section>
+  }
+
+  @if (presentationState() === 'connected-empty' || presentationState() === 'connected-holdings') {
+    <section class="connected-state">
+      <section class="account-context connected-account-context" aria-label="Broker account">
+        @if (selectedBroker(); as broker) {
+          <div class="broker-status-grid">
+            <div class="broker-status-line">
+              <span
+                class="connection-status"
+                data-status="connected"
+                role="status"
+              >
+                {{ broker.displayName }} connected
+              </span>
+            </div>
+            <label title="Automatic refresh is unavailable in this environment.">
+              <input type="checkbox" role="switch" disabled />
+              Auto
+            </label>
+            <button
+              mat-button
+              type="button"
+              disabled
+              title="Refresh broker account data."
+            >
+              Refresh
+            </button>
+            <button
+              mat-button
+              type="button"
+              disabled
+              aria-label="Disconnect this broker and connect another account"
+              title="Disconnect this broker and connect another account."
+            >
+              Disconnect
+            </button>
+          </div>
+          <p class="sync-status" role="status">{{ brokerSyncDiagnostics() }}</p>
+        }
+        @if (selectedBrokerSyncError(); as refreshError) {
+          <p class="stale" role="status">
+            @if (selectedBrokerSync()) {
+              Some broker data could not be refreshed; showing the last successful data.
+            } @else {
+              Broker data could not be synchronized.
+            }
+          </p>
+          <details class="refresh-diagnostics">
+            <summary>Refresh diagnostics</summary>
+            <p>{{ refreshError }}</p>
+          </details>
+        }
+      </section>
 
   <app-loading [visible]="loading()" />
   <app-error-message [message]="error()" />
 
   @if (error() && holdings().length > 0) {
-    <p class="stale" role="status">Stale local portfolio data</p>
+    <p class="stale" role="status">Showing the last calculated saved holdings.</p>
   }
 
-  @if (holdings().length === 0 && !loading() && !error()) {
-    <section class="empty" aria-live="polite">
-      <h2>No holdings saved</h2>
-      <p>Add portfolio holdings to begin viewing dashboard metrics.</p>
-    </section>
-  } @else {
-    <section class="metric-grid" aria-label="Portfolio summary">
-      <app-metric-card label="Portfolio value" [value]="summary().netMarketValue | currency" />
-      <app-metric-card label="Invested value" [value]="summary().investedValue | currency" />
-      <app-metric-card label="P&amp;L" [value]="summary().profitLoss | currency" />
-      <app-metric-card label="Return" [value]="((summary().returnPercentage | number:'1.2-2') ?? '0') + '%'" />
-    </section>
+  <section class="metric-grid" aria-label="Portfolio summary">
+    <app-metric-card
+      class="portfolio-metric"
+      label="Invested"
+      [value]="summary().investedValue | currency:'INR':'symbol':'1.2-2'"
+    />
+    <app-metric-card
+      class="portfolio-metric"
+      label="Total portfolio"
+      value="Not synced"
+    />
+    <app-metric-card
+      class="portfolio-metric"
+      label="Available cash"
+      [value]="portfolioCashLabel()"
+    />
+    <app-metric-card
+      class="portfolio-metric"
+      label="Combined P&amp;L"
+      [value]="summary().profitLoss | currency:'INR':'symbol':'1.2-2'"
+    />
+  </section>
+  <p class="metric-note">
+    Values shown for Invested and Combined P&amp;L are calculated from saved holdings.
+    Broker cash is shown only when supplied by an existing backend sync result.
+    Total portfolio remains unavailable rather than being recalculated in the browser.
+  </p>
 
-    <section class="allocation-card" aria-labelledby="allocation-heading">
-      <h2 id="allocation-heading">Allocation</h2>
-      <app-allocation-chart [slices]="allocationSlices()" />
+      <section class="portfolio-thesis" aria-label="Portfolio AI Thesis">
+        <button
+          mat-flat-button
+          color="primary"
+          type="button"
+          [disabled]="!canRequestPortfolioThesis()"
+          title="Run a full-portfolio AI review. Provider calls are disabled in this environment."
+          (click)="requestPortfolioThesis()"
+        >
+          Portfolio AI Thesis
+        </button>
+        @if (portfolioThesisFeedback(); as feedback) {
+          <p class="credential-status" role="status">{{ feedback }}</p>
+        }
+      </section>
+
+  <section class="holdings-section" aria-label="Portfolio holdings">
+    <div class="holdings-tabs" role="tablist" aria-label="Portfolio holdings">
+      @for (tab of holdingsTabs; track tab) {
+        <button
+          type="button"
+          role="tab"
+          [id]="'holdings-tab-' + tab.toLowerCase().replaceAll(' ', '-')"
+          [attr.aria-selected]="selectedHoldingsTab() === tab"
+          [attr.aria-controls]="'holdings-panel'"
+          [attr.tabindex]="selectedHoldingsTab() === tab ? 0 : -1"
+          (click)="selectHoldingsTab(tab)"
+          (keydown)="onTabKeydown($event)"
+        >
+          {{ holdingsTabLabel(tab) }}
+        </button>
+      }
+    </div>
+
+    <div
+      id="holdings-panel"
+      class="holdings-panel"
+      role="tabpanel"
+      [attr.aria-labelledby]="'holdings-tab-' + selectedHoldingsTab().toLowerCase().replaceAll(' ', '-')"
+      tabindex="0"
+    >
+      @if (selectedHoldingsTab() === 'F&O') {
+        <p class="empty" role="status">{{ emptyHoldingsMessage() }}</p>
+      } @else if (selectedHoldings().length === 0) {
+        <p class="empty" role="status">{{ emptyHoldingsMessage() }}</p>
+      } @else {
+        <div class="connected-controls table-toolbar" aria-label="Portfolio table actions">
+          <div class="connected-controls">
+            <button mat-button type="button" (click)="copyPortfolioPage()" [disabled]="pageHoldings().length === 0">
+              Copy page
+            </button>
+            <button mat-button type="button" (click)="downloadPortfolioCsv()">
+              Download CSV
+            </button>
+            <button
+              mat-flat-button
+              color="primary"
+              type="button"
+              (click)="addSelectedToCart()"
+              [disabled]="!canAddSelectedToCart()"
+            >
+              {{ addingToCart() ? 'Adding…' : 'Add to cart' }}
+            </button>
+            <span class="selection-count" aria-live="polite">
+              {{ selectedCount() }} selected
+            </span>
+          </div>
+          <label class="connected-controls page-size">
+            Rows per page
+            <select [value]="pageSize()" (change)="setPageSize($event)">
+              <option value="10">10</option>
+              <option value="25">25</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+            </select>
+          </label>
+        </div>
+        @if (cartMessage(); as message) {
+          <p class="connected-note" role="status">{{ message }}</p>
+        }
+        @if (cartError(); as message) {
+          <p class="credential-status" data-status="error" role="alert">{{ message }}</p>
+        }
+        @if (filteredHoldings().length === 0) {
+          <p class="empty" role="status">No holdings match the current filters.</p>
+        } @else {
+          <div class="table-container">
+            <table class="holdings-table" aria-label="Saved portfolio holdings">
+              <thead>
+                <tr>
+                  <th scope="col" class="expansion-cell" aria-label="Holding details"></th>
+                  <th scope="col" class="selection-cell">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all filtered holdings"
+                      [checked]="allFilteredSelected()"
+                      [indeterminate]="someFilteredSelected()"
+                      (change)="toggleFilteredSelection($event)"
+                    />
+                  </th>
+                  @for (column of tableColumns(); track column.key) {
+                    <th scope="col" [attr.aria-sort]="sortIndicator(column) || null">
+                      @if (column.sortable !== false) {
+                        <button
+                          mat-button
+                          type="button"
+                          (click)="sortBy(column)"
+                          [attr.aria-label]="'Sort by ' + column.label"
+                        >
+                          {{ column.label }}
+                          @if (isSortedBy(column)) {
+                            <span aria-hidden="true">{{ sort().direction === 1 ? '▲' : '▼' }}</span>
+                          }
+                        </button>
+                      } @else {
+                        {{ column.label }}
+                      }
+                      @if (column.filterable) {
+                        <div class="column-filter">
+                          @if (column.kind === 'text') {
+                            <input
+                              type="search"
+                              [attr.aria-label]="'Filter ' + column.label"
+                              [value]="columnFilters()[column.key]?.text ?? ''"
+                              (input)="filterText(column, $event)"
+                            />
+                          } @else {
+                            <input
+                              type="number"
+                              inputmode="decimal"
+                              placeholder="Min"
+                              [attr.aria-label]="'Minimum ' + column.label"
+                              [value]="columnFilters()[column.key]?.min ?? ''"
+                              (input)="filterBound(column, 'min', $event)"
+                            />
+                            <input
+                              type="number"
+                              inputmode="decimal"
+                              placeholder="Max"
+                              [attr.aria-label]="'Maximum ' + column.label"
+                              [value]="columnFilters()[column.key]?.max ?? ''"
+                              (input)="filterBound(column, 'max', $event)"
+                            />
+                          }
+                        </div>
+                      }
+                    </th>
+                  }
+                </tr>
+              </thead>
+              <tbody>
+                @for (holding of pageHoldings(); track holding.assetType + ':' + holding.symbol) {
+                  <tr>
+                    <td class="expansion-cell">
+                      <button
+                        type="button"
+                        class="expansion-toggle"
+                        [attr.aria-expanded]="isHoldingExpanded(holding)"
+                        [attr.aria-controls]="holdingDetailsId(holding)"
+                        [attr.aria-label]="(isHoldingExpanded(holding) ? 'Collapse' : 'Expand') + ' details for ' + holding.symbol"
+                        (click)="toggleHoldingExpansion(holding)"
+                      >
+                        <span aria-hidden="true">{{ isHoldingExpanded(holding) ? '▾' : '▸' }}</span>
+                      </button>
+                    </td>
+                    <td class="selection-cell">
+                      <input
+                        type="checkbox"
+                        [attr.aria-label]="'Select ' + holding.symbol"
+                        [checked]="isHoldingSelected(holding)"
+                        (change)="toggleHoldingSelection(holding, $event)"
+                      />
+                    </td>
+                    @for (column of tableColumns(); track column.key) {
+                      <td>{{ formatPortfolioValue(holding, column) }}</td>
+                    }
+                  </tr>
+                  @if (isHoldingExpanded(holding)) {
+                    <tr class="holding-details-row" [id]="holdingDetailsId(holding)">
+                      <td [attr.colspan]="tableColumns().length + 2">
+                        <section
+                          class="holding-detail"
+                          role="region"
+                          [attr.aria-label]="'Details for ' + holding.symbol"
+                        >
+                          <h3>{{ holding.symbol }} · Holding details</h3>
+                          <div class="holding-detail-tabs" role="tablist" [attr.aria-label]="'Holding detail categories for ' + holding.symbol">
+                            @for (tab of holdingDetailTabs; track tab) {
+                              <button
+                                type="button"
+                                role="tab"
+                                [id]="holdingDetailTabId(holding, tab)"
+                                [attr.aria-controls]="holdingDetailsId(holding) + '-panel'"
+                                [attr.aria-selected]="selectedHoldingDetailTab(holding) === tab"
+                                [attr.tabindex]="selectedHoldingDetailTab(holding) === tab ? 0 : -1"
+                                (click)="selectHoldingDetailTab(holding, tab)"
+                                (keydown)="onTabKeydown($event)"
+                              >
+                                {{ tab }}
+                              </button>
+                            }
+                          </div>
+                          <div
+                            class="holding-detail-panel"
+                            [id]="holdingDetailsId(holding) + '-panel'"
+                            role="tabpanel"
+                            [attr.aria-labelledby]="holdingDetailTabId(holding, selectedHoldingDetailTab(holding))"
+                            tabindex="0"
+                          >
+                            <dl>
+                              @for (field of holdingDetailFields(selectedHoldingDetailTab(holding)); track field.label) {
+                                <div>
+                                  <dt>{{ field.label }}</dt>
+                                  <dd>{{ formatHoldingDetailValue(holding, field) }}</dd>
+                                </div>
+                              }
+                            </dl>
+                            <p>
+                              Research and enrichment fields are unavailable in the saved-holdings
+                              response; no provider request was made.
+                            </p>
+                          </div>
+                        </section>
+                      </td>
+                    </tr>
+                  }
+                }
+              </tbody>
+            </table>
+          </div>
+          <div class="connected-controls pagination" aria-label="Portfolio table pagination">
+            <span>
+              Showing {{ pageRangeStart() }}–{{ pageRangeEnd() }} of {{ filteredHoldings().length }}
+            </span>
+            <div class="connected-controls">
+              <button mat-button type="button" (click)="changePage(-1)" [disabled]="displayedPage() <= 1">
+                Previous
+              </button>
+              <span>Page {{ displayedPage() }} of {{ pageCount() }}</span>
+              <button mat-button type="button" (click)="changePage(1)" [disabled]="displayedPage() >= pageCount()">
+                Next
+              </button>
+            </div>
+          </div>
+        }
+      }
+    </div>
+  </section>
     </section>
   }
 </main>

@@ -4,6 +4,7 @@ import { Router, provideRouter } from '@angular/router';
 import { provideStore } from '@ngrx/store';
 import { App } from './app';
 import { AUTHENTICATION, AuthenticationState } from './core/auth/authentication';
+import { ResearchWorkspaceService } from './features/watchlists-cart/service/research-workspace.service';
 import { mutualFundsReducer } from './features/mutual-funds/store/mutual-funds.reducer';
 import { portfolioReducer } from './features/portfolio/store/portfolio.reducer';
 
@@ -33,6 +34,8 @@ class AccountScopedRouteProbe implements OnDestroy {
 }
 
 describe('App', () => {
+  const cartCount = signal<number | null>(null);
+  const cartCountError = signal<string | null>(null);
   const authenticationState = signal<AuthenticationState>({
     authenticated: false,
     displayName: null,
@@ -53,10 +56,18 @@ describe('App', () => {
       status: 'checking',
       error: null
     });
+    cartCount.set(null);
+    cartCountError.set(null);
     await TestBed.configureTestingModule({
       imports: [App],
       providers: [
-        provideRouter([{ path: 'settings', component: AccountScopedRouteProbe }]),
+        provideRouter([
+          { path: 'settings', component: AccountScopedRouteProbe },
+          { path: 'equities', component: AccountScopedRouteProbe },
+          { path: 'debts', component: AccountScopedRouteProbe },
+          { path: 'derivatives', component: AccountScopedRouteProbe },
+          { path: 'mutual-funds', component: AccountScopedRouteProbe }
+        ]),
         provideStore({
           portfolio: portfolioReducer,
           mutualFunds: mutualFundsReducer
@@ -64,6 +75,10 @@ describe('App', () => {
         {
           provide: AUTHENTICATION,
           useValue: { state: authenticationState }
+        },
+        {
+          provide: ResearchWorkspaceService,
+          useValue: { cartCount, cartCountError }
         }
       ],
     })
@@ -80,7 +95,7 @@ describe('App', () => {
     const fixture = TestBed.createComponent(App);
     await fixture.whenStable();
     const compiled = fixture.nativeElement as HTMLElement;
-    expect(compiled.querySelector('h1')?.textContent).toContain('InvestIQ');
+    expect(compiled.querySelector('h1')?.textContent).toContain('GGHP');
   });
 
   it('hides feature routes until the backend confirms a storage scope', async () => {
@@ -162,28 +177,89 @@ describe('App', () => {
     expect(routeDestructions).toBe(2);
   });
 
-  it('provides primary navigation for every implemented feature route', async () => {
+  it('provides the reference primary tabs and retains access to other routes', async () => {
     const fixture = TestBed.createComponent(App);
     await fixture.whenStable();
     fixture.detectChanges();
 
-    const links = Array.from(
-      (fixture.nativeElement as HTMLElement).querySelectorAll('nav a')
+    const compiled = fixture.nativeElement as HTMLElement;
+    const primaryLinks = Array.from(
+      compiled.querySelectorAll(
+        'nav[aria-label="Primary navigation"] a'
+      )
     ).map(link => link.getAttribute('href'));
 
-    expect(links).toEqual([
+    expect(primaryLinks).toEqual([
       '/dashboard',
-      '/portfolio',
+      '/positions',
       '/equities',
-      '/risk',
+      '/watchlists-cart'
+    ]);
+
+    const additionalLinks = Array.from(
+      compiled.querySelectorAll(
+        'nav[aria-label="Additional InvestIQ workspaces"] a'
+      )
+    ).map(link => link.getAttribute('href'));
+    expect(additionalLinks).toEqual([
+      '/portfolio',
       '/trading',
+      '/risk',
       '/brokers',
       '/intelligence',
-      '/mutual-funds',
-      '/watchlists-cart',
       '/settings',
       '/notifications',
       '/market-data'
+    ]);
+  });
+
+  it('shows the scoped cart count in the primary navigation', async () => {
+    cartCount.set(4);
+    const fixture = TestBed.createComponent(App);
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const cartLink = (fixture.nativeElement as HTMLElement)
+      .querySelector('nav[aria-label="Primary navigation"] a[href="/watchlists-cart"]');
+    expect(cartLink?.textContent).toContain('Cart');
+    expect(cartLink?.textContent).toContain('(4)');
+  });
+
+  it('omits the cart count when the scoped cart is empty', async () => {
+    cartCount.set(0);
+    const fixture = TestBed.createComponent(App);
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const cartLink = (fixture.nativeElement as HTMLElement)
+      .querySelector('nav[aria-label="Primary navigation"] a[href="/watchlists-cart"]');
+    expect(cartLink?.textContent?.trim()).toBe('Cart');
+  });
+
+  it('shows the reference Explore tabs on Explore routes', async () => {
+    const fixture = TestBed.createComponent(App);
+    const router = TestBed.inject(Router);
+    authenticationState.set({
+      authenticated: true,
+      displayName: 'Local user',
+      mode: 'local',
+      storageScope: { kind: 'local' },
+      status: 'authenticated',
+      error: null
+    });
+    await router.navigateByUrl('/equities');
+    fixture.detectChanges();
+
+    const exploreLinks = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll(
+        'nav[aria-label="Explore navigation"] a'
+      )
+    ).map(link => link.getAttribute('href'));
+    expect(exploreLinks).toEqual([
+      '/equities',
+      '/debts',
+      '/derivatives',
+      '/mutual-funds'
     ]);
   });
 });

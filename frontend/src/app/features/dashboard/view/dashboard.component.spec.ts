@@ -1,25 +1,524 @@
 import { TestBed } from '@angular/core/testing';
-import { provideStore } from '@ngrx/store';
 import { provideEffects } from '@ngrx/effects';
-import { provideRouter } from '@angular/router';
-import { DashboardComponent } from './dashboard.component';
+import { Store, provideStore } from '@ngrx/store';
+import {
+  brokersFailure,
+  loadBrokersSuccess,
+  syncBrokerFailure,
+  syncBrokerSuccess
+} from '../../brokers/store/brokers.actions';
+import { BrokerDescriptor } from '../../brokers/model/broker.models';
+import { brokersReducer } from '../../brokers/store/brokers.reducer';
+import { calculatePortfolioSuccess } from '../../portfolio/store/portfolio.actions';
 import { portfolioReducer } from '../../portfolio/store/portfolio.reducer';
+import { CalculatedHolding } from '../../portfolio/model/portfolio.models';
+import { ResearchWorkspaceService } from '../../watchlists-cart/service/research-workspace.service';
+import { DashboardComponent } from './dashboard.component';
 
 describe('DashboardComponent', () => {
+  let addPortfolioHoldings: ReturnType<typeof vi.fn>;
+
   beforeEach(async () => {
+    addPortfolioHoldings = vi.fn().mockResolvedValue({
+      items: [],
+      result: { added: 1, skipped: 0 }
+    });
     await TestBed.configureTestingModule({
       imports: [DashboardComponent],
       providers: [
-        provideStore({ portfolio: portfolioReducer }),
+        provideStore({
+          brokers: brokersReducer,
+          portfolio: portfolioReducer
+        }),
         provideEffects([]),
-        provideRouter([])
+        {
+          provide: ResearchWorkspaceService,
+          useValue: { addPortfolioHoldings }
+        }
       ]
     }).compileComponents();
   });
 
-  it('renders the dashboard shell', () => {
+  function holding(symbol: string, quantity = 1): CalculatedHolding {
+    return {
+      symbol,
+      assetType: 'Equity',
+      quantity,
+      averageCost: 100,
+      marketPrice: 110,
+      marketValue: quantity * 110,
+      profitLoss: quantity * 10,
+      returnPercentage: 10,
+      allocationPercentage: quantity
+    };
+  }
+
+  function loadHoldings(holdings: CalculatedHolding[]): void {
+    TestBed.inject(Store).dispatch(calculatePortfolioSuccess({
+      portfolio: {
+        grossExposure: holdings.reduce((sum, item) => sum + item.marketValue, 0),
+        netMarketValue: holdings.reduce((sum, item) => sum + item.marketValue, 0),
+        investedValue: holdings.reduce((sum, item) => sum + item.averageCost * item.quantity, 0),
+        profitLoss: holdings.reduce((sum, item) => sum + item.profitLoss, 0),
+        returnPercentage: 10,
+        holdings
+      }
+    }));
+  }
+
+  function syntheticBroker(
+    connectionStatus: BrokerDescriptor['connectionStatus'] = 'CONNECTED'
+  ): BrokerDescriptor {
+    return {
+      id: 'UPSTOX',
+      displayName: 'Upstox',
+      authMethod: 'UPSTOX_OAUTH2',
+      capabilities: ['ACCOUNT', 'HOLDINGS', 'POSITIONS'],
+      connectionStatus
+    };
+  }
+
+  function loadSyntheticBroker(
+    connectionStatus: BrokerDescriptor['connectionStatus'] = 'CONNECTED'
+  ): void {
+    TestBed.inject(Store).dispatch(loadBrokersSuccess({
+      brokers: [syntheticBroker(connectionStatus)]
+    }));
+  }
+
+  it('renders the Portfolio guidance, safe broker selection, and disabled connection action', () => {
     const fixture = TestBed.createComponent(DashboardComponent);
     fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).toContain('Portfolio Dashboard');
+    const store = TestBed.inject(Store);
+    store.dispatch(loadBrokersSuccess({
+      brokers: [{
+        id: 'UPSTOX',
+        displayName: 'Upstox',
+        authMethod: 'UPSTOX_OAUTH2',
+        capabilities: ['ACCOUNT', 'HOLDINGS', 'POSITIONS'],
+        connectionStatus: 'DISCONNECTED'
+      }]
+    }));
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    expect(page.textContent).toContain('Connect a broker to load your portfolio');
+
+    const brokerSelect = page.querySelector('select') as HTMLSelectElement;
+    expect(brokerSelect.value).toBe('UPSTOX');
+    expect(page.textContent).toContain('Credential configuration is not exposed');
+    expect(page.textContent).toContain('Upstox OAuth authorization and token exchange are disabled');
+    expect(page.querySelectorAll('.broker-credential-field')).toHaveLength(2);
+    expect(Array.from(page.querySelectorAll<HTMLInputElement>('.broker-credential-field input'))
+      .every(input => input.disabled && input.value === '')).toBe(true);
+    expect(page.textContent).toContain('Create an API app and copy its API key.');
+    expect(page.querySelector('a[href="https://upstox.com/developer/api-documentation/authentication/"]'))
+      .not.toBeNull();
+
+    const connectButton = Array.from(page.querySelectorAll('button'))
+      .find(button => button.textContent?.includes('Connect with Upstox'));
+    expect(connectButton?.disabled).toBe(true);
+    expect(connectButton?.textContent?.trim()).toBe('Connect with Upstox');
+    expect(page.textContent).toContain('disconnected');
+    expect(page.querySelector('main.dashboard')?.getAttribute('data-presentation-state')).toBe('disconnected');
+    expect(page.querySelector('.metric-grid')).toBeNull();
+    expect(page.querySelector('.holdings-tabs')).toBeNull();
+  });
+
+  it('keeps Angel One credential sign-in disabled and uses the reference button label', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    const store = TestBed.inject(Store);
+    store.dispatch(loadBrokersSuccess({
+      brokers: [{
+        id: 'ANGEL_ONE',
+        displayName: 'Angel One',
+        authMethod: 'ANGEL_ONE_CREDENTIAL_TOTP',
+        capabilities: ['ACCOUNT', 'HOLDINGS', 'POSITIONS'],
+        connectionStatus: 'NOT_CONFIGURED'
+      }]
+    }));
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    expect(page.textContent).toContain('This broker is not configured in the backend.');
+    expect(page.textContent).toContain('Angel One credential and TOTP sign-in are disabled');
+    expect(page.querySelectorAll('.broker-credential-field')).toHaveLength(4);
+    expect(page.textContent).toContain('Use the authenticator secret from your Angel One TOTP setup, not a current 6-digit code.');
+    expect(page.querySelector('a[href="https://www.angelone.in/support"]')).not.toBeNull();
+    expect(Array.from(page.querySelectorAll<HTMLInputElement>('.broker-credential-field input'))
+      .every(input => input.disabled && input.value === '')).toBe(true);
+
+    const connectButton = Array.from(page.querySelectorAll('button'))
+      .find(button => button.textContent?.includes('Connect with Angel One'));
+    expect(connectButton?.textContent?.trim()).toBe('Connect with Angel One →');
+    expect(connectButton?.disabled).toBe(true);
+  });
+
+  it('renders the connected-empty fixture with metrics, empty tabs, and disabled actions', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    expect(page.querySelector('main.dashboard')?.getAttribute('data-presentation-state')).toBe('connected-empty');
+    expect(page.textContent).toContain('Upstox connected');
+    expect(page.querySelectorAll('app-metric-card')).toHaveLength(4);
+    expect(page.textContent).toContain('No equity holdings were returned by the connected broker.');
+    expect(page.querySelector('.oauth-guidance')).toBeNull();
+    expect(page.querySelector('#portfolio-broker')).toBeNull();
+    expect(page.querySelector('button[aria-label="Disconnect this broker and connect another account"]')?.hasAttribute('disabled')).toBe(true);
+    expect(Array.from(page.querySelectorAll('button')).filter(button =>
+      button.textContent?.includes('Refresh') || button.textContent?.includes('Disconnect')
+    ).every(button => button.disabled)).toBe(true);
+    expect(page.querySelector('.broker-status-grid input[role="switch"][disabled]')).not.toBeNull();
+    expect(page.querySelector('button[aria-describedby="broker-auth-guidance"]')).toBeNull();
+    expect((page.querySelector('button[title*="full-portfolio AI review"]') as HTMLButtonElement).disabled).toBe(true);
+    expect(page.querySelector('.holdings-table')).toBeNull();
+  });
+
+  it('shows broker-specific sync diagnostics and only calls data stale when a prior sync exists', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    const page = fixture.nativeElement as HTMLElement;
+    const result = {
+      broker: 'UPSTOX' as const,
+      availableCash: null,
+      holdings: {
+        grossExposure: 0,
+        netMarketValue: 0,
+        investedValue: 0,
+        profitLoss: 0,
+        returnPercentage: 0,
+        holdings: []
+      },
+      positions: {
+        grossExposure: 0,
+        netMarketValue: 0,
+        investedValue: 0,
+        profitLoss: 0,
+        returnPercentage: 0,
+        holdings: []
+      },
+      fetchedAt: '2026-12-13T04:30:00Z'
+    };
+    const store = TestBed.inject(Store);
+
+    store.dispatch(brokersFailure({ message: 'Broker catalogue unavailable' }));
+    fixture.detectChanges();
+    expect(page.querySelector('.refresh-diagnostics')).toBeNull();
+
+    store.dispatch(syncBrokerFailure({
+      broker: 'UPSTOX',
+      message: 'HTTP 503: temporary synchronization failure'
+    }));
+    fixture.detectChanges();
+    expect(page.textContent).toContain('Broker data could not be synchronized.');
+    expect(page.querySelector('.refresh-diagnostics')).not.toBeNull();
+    expect(page.textContent).toContain('HTTP 503: temporary synchronization failure');
+    expect(page.textContent).not.toContain('showing the last successful data');
+
+    store.dispatch(syncBrokerSuccess({ result }));
+    store.dispatch(syncBrokerFailure({
+      broker: 'UPSTOX',
+      message: 'HTTP 503: temporary synchronization failure'
+    }));
+    fixture.detectChanges();
+    expect(page.textContent).toContain('showing the last successful data');
+  });
+
+  it('shows server-calculated metrics and filters saved holdings through reference tabs', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    const store = TestBed.inject(Store);
+    loadSyntheticBroker();
+    store.dispatch(calculatePortfolioSuccess({
+      portfolio: {
+        grossExposure: 1000,
+        netMarketValue: 1000,
+        investedValue: 900,
+        profitLoss: 100,
+        returnPercentage: 11.11,
+        holdings: [
+          {
+            symbol: 'ABC',
+            assetType: 'Equity',
+            quantity: 5,
+            averageCost: 100,
+            marketPrice: 120,
+            marketValue: 600,
+            profitLoss: 100,
+            returnPercentage: 20,
+            allocationPercentage: 60
+          },
+          {
+            symbol: 'FUND-A',
+            assetType: 'Mutual fund',
+            quantity: 4,
+            averageCost: 75,
+            marketPrice: 100,
+            marketValue: 400,
+            profitLoss: 100,
+            returnPercentage: 33.33,
+            allocationPercentage: 40
+          }
+        ]
+      }
+    }));
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    const tabs = Array.from(page.querySelectorAll('[role="tab"]'));
+    expect(tabs.map(tab => tab.textContent?.trim())).toEqual([
+      'Equities · 60.0%',
+      'Trading · 0.0%',
+      'Mutual Funds · 40.0%',
+      'F&O · —'
+    ]);
+    expect(page.textContent).toContain('₹900.00');
+    expect(page.textContent).toContain('₹100.00');
+    expect(page.textContent).toContain('ABC');
+
+    (tabs[2] as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(page.textContent).toContain('FUND-A');
+    expect(page.textContent).not.toContain('ABC');
+    expect(page.querySelector('main.dashboard')?.getAttribute('data-presentation-state')).toBe('connected-holdings');
+    const thesisButton = page.querySelector('button[title*="full-portfolio AI review"]') as HTMLButtonElement;
+    expect(thesisButton.disabled).toBe(false);
+    thesisButton.click();
+    fixture.detectChanges();
+    expect(page.textContent).toContain('AI analysis is disabled in this environment. No provider request was sent.');
+  });
+
+  it('renders GGHP equity columns and filters, sorts, and paginates saved holdings', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    loadHoldings(Array.from({ length: 12 }, (_, index) =>
+      holding(`STOCK-${String(index + 1).padStart(2, '0')}`, index + 1)
+    ));
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    expect(page.textContent).toContain('TICKER');
+    expect(page.textContent).toContain('WEIGHT %');
+    expect(page.textContent).toContain('AI REVIEW');
+    expect(page.querySelectorAll('.holdings-table tbody tr')).toHaveLength(10);
+
+    (page.querySelector('button[aria-label="Sort by TICKER"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(page.querySelector('.holdings-table tbody tr')?.textContent).toContain('STOCK-12');
+
+    (Array.from(page.querySelectorAll('button'))
+      .find(button => button.textContent?.trim() === 'Next') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(page.querySelector('.holdings-table tbody tr')?.textContent).toContain('STOCK-02');
+
+    const tickerFilter = page.querySelector('input[aria-label="Filter TICKER"]') as HTMLInputElement;
+    tickerFilter.value = 'stock-1';
+    tickerFilter.dispatchEvent(new Event('input', { bubbles: true }));
+    fixture.detectChanges();
+    expect(page.textContent).toContain('STOCK-10');
+    expect(page.textContent).toContain('STOCK-11');
+    expect(page.textContent).not.toContain('STOCK-02');
+    expect(page.textContent).toContain('Showing 1–3 of 3');
+  });
+
+  it('expands a holding into source-matched detail tabs without changing row selection', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    loadHoldings([holding('ABC', 5)]);
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    const expand = page.querySelector(
+      'button[aria-label="Expand details for ABC"]'
+    ) as HTMLButtonElement;
+    expand.click();
+    fixture.detectChanges();
+
+    expect(expand.getAttribute('aria-expanded')).toBe('true');
+    expect(page.querySelector('[role="region"][aria-label="Details for ABC"]')).not.toBeNull();
+    expect(page.querySelector<HTMLInputElement>('input[aria-label="Select ABC"]')?.checked)
+      .toBe(false);
+    expect(page.textContent).toContain('Position & Risk');
+    expect(page.textContent).toContain('Technicals & Gate');
+    expect(page.textContent).toContain('Fundamentals');
+    expect(page.textContent).toContain('Options & News');
+    expect(page.textContent).toContain('Market Value');
+    expect(page.textContent).toContain('₹550.00');
+    expect(page.textContent).toContain('Research and enrichment fields are unavailable');
+
+    const fundamentals = Array.from(page.querySelectorAll('[role="tab"]'))
+      .find(tab => tab.textContent?.trim() === 'Fundamentals') as HTMLButtonElement;
+    fundamentals.click();
+    fixture.detectChanges();
+    expect(fundamentals.getAttribute('aria-selected')).toBe('true');
+    expect(page.textContent).toContain('Piotroski F-Score');
+    expect(page.textContent).toContain('Promoter Pledging %');
+
+    const collapse = page.querySelector(
+      'button[aria-label="Collapse details for ABC"]'
+    ) as HTMLButtonElement;
+    collapse.click();
+    fixture.detectChanges();
+    expect(page.querySelector('[role="region"][aria-label="Details for ABC"]')).toBeNull();
+  });
+
+  it('adds selected equity holdings to Cart and reports research-only feedback', async () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    const selected = holding('ABC', 5);
+    loadHoldings([selected]);
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    (page.querySelector('input[aria-label="Select ABC"]') as HTMLInputElement).click();
+    fixture.detectChanges();
+    const addButton = Array.from(page.querySelectorAll('button'))
+      .find(button => button.textContent?.includes('Add to cart')) as HTMLButtonElement;
+    expect(addButton.disabled).toBe(false);
+    addButton.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(addPortfolioHoldings).toHaveBeenCalledWith([selected]);
+    expect(page.textContent).toContain('1 holding added to Cart as research-only rows.');
+  });
+
+  it('exports filtered table values with CSV quoting and leaves unavailable metrics blank', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    loadHoldings([holding('ABC,"DEF')]);
+    fixture.detectChanges();
+
+    const csv = fixture.componentInstance.portfolioCsv();
+    expect(csv).toContain('"ABC,""DEF"');
+    expect(csv.split('\r\n')[0]).toContain('"TICKER"');
+    expect(csv).toMatch(/"ABC,""DEF","Not rated","1","10","10","","",""/);
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Portfolio AI Thesis');
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Portfolio AI Thesis');
+
+    loadHoldings([holding('=1+1')]);
+    fixture.detectChanges();
+    expect(fixture.componentInstance.portfolioCsv()).toContain(`"'=1+1"`);
+  });
+
+  it('falls back to document copy when clipboard access is denied', async () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    loadHoldings([holding('ABC')]);
+    fixture.detectChanges();
+
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const originalExecCommand = Object.getOwnPropertyDescriptor(document, 'execCommand');
+    const writeText = vi.fn().mockRejectedValue(new Error('Clipboard permission denied.'));
+    const execCommand = vi.fn().mockReturnValue(true);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText }
+    });
+    Object.defineProperty(document, 'execCommand', {
+      configurable: true,
+      value: execCommand
+    });
+
+    try {
+      await fixture.componentInstance.copyPortfolioPage();
+      fixture.detectChanges();
+
+      expect(writeText).toHaveBeenCalledWith(expect.stringContaining('ABC'));
+      expect(execCommand).toHaveBeenCalledWith('copy');
+      expect((fixture.nativeElement as HTMLElement).textContent)
+        .toContain('Current portfolio page copied.');
+      expect(document.querySelector('textarea')).toBeNull();
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, 'clipboard', originalClipboard);
+      } else {
+        Reflect.deleteProperty(navigator, 'clipboard');
+      }
+      if (originalExecCommand) {
+        Object.defineProperty(document, 'execCommand', originalExecCommand);
+      } else {
+        Reflect.deleteProperty(document, 'execCommand');
+      }
+    }
+  });
+
+  it('downloads the filtered portfolio CSV with a UTF-8 BOM', async () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    loadHoldings([holding('ABC')]);
+    fixture.detectChanges();
+
+    const originalCreateObjectUrl = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
+    const originalRevokeObjectUrl = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL');
+    const originalAnchorClick = Object.getOwnPropertyDescriptor(
+      HTMLAnchorElement.prototype,
+      'click'
+    );
+    const exportedBlobs: Blob[] = [];
+    const createObjectUrl = vi.fn((blob: Blob) => {
+      exportedBlobs.push(blob);
+      return 'blob:portfolio';
+    });
+    const revokeObjectUrl = vi.fn();
+    const click = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      value: createObjectUrl
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      value: revokeObjectUrl
+    });
+    Object.defineProperty(HTMLAnchorElement.prototype, 'click', {
+      configurable: true,
+      value: click
+    });
+
+    try {
+      fixture.componentInstance.downloadPortfolioCsv();
+
+      expect(createObjectUrl).toHaveBeenCalledOnce();
+      expect(click).toHaveBeenCalledOnce();
+      expect(revokeObjectUrl).toHaveBeenCalledWith('blob:portfolio');
+      const exportedBlob = exportedBlobs[0];
+      if (!exportedBlob) {
+        throw new Error('The portfolio CSV blob was not created.');
+      }
+      const bytes = new Uint8Array(await exportedBlob.arrayBuffer());
+      expect(Array.from(bytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+      expect(new TextDecoder().decode(bytes.slice(3))).toContain('"ABC"');
+    } finally {
+      if (originalCreateObjectUrl) {
+        Object.defineProperty(URL, 'createObjectURL', originalCreateObjectUrl);
+      } else {
+        Reflect.deleteProperty(URL, 'createObjectURL');
+      }
+      if (originalRevokeObjectUrl) {
+        Object.defineProperty(URL, 'revokeObjectURL', originalRevokeObjectUrl);
+      } else {
+        Reflect.deleteProperty(URL, 'revokeObjectURL');
+      }
+      if (originalAnchorClick) {
+        Object.defineProperty(
+          HTMLAnchorElement.prototype,
+          'click',
+          originalAnchorClick
+        );
+      } else {
+        Reflect.deleteProperty(HTMLAnchorElement.prototype, 'click');
+      }
+    }
   });
 });

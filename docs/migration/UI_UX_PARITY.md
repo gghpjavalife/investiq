@@ -1,0 +1,519 @@
+# GGHP to InvestIQ UI/UX Parity
+
+## Status and evidence
+
+**Overall status: PARTIAL.** This is a source-based parity baseline with
+shell and Portfolio state-layout work; it is not evidence of full screen
+parity.
+
+The Python reference was inspected read-only. Evidence includes `README.md`,
+`AUDIT.md`, `app.py`, `src/application/dashboard.py`,
+`src/core/constants.py`, shared UI helpers, and the Home, Cart, Equities,
+Analysis, and Settings UI modules. Python was not launched. No `.env` or
+credential contents, production databases, browser databases, or external
+services were accessed.
+
+The Python application was not launched because its broker authentication,
+remote market-data and AI requests, notifications, and order-placement
+actions cannot be guaranteed side-effect-free. No GGHP reference screenshots
+were available. InvestIQ has been captured in fresh Playwright contexts at
+1440x900 and 390x844. Generated screenshots use a visible synthetic-fixture
+watermark and mocked loopback API responses; the local image files are
+intentionally excluded from Git as generated artifacts. Comparison against
+GGHP images remains **BLOCKED**; no screen is marked PASS without reference
+evidence.
+
+The implementation priority supplied with the task ended after
+“Portfolio / Positions / Explore /”. This checkpoint implements the shell
+and records the remaining gaps; it does not initialize new application
+features or infer a missing priority order.
+
+## Reference shell and design inventory
+
+The source composition root is `src/application/dashboard.py`. It renders the
+shared header, a bordered workspace, conditional page content, and the footer.
+The header and footer are defined in `src/ui/header.py`,
+`src/ui/footer.py`, and `src/ui/helpers.py`.
+
+| Area | Python reference evidence | InvestIQ current behavior | Status |
+| --- | --- | --- | --- |
+| Brand | GGHP shield, “GGHP”, “Governed Growth & Hedged Portfolios”, “Governed multi-broker portfolio companion”, and green LIVE badge from `ui/helpers.py` | Shell now uses the same copy and a responsive shield/brand lockup. The SVG/icon treatment and animation have not been compared in a browser. | PARTIAL |
+| Header actions | User settings action; AI insights and JEV guardrails badges with explanatory popovers; optional sidebar Sign out when login is required | Settings routes to the existing preferences page; AI/JEV explanatory disclosures are present; auth status and existing OIDC sign-in/out actions remain visible in the header. Settings is not the reference modal. | PARTIAL |
+| Primary navigation | Segmented Portfolio, Positions, Explore, Cart controls; Cart label includes a count when non-empty | The four primary labels and selected-state styling are present; Cart displays its account-scoped count only when non-empty. An additional-workspaces disclosure preserves access to Angular-only routes and is not in the reference. | PARTIAL |
+| Explore navigation | Equities, Debts, F&O, Mutual Funds subtabs, shown only while Explore is selected | The same labels are present. Debts and F&O show the reference “Coming soon.” state; existing Angular Mutual Funds behavior is retained. | PARTIAL |
+| Theme | `.streamlit/config.toml` selects a light base, while `gold_theme_css()` sets the app surface to `#0B1220`, gold to `#C9A227` / `#E6B800`, and soft gold to `rgba(201,162,39,.16)`. The content width is 1260px. | Global Angular Material surface tokens and the shell use those source values. Component-level differences and screenshot comparison are not yet verified. | PARTIAL |
+| Layout | Gold-bordered, 14px-radius header/workspace panels; main content max-width 1260px; responsive adjustments near 900px and 640px | Matching shell dimensions and breakpoints are implemented. Angular feature pages still have independently styled content. | PARTIAL |
+| Footer | “GGHP · Private session” and “Informational only; not investment advice.” | Both captions are present in the workspace footer. | PARTIAL |
+
+Reference details to preserve during later work:
+
+- The main background is a radial gold glow over `#0B1220`; primary bordered
+  panels use a gold border and a dark vertical gradient.
+- The main content is 1260px maximum width, with 4rem top padding, 2.4rem
+  bottom padding, 1.25rem side padding at the 900px breakpoint, and narrower
+  padding at 640px.
+- Main navigation controls are 48px high and Explore subtabs are 44px high.
+  Their border, selected, hover, and focus colors are defined in
+  `_render_header_tabs()` in `dashboard.py`.
+- Brand typography, icon colors, card borders, responsive behavior, and
+  reduced-motion behavior are in `gold_theme_css()` and
+  `brand_lockup_html()` in `ui/helpers.py`.
+- The Angular shell uses inline SVGs instead of the reference Material
+  Symbols font. This is a known visual approximation, not exact icon parity.
+
+## Screen and workflow inventory
+
+### Portfolio / Home
+
+- **Python reference:** `src/application/dashboard.py` (`_show_workspace`,
+  `_render_workspace_account_context`) and `src/features/home/workspace.py`.
+- **Verified conditional hierarchy:** `_show_login` renders the shared header,
+  workspace navigation, broker connection content, and footer without the
+  Portfolio metrics or holdings tabs. `_show_workspace` renders account
+  context, then `render_home_workspace`, then the footer; the connected home
+  workspace places summary metrics before the thesis action and allocation
+  tabs. Angular now follows these separate disconnected and connected trees.
+- **Expected layout and controls:** In the connected state, a broker status
+  badge, optional signed-in profile name, Auto toggle, Refresh button, and
+  disconnect/switch-account action appear above sync timestamps and
+  conditional refresh diagnostics. Four metrics follow: Invested, Total
+  portfolio, Available cash, and Combined P&L. Holdings use tabs for
+  Equities, Trading, Mutual Funds, and F&O; the tab labels include allocation
+  percentages.
+- **Conditional states:** Disconnected broker notice; empty equity/trading/
+  funds messages; unsupported/unclassified F&O message; missing or failed
+  refresh data; cached/last-successful values; and, when there are holdings or
+  cash, the Portfolio AI Thesis action. A thesis can show portfolio health,
+  top-three concentration, cash deployment, sector exposure, and an action
+  plan; “Add Suggested Rebalance Orders to Cart” stages suggestions only.
+- **Angular current:** `/dashboard` is the Portfolio workspace. It uses the
+  existing broker catalogue and defaults to its first broker without starting
+  authentication. The broker status and provider-specific authorization
+  method come from the backend catalogue; the page does not infer credential
+  readiness. Disabled, blank broker-specific fields now have the source-matched
+  “Why this field is needed and how to get it” help disclosure and official
+  documentation link. Connect remains disabled, and the page explains that it
+  neither collects credentials nor receives OAuth tokens. In a
+  backend-reported connected state, it hides broker selection and renders
+  disabled Auto, Refresh, and Disconnect controls. Invested value and
+  combined P&L use existing server-calculated saved-holding data; total
+  portfolio remains “Not synced” rather than being inferred, and available
+  cash appears only from an existing broker sync result. Four holdings tabs
+  show allocation and safe empty/unsupported
+  states. The Equity table uses the GGHP Home labels (`TICKER`, `ACTION`,
+  `WEIGHT %`, `P&L`, `RETURN %`, `1D %`, `1M %`, `3M %`, `LTP`, `AVG COST`,
+  `MKT VALUE`, `HORIZON`, `TECH SCORE`, `GATE WHY`, `AI REVIEW`). Trading and
+  Mutual Fund tabs use their own reference column labels. Data absent from the
+  saved-holdings contract is rendered as unavailable in the UI and is not
+  inferred.
+- **Interactions implemented:** Search and numeric min/max column filters,
+  sortable supported columns, row selection, 10/25/50/100 pagination, Copy
+  page, and Download CSV for filtered rows. Copy uses the browser clipboard
+  with a document-copy fallback; CSV downloads carry a UTF-8 BOM and retain
+  formula-injection protection. Rows expand into the Python Home detail
+  categories: Position & Risk, Technicals & Gate, Fundamentals, and Options &
+  News. Only saved/calculated fields are populated; unsupported research data
+  is explicitly unavailable rather than fetched or inferred. Add to cart
+  writes selected Equity or Trading holdings as research-only snapshots
+  through the existing account-scoped
+  `ResearchWorkspaceService`/`PERSONAL_DATA_STORE`; new rows start at quantity
+  zero and existing Cart quantities are preserved on refresh. Unsupported
+  asset types are skipped. Portfolio AI Thesis has an explicit unavailable
+  state and does not call an AI provider. Connected broker diagnostics display
+  only existing NgRx broker state; sync errors are scoped by broker and shown
+  separately from broker-catalogue errors. The page does not initiate sync.
+- **Control-level implementation and evidence:**
+
+  | Control | Safe Angular behavior | Python evidence | Verification | Remaining blocker |
+  | --- | --- | --- | --- | --- |
+  | Broker selection and credential guidance | Broker-specific fields/status messages are selected from the existing broker catalogue and auth method. Inputs remain blank and disabled; source-matched “why/how” guidance and official links are disclosed without opening them automatically. | `src/application/dashboard.py::_render_broker_connection` and `_render_broker_credential_field`; `BROKER_FIELD_GUIDES` | Dashboard tests cover Upstox and Angel One field labels, help copy/links, status, and disabled blank inputs. | Backend catalogue does not expose credential readiness or validation results; actual credential validation and OAuth must remain in User settings/backend. |
+  | Connected account, Auto, Refresh, Disconnect | Status and last-sync timestamp render from existing NgRx state. Refresh, Auto, and Disconnect remain disabled. Sync errors are keyed by broker, and stale-data wording appears only when a previous successful result exists; catalogue errors are not mislabeled as refresh errors. | `src/application/dashboard.py::_render_workspace_account_context`, `_request_broker_refresh`, `_polling_sequence` | Dashboard/reducer tests verify disabled controls, scoped error diagnostics, retry clearing, and stale wording only with a cached result. | Starting broker sync/authentication or disconnecting would contact/change a live broker session; per-feed diagnostics are not in the current API response. |
+  | Metrics | Invested and Combined P&L use the existing server-calculated saved-holdings summary. Cash is shown only from an existing broker sync result; total portfolio remains unavailable rather than mixing unrelated local and broker data. | `src/features/portfolio/metrics.py::calculate_allocation`, `src/features/home/workspace.py::render_home_dashboard` | Dashboard fixture tests verify server-calculated values and “Not synced” states. | Angular has no single response combining broker holdings, mutual funds, and cash into the authoritative total; do not recalculate it in the browser. |
+  | Portfolio AI Thesis | The action explains that provider calls are disabled and sends no AI request. | `src/features/home/workspace.py::_render_portfolio_thesis_result` and the Home thesis callback | Dashboard test asserts the unavailable feedback and no provider request. | Thesis content/action plan requires the Python AI service and configured provider; not safe to invoke here. |
+  | Holdings tabs and row expansion | Equity, Trading, Mutual Funds, and F&O states are retained. Expanded rows expose the four source-matched detail tabs and render only fields in the current saved/calculated contract. | `src/features/home/workspace.py::_render_home_holdings_content`; `src/features/analysis/holdings.py::_set_home_holding_tabs`; `src/features/equities/scan_table.py::detail` | Dashboard test verifies expansion, detail tabs, available market value, unavailable research fields, and row selection remains independent. Playwright verified expand/tab interactions. | Technical indicators, gate rationale, fundamentals, analyst consensus, news, and AI review are absent from the Portfolio API/IndexedDB contract. |
+  | Selection and Cart | Per-row/select-all checkboxes feed the existing research-only Cart service; order execution is not available. | `src/features/equities/scan_table.py` row-selection and `add_to_cart` callbacks | Dashboard and Playwright fixtures verified selection and one research-only Cart write. | Live order staging/submission remains out of scope; non-equity rows are skipped. |
+  | Filtering, sorting, pagination | Text/numeric filters, supported-column sorting, and 10/25/50/100 page sizes operate on the current tab. | `src/features/equities/scan_table.py` table filter/sort/pager handlers | Existing Dashboard tests cover filtering, sorting, pagination; Playwright checked ticker filtering and paging. | Research-only fields cannot be sorted/filtered when the API does not provide their values. |
+  | Copy and CSV | Copy uses current-page rows; CSV uses filtered rows, formula-safe cells, and UTF-8 BOM. Clipboard failure reports an error if both browser and document paths fail. | `src/features/equities/scan_table.py` `copy` and `csv` handlers | Dashboard tests cover clipboard fallback and BOM; Playwright verified clipboard feedback and downloaded CSV contents. | Browser permission policy can still deny clipboard access; UI surfaces this failure. |
+  | Loading, empty, error, stale | Existing NgRx loading/error states, empty tab messages, stale saved-holdings message, and broker-specific sync diagnostics remain visible. | `src/application/dashboard.py::_polling_sequence` and `_render_workspace_account_context` | Dashboard state tests and mocked Playwright rendering cover disconnected/empty/holdings states; reducer tests cover sync failure/recovery. | Python's per-feed diagnostics and last-successful snapshots are richer than the current aggregate sync response. |
+- **Gaps:** Broker authentication, credential collection, refresh/disconnect,
+  provider-connected holdings and cash remain intentionally unavailable.
+  Research-only columns such as daily/monthly performance, technical scores,
+  gate reasons, AI review, fund identifiers and NAV dates are absent from the
+  Angular saved-holdings contract and are shown as unavailable, not fabricated.
+  The Portfolio AI Thesis, connected profile, and per-feed refresh diagnostics
+  require safe backend/provider implementations; the API currently returns
+  only an aggregate sync result. Disconnected rendering now omits
+  connected-only metrics, thesis action, and holdings tabs. Connected
+  empty rendering includes account controls, four metrics, thesis action, tabs,
+  and the source-matched empty message. Connected holdings rendering adds the
+  saved-holdings table, row expansion, and source-matched detail category tabs.
+- **Portfolio integration configuration and readiness:**
+
+  | GGHP setting/contract | Verified Python use | InvestIQ mapping and status |
+  | --- | --- | --- |
+  | Upstox, Zerodha, Angel One, Dhan credential fields | Per-user broker credentials are collected in User settings and saved only with explicit sensitive-storage consent (`ui/user_settings.py`, `services/user_settings.py`). They are not read from a general broker environment-variable set. | No Angular credential-entry/persistence contract. A local-only, opt-in AES-256-GCM `BrokerCredentialVault` now persists opaque credential fields by owner and broker in a dedicated SQLite file; no REST endpoint returns stored values. Python values were not read or copied. |
+  | `UPSTOX_REDIRECT_URI` | Configures the Upstox OAuth callback (`core/config.py`); API key/secret are supplied to its adapter separately. | Java emits a fixed callback path, has no configured provider client credentials, and explicitly defers token exchange. No mapping is active. |
+  | `OAUTH_CREDENTIAL_ENCRYPTION_KEY`, `WEALTH_HOME_OAUTH_DB`, `WEALTH_HOME_DB_ENCRYPTION_KEY` | Protect Python-owned OAuth/user-settings storage (`core/config.py`, `security/credentials.py`, `services/database.py`). | Not reused or migrated. InvestIQ's local-only vault uses its separate `INVESTIQ_BROKER_VAULT_KEY_BASE64`; key provisioning and loss implications are documented in [Security foundation](../architecture/SECURITY_FOUNDATION.md). |
+  | `UPSTOX_ANALYTICS_TOKEN` | Separate Upstox market-data/enrichment token used by scanner and background data services; it is not the broker account OAuth token. | No live provider is registered for Portfolio enrichment. Do not substitute it for broker authentication. |
+  | `DYNAMIC_BROKER_ALLOWED_HOSTS` | Operator allowlist for custom broker hosts (`core/config.py` and dynamic broker adapter). | Java has a URI/path validation policy but no enabled custom-broker client or deployed operator allowlist. |
+  | `GEMINI_API_KEY` and per-user AI provider configuration | GGHP Portfolio Thesis uses Gemini and user/provider configuration (`features/home/workspace.py`, `ui/user_settings.py`). | InvestIQ registers only its fixture AI provider; no live Portfolio Thesis client/configuration is active. No key was read or used. |
+  | `TURSO_PRIMARY_DB_URL`, `TURSO_AUTH_TOKEN` | Python shared market-data persistence settings (`core/config.py`, `services/cloud.py`); not the source for browser-local personal holdings. | InvestIQ uses in-memory H2 for backend tests/development. Remote Turso + JPA remains blocked per [Turso compatibility](../architecture/TURSO_JPA_COMPATIBILITY.md); personal holdings remain in IndexedDB. |
+
+  The current process environment was checked by variable name only: no
+  expected broker, encryption-key, `UPSTOX_ANALYTICS_TOKEN`, `GEMINI_API_KEY`,
+  or Turso configuration was present. Values were not read. The vault is
+  disabled by default and fails startup if explicitly enabled without its
+  configured key. Live provider integration remains blocked: provider OAuth
+  client configuration and an authorized account token are unavailable, so
+  read-only holdings synchronization cannot be verified. Do not enable
+  `/connect` or `/sync` as though the vault alone constitutes integration.
+
+  The existing Java broker API remains a protected, owner-resolved boundary,
+  not a working integration: `BrokerOAuthService` creates and validates
+  single-use state but returns `ACCEPTED_EXCHANGE_DEFERRED`; the
+  local vault stores encrypted owner/broker credential records with expiry
+  metadata, but the OAuth service does not yet use it.
+  `DisabledBrokerReadOnlyClient.fetch` returns the explicit unavailable error.
+  The provider adapter classes normalize payloads but do not perform HTTP
+  requests. Consequently no token lifecycle, provider response, holdings
+  synchronization, or live diagnostic behavior was exercised.
+- **Synthetic screenshot evidence (local, not committed):** Fresh browser
+  contexts used a mocked local session, broker catalogue, and portfolio
+  calculation at 1440x900 and 390x844 for disconnected, connected-empty, and
+  connected-holdings states; no actual broker was contacted. The local images
+  carry the visible watermark “SYNTHETIC FIXTURE | NOT A REAL BROKER
+  CONNECTION” and are excluded from Git as generated artifacts. In each
+  viewport the document width stayed within the viewport; at 390px the
+  holdings table stays inside its horizontal-scroll container (334px viewport,
+  3240px table content).
+- **Visual / interaction validation:** Focused Dashboard tests pass
+  (13 tests across Dashboard and broker state); the full Angular suite passes
+  (28 files, 87 tests). Production build succeeds with a Dashboard component-
+  style budget warning (7.54 kB against a 4.00 kB maximum). `git diff --check`
+  passes. A custom Playwright
+  interaction run passed using a connected synthetic broker and saved-holdings
+  fixture; it verified filters, paging, row details, selection, research-only
+  Cart write, copy, and CSV download. All API responses were intercepted,
+  no broker operation or non-loopback request occurred, and the browser
+  reported no page errors. The local backend on port 8080 was not used. The
+  normal configured Playwright suite was not run because its web servers
+  require ports 8080 and 4200, both occupied by identified local InvestIQ
+  processes; neither was replaced or stopped. No GGHP reference screenshot
+  was available, so visual parity is not verified.
+- **Status:** PARTIAL.
+
+### Positions
+
+- **Python reference:** `src/application/dashboard.py`
+  (`_render_header_tabs`, `_render_asset_workspace`); the top-level Positions
+  selection maps to `AppTab.TRADES`, which currently displays “Coming soon.”
+- **Angular current:** `/trading` is an existing fixture-backed Trading
+  Research feature, not the reference placeholder.
+- **Gaps:** The current screen is functionally richer but is not the current
+  Python Positions workflow. Do not remove the Angular research feature; any
+  consolidation requires a separate product decision.
+- **Visual / interaction validation:** Not compared.
+- **Status:** PARTIAL.
+
+### Explore — Equities
+
+- **Python reference:** `src/application/dashboard.py`,
+  `src/features/equities/workspace.py`, `src/features/equities/scanner.py`,
+  `src/features/equities/pipeline.py`, and `src/features/equities/scan_table.py`.
+- **Expected layout and controls:** A disconnected-broker notice when
+  applicable; delayed-public-price/source disclosures; a stock-universe
+  selector for all NSE+BSE, NSE, BSE, portfolio holdings, or individual
+  stocks; a stock multi-select when the individual-stock choice is active;
+  Stage 0–4 controls with counts, status, timestamps, progress, and
+  availability rules; scanner results and conditional warnings.
+- **Stage 2 controls:** An edit popover contains On toggles and thresholds
+  for minimum price, maximum spread, minimum daily volume, minimum ADX,
+  maximum choppiness, minimum Piotroski score, minimum Altman Z-score, and
+  maximum promoter pledge. A required-history-bars control and explanatory
+  automatic short-/long-term classification rules are also shown.
+- **Table and conditional content:** The custom table supports sorting,
+  paging, selected rows, column filters, presets, row selection/detail
+  enrichment, refresh, and add-to-cart events. Conditional content includes
+  cache freshness, missing provider/snapshot messages, Stage failures,
+  market-regime notices, missing-data warnings, selected-stock options/news/
+  analyst details, AI thesis actions, and a high-confidence shortlist with
+  cart selection.
+- **Angular current:** `/equities` has a scanner action, Stage 0–4 action,
+  basic stage status, a results table, and Watchlist/Add to cart controls.
+- **Gaps:** The Python universe and filter controls, configurable gates,
+  table presets/column filters/pagination, detailed row enrichment, progress
+  and failure states, and shortlist actions are not all represented by the
+  current Angular view. Exact labels, ordering, table columns, and responsive
+  behavior require side-by-side validation.
+- **Status:** PARTIAL.
+
+### Explore — Debts and F&O
+
+- **Python reference:** `src/application/dashboard.py`
+  (`_render_asset_workspace`) displays “Coming soon.” for both selections.
+- **Angular current:** New `/debts` and `/derivatives` routes share a minimal
+  “Coming soon.” component; the Risk route remains separate and is not
+  relabelled as F&O.
+- **Gaps:** No visual comparison; the new message is only source-level
+  behavior parity.
+- **Status:** PARTIAL.
+
+### Explore — Mutual Funds and Home Mutual Funds tab
+
+- **Python reference:** The Explore Mutual Funds selection currently displays
+  “Coming soon.”; the Home holdings tab can show broker-reported fund rows or
+  an empty/import guidance message, with invested/current value, P&L, return,
+  allocation, and “Not rated” fields.
+- **Angular current:** `/mutual-funds` supports local manual holdings and
+  valuation.
+- **Gaps:** Angular adds functionality not present in the current Explore
+  route; parity for the Home summary/table/empty states is not established.
+  Retain the current Angular feature while documenting the route distinction.
+- **Status:** PARTIAL.
+
+### Cart
+
+- **Python reference:** `src/features/cart/workspace.py`,
+  `src/features/cart/row.py`, and `src/features/equities/scan_table.py`.
+- **Expected layout and controls:** Empty message plus disabled Check out;
+  otherwise one compact row per item with name/signal, whole-share quantity
+  stepper, conditional percentage-of-holding stepper, estimate, view-details,
+  review, and remove controls. Invalid quantities show warnings. Totals appear
+  only when prices and currencies are usable and consistent. “Check out all”
+  opens a review-only summary and explicitly does not place orders or send
+  anything to a broker.
+- **Angular current:** `/watchlists-cart` supports local watchlists/cart,
+  quantities, estimates, remove/review actions, and IndexedDB persistence.
+- **Gaps:** The reference cart count is not shown in the main Cart tab. Row
+  density, two-stepper behavior, conditional details, warning wording, and
+  review presentation have not been compared. Angular persistence is
+  account-scoped and must not be replaced with Python session state.
+- **Status:** PARTIAL.
+
+### User settings
+
+- **Python reference:** `src/ui/user_settings.py`
+  (`_settings_dialog`, `render_user_settings`).
+- **Expected layout and controls:** Medium dialog; explanatory storage/error/
+  feedback text; Profile, Brokers, and AI providers tabs; profile name, email,
+  country code, ten-digit phone, validation and delivery guidance; broker
+  registry/configuration; AI provider/model configuration; sensitive-storage
+  consent and privacy warning; save action and success/error states.
+- **Angular current:** `/settings` contains local notification preference
+  checkboxes and save/error/loading states. It intentionally does not collect
+  contact details, broker tokens, or AI keys.
+- **Gaps:** Dialog and tabs, profile inputs/validation, broker and AI
+  configuration, consent workflow, and related states are absent. Do not
+  introduce browser-held OAuth tokens or persist secrets in NgRx/browser
+  storage to mimic the Python screen.
+- **Status:** PARTIAL.
+
+### Broker selection and connection
+
+- **Python reference:** `src/application/dashboard.py`
+  (`_render_broker_connection`, `_render_workspace_account_context`) and
+  `src/ui/user_settings.py`.
+- **Expected layout and controls:** When disconnected, broker-selection
+  dropdown, configured/missing-configuration messages, credential fields with
+  secret masking, callback URL guidance, credential review/save handoff,
+  broker-specific connect actions, OAuth callback/cancel/error states, and
+  pending/success states. Custom read-only broker connections have a
+  session-only bearer-token input. Connected state exposes status, refresh,
+  Auto, disconnect/switch, last-sync and diagnostics.
+- **Angular current:** `/brokers` presents capabilities/status and read-only
+  actions; it does not implement these broker connection workflows. Angular
+  OIDC is app authentication and is not a broker login.
+- **Gaps:** Broker selection, safe credential setup, broker OAuth flows,
+  callback/error states, connected Home controls, and provider-specific
+  behavior are not migrated. Any broker connection work requires synthetic
+  tests and separate explicit authorization; do not use live brokers for
+  parity validation.
+- **Status:** NOT IMPLEMENTED.
+
+### AI Insights and JEV guardrails
+
+- **Python reference:** `src/ui/header.py`, `src/application/dashboard.py`
+  (`_render_analysis_setup_dialog`, `_show_approved_trades`),
+  `src/features/analysis/panel.py`, and `src/features/home/workspace.py`.
+- **Expected controls and states:** Header AI/JEV badges and explanatory
+  popovers; provider/model/key setup dialog; analysis run/cancel/configuration
+  states; scoped or portfolio analyses; summary, time/provider/model,
+  strengths/warnings/suggestions, candidate table, selectable JEV rules,
+  evaluation log, approved-trade review, and no-candidate/error states.
+- **Angular current:** `/intelligence` uses fixtures; `/risk` performs a
+  deterministic assessment. Neither reproduces provider setup, real analysis
+  results, the Python audit log, or the portfolio thesis workflow.
+- **Gaps:** Provider setup and real model requests are absent by design in
+  this migration baseline. Do not call live AI services during UI parity
+  checks. JEV settings/rules and content need explicit workflow mapping.
+- **Status:** PARTIAL.
+
+### Risk alerts, Notifications, and Market Exit
+
+- **Python reference:** `src/application/dashboard.py` risk-monitoring path.
+  Market Exit warnings can appear conditionally for positions below the 3-ATR
+  boundary. Configured WhatsApp/email delivery may be attempted, and the
+  Market Exit action can place a live broker order.
+- **Angular current:** `/notifications` has a local preference/manual preview
+  flow; `/risk` has a deterministic assessment. No order placement is
+  available in Angular.
+- **Gaps:** Python alert delivery, high-water/ATR state, and actionable
+  Market Exit controls are not parity-tested. The Python order action is
+  safety-sensitive and was not launched or exercised. No notifications or
+  order actions may be enabled as part of this visual shell task.
+- **Status:** BLOCKED for runtime and interaction comparison; PARTIAL for
+  source-level UI inventory.
+
+### Market Data and other Angular-only routes
+
+- **Python reference:** No standalone Market Data screen was found in the
+  reviewed navigation. Market-data freshness/provider information is embedded
+  in scanner and connected-workspace states. The Python UI also has no
+  separate standalone watchlist page matching Angular's route.
+- **Angular current:** `/market-data`, `/portfolio`, `/watchlists-cart`, and
+  other feature routes remain available through the “Other InvestIQ
+  workspaces” disclosure.
+- **Gaps:** These are additional Angular workspaces without a one-to-one
+  Python screen. Their presence in the extra-route disclosure is a temporary
+  compatibility affordance, not a reference design element. Reconcile them
+  only after the remaining migration priorities are supplied.
+- **Status:** BLOCKED for direct screen parity where no Python screen exists.
+
+## Source-verified inventory and functional mapping
+
+This supplement records the routed and conditional UI found in the current
+Python source, plus its current InvestIQ counterpart. The Python entry point is
+`app.py` → `src/application/dashboard.py::main`; the workspace router is
+`_show_login()` / `_show_workspace()` and `_render_asset_workspace()`.
+`src/core/constants.py` defines the parent workspaces as Portfolio, Positions,
+Explore, and Cart; Explore has Equities, Debts, F&O, and Mutual Funds subtabs.
+`AppTab.HOME` is the internal name for Portfolio, and `AppTab.TRADES` is the
+internal name for Positions. The old navigation aliases in
+`LegacyAppNavigation` are compatibility mappings, not additional active
+screens.
+
+| Python surface / source | Controls, conditional UI, and state | InvestIQ mapping and evidence | Parity / missing behavior |
+| --- | --- | --- | --- |
+| **Application shell, auth, header, footer** — `src/application/dashboard.py::main`, `_show_login`, `_show_workspace`, `_render_header_tabs`; `src/ui/header.py`; `src/ui/footer.py`; `src/core/constants.py` | Optional sign-in page when `require_login` is enabled; otherwise a session login/workspace path. Header has brand, User settings, AI insights and JEV guardrails explanatory popovers, and optional sign-out. Four parent tabs; the four Explore subtabs appear only while Explore is selected. Cart count is derived from `stock_cart`. Footer has private-session and informational-only captions. Selected parent/subtab is held in `_app_navigation_control` / `_app_explore_navigation_control`; old navigation strings are normalized. | Angular shell preserves the four main workspaces and retains other feature routes separately. Browser authentication is the server-managed OIDC/BFF flow; Java exposes `/api/v1/auth/session` and `/csrf`. | **PARTIAL.** Shell copy and general structure exist; icon treatment, exact dimensions, responsive behavior, and disclosures are not fully image-compared. Python OIDC and Angular BFF are not interchangeable authentication implementations. |
+| **Portfolio / Home — disconnected** — `src/application/dashboard.py::_show_login`, `_render_broker_connection` | Introductory broker guidance; broker selector; missing/configuration notices; credential inputs (secret fields masked); field help popovers and broker setup links; “Review and save credentials”; disabled connect buttons until required values exist; callback URL and pending/error/cancel/success query-parameter states. Settings consent controls whether confidential values persist. State includes selected broker, credential form keys, pending OAuth fields, callback query parameters, and login error. | `/dashboard` contains provider selection and safe connection guidance. `/brokers` lists capabilities and connection status. Java `/api/v1/brokers` provides the broker catalogue and connect/callback/sync contracts; `DisabledBrokerReadOnlyClient` rejects account fetches in the current safe backend. | **PARTIAL / intentionally blocked for live connection.** Python credentials, OAuth, account tokens, and callback lifecycle are not enabled in the current Angular environment. Do not equate app OIDC with broker authentication or infer credentials are ready from a broker catalogue. |
+| **Portfolio / Home — connected** — `src/application/dashboard.py::_render_workspace_account_context`, `_polling_sequence`; `src/features/home/workspace.py::render_home_workspace`, `render_home_dashboard`, `_render_home_holdings_content` | Broker badge and optional account profile; Auto toggle; Refresh; disconnect/switch-account action; sync timestamp, pause message, refresh diagnostics, errors with last-successful data retained. Four metrics: Invested, Total portfolio, Available cash, Combined P&L. Holdings tabs: Equities, Trading, Mutual Funds, F&O; each has data-specific empty or unsupported states. Equity and trading rows can expose research/detail controls. Portfolio AI Thesis is conditional on holdings/cash; results include summary, concentration, cash guidance, sector exposure, action plan, and a button to stage suggested quantities in Cart (not submit orders). State includes `token`, `broker_state`, `broker_name`, `balance`, `equity_holdings`, `portfolio`, `mutual_funds`, `last_sync`, `home_broker_auto_refresh`, error/backoff fields, scanner cache, and thesis cache. | Angular `/dashboard` uses the existing broker catalogue and safe disabled connection controls; the `/portfolio` feature is a separate local-holdings route. Java `PortfolioCalculationService` / `/api/v1/portfolio/calculate` provides calculation contracts; Java broker sync is separately exposed under `/api/v1/brokers`. | **PARTIAL.** Angular preserves safe disconnected guidance, summary and holdings states, but does not reproduce live refresh, connected account details/diagnostics, source broker data, Portfolio AI Thesis, or its cart staging flow. Do not change the authoritative portfolio calculation to imitate presentation. |
+| **Positions** — `src/application/dashboard.py::_render_asset_workspace`; connected position content is in `src/features/home/workspace.py::_render_home_holdings_content` | Selecting Positions currently renders “Coming soon.” The Home → Trading holdings tab is a separate surface: broker open positions, stock-specific research where supported, “Other positions are shown without stock-specific research,” and an empty message. Position data comes from `adapter.fetch_positions` on a broker sync, not from a standalone Positions page. | `/positions` is a minimal Coming Soon route; `/trading` is an existing fixture-backed Trading Research page with a fixed sample request and no execution. Java `/api/v1/trading/research` and `/quantity-validation` are not the Python Positions page. | **PARTIAL.** Primary Positions placeholder and Home Trading holdings have distinct semantics; Trading Research must not be presented as a faithful Positions migration. |
+| **Explore — Equities** — `src/features/equities/workspace.py::render_equities_workspace`; `src/features/equities/scanner.py::render_market_scanner` / `render_market_research`; `src/features/equities/pipeline.py::render_equity_pipeline`; `src/features/equities/scan_table.py::show_scan_table` | Broker-data warning when applicable; exchange/universe selector (all NSE+BSE, NSE, BSE, portfolio holdings, or individual stocks); symbol picker; refresh stock list; manual daily-history sync; scan action; asynchronous progress/cancel/error; Stage 0–4 statuses, counts, timestamps and stage-specific disabled rules. Stage 2 has eight configurable gates, On toggles, thresholds, required history bars and automatic investment classification guidance. The custom result table has sort, page, selected rows, column filters/presets, refresh, detail/enrichment, and Add-to-Cart interactions. Conditional states include provider/cache availability, Stage failures, stale data, market regime, missing fields, options/news/analyst detail, explicit AI thesis, shortlist selection, and high-confidence add-to-cart actions. State spans `market_{scope}_scan_*`, `_equity_pipeline_state`, cached scanner snapshots/features and persisted gate settings. | Angular `/equities` NgRx feature dispatches scanner and Stage 0–4 actions, displays stage status/result rows, basic filters and Watchlist/Add to cart actions. Java `/api/v1/equities/scanner/results` and `/pipeline` are backed by `EquityScannerService` and `ScannerPipelineService`; market-data contracts are in `/api/v1/market-data`. | **PARTIAL.** Current Angular does not expose the full source universe, configurable gate editor, detailed table interactions/enrichment, all async/error states, or AI shortlist workflow. Source includes public feeds, broker quotes, cached/persisted stage data and explicit AI calls; a runtime comparison remains blocked. |
+| **Explore — Debts and F&O** — `src/application/dashboard.py::_render_asset_workspace` | Both subtabs currently render only “Coming soon.” No additional visible controls or data states were found in this route. F&O positions can appear as an unclassified Home holdings tab; this does not make the Explore F&O route active. | `/debts` and `/derivatives` use the shared Angular Coming Soon component. | **PARTIAL.** Source-level placeholder behavior is aligned; visual/browser parity has not been verified. Do not treat risk or trading features as the F&O screen. |
+| **Explore — Mutual Funds; Home Mutual Funds tab** — `src/application/dashboard.py::_render_asset_workspace`; `src/features/home/workspace.py::_render_home_holdings_content`; `src/features/mutual_funds/validation.py` | Explore Mutual Funds currently renders “Coming soon.” On Home, broker-reported holdings render a table with Units, Avg/Latest NAV, invested/current value, P&L, return, allocation and “Not rated”; empty state advises checking the Mutual Funds tab to import a statement. Broker refresh calls `fetch_mutual_fund_holdings`; `validate_mutual_funds` validates the frame. **No active `st.file_uploader` or statement-import control was found in the routed UI.** The empty-state copy and validation module alone do not prove a CSV import workflow exists. | Angular `/mutual-funds` adds manual local holdings, editable NAV values, valuation summary/table and removal. Java `MutualFundValuationService` / `/api/v1/mutual-funds/valuation` provides valuation. | **PARTIAL.** Angular's manual-entry feature is not the Python Explore placeholder or broker-fed Home table. A Python CSV import must not be claimed until an actual UI control/callback is located. |
+| **Cart** — `src/features/cart/workspace.py::render_cart_workspace`; `src/features/cart/row.py::ROW_COMPONENT`; row details use `src/features/equities/scan_table.py::render_cart_stock_details` | Empty cart message and disabled Check out; otherwise a row per item with signal, signed whole-share quantity, conditional percentage-of-holding stepper, saved-price estimate, detail, review and remove controls. Quantity must be a safe whole number; sells cannot exceed held whole shares. Totals require usable saved prices and one known currency. Check out all shows a review-only summary and explicitly places/sends no order. State is session-local: `stock_cart`, `stock_cart_review`, and `stock_cart_detail`. | Angular `/watchlists-cart` includes browser-local watchlist/cart storage, loading/error/stale states, quantity validation, estimates, remove/review and explicit no-order copy. `ResearchWorkspaceService` separates local personal state; Java `/api/v1/trading/quantity-validation` validates quantities. | **PARTIAL.** The reference compact row, percentage stepper, detail view, per-item review and exact total/error behavior have not been compared. Angular persistence is intentionally account-scoped/browser-local, not Python session state. |
+| **User Settings dialog** — `src/ui/user_settings.py::render_user_settings`, `_settings_dialog`, `_render_broker_registry`, `_render_ai_provider_configurations`, `_render_ai_provider_editor` | Medium dialog with Profile, Brokers and AI providers tabs. Profile has optional name/email, country-code selector and 10-digit phone with inline validation. Brokers has callback URL and per-broker credential expanders/help/setup links. AI providers can be added, edited, selected, deleted; supports provider/model, custom model/base URL and masked key. Save surfaces load/validation/storage errors and success confirmation. Consent checkbox gates persistence of private/confidential values; no notification delivery credentials are entered here. State includes profile form keys, `registered_broker_profiles`, `settings_broker_credentials`, AI provider configs, active config id and `settings_sensitive_consent`. Services: `load_user_settings` / `save_user_settings`. | Angular `/settings` only saves local notification preferences; `/brokers` is a separate safe directory. Java `/api/v1/settings/preferences/validate` validates preferences but is not this profile/credential dialog. | **PARTIAL.** Profile, broker credential, provider CRUD and consent workflows are not implemented in Angular by design; do not move OAuth tokens or AI keys into NgRx/browser state. |
+| **AI Insights and JEV** — `src/ui/header.py::render_feature_badges`; `src/features/home/workspace.py::_render_home_equity_pipeline_bar`; `src/features/equities/pipeline.py::render_equity_pipeline`; `src/features/analysis/panel.py::render_analysis_panel`; `src/features/trades/rules.py::JevRuleEngine`; `src/application/dashboard.py::_render_analysis_setup_dialog`, `_show_approved_trades` | Header popovers explain AI and deterministic JEV rules. Active actions found include Portfolio AI Thesis and Equities Stage 4 AI thesis/shortlist. JEV gates technical scanner decisions and approved trade candidates. The generic analysis panel defines scoped run, result/error/progress, rule multiselect, audit log and approved-trade UI, but repository search found no call site for `render_analysis_panel()` in the current source tree; treat that panel as defined code, not verified visible UI. The setup dialog is conditional on a queued scope. Order controls such as Instant Deploy can submit live broker orders when connected and eligible. | Angular `/intelligence` is fixture-backed; `/risk` shows deterministic assessment/warnings/approved trades/audit trail. Java `/api/v1/intelligence/analyze` uses `IntelligenceAnalysisService`; `/api/v1/risk/assess` uses `RiskAssessmentService`. Current Angular does not configure or call live AI providers. | **PARTIAL; live interaction comparison BLOCKED.** Header/disclosure and fixture/deterministic surfaces exist, but provider setup, source AI results, full JEV evaluation/audit workflow and portfolio thesis are not equivalent. Never enable or exercise live trading during parity work. |
+| **Risk alerts / Market Exit / Notifications** — `src/application/dashboard.py::_polling_sequence`, `_fetch_market_risk`; delivery via `src/services/ai.py` and `src/services/cloud.py` | No standalone Python Notifications screen was found. After a connected sync, held symbols can be checked against a high-water price minus configured `3 × ATR`; missing quote/error state reports no exit signal inferred. Breaches show an inline warning; configured WhatsApp/email delivery may be attempted, deduplicated per ticker/channel. “Market Exit” is a conditional live broker order button. | Angular `/notifications` has local preferences and a manual supplied-values Market Exit preview/history; delivery is disabled. `/risk` is deterministic. Java `/api/v1/notifications/configuration` and `/market-exit/evaluate` use a disabled delivery provider; no live order control is exposed. | **BLOCKED** for runtime comparison; **PARTIAL** for source mapping. Python notification sending and Market Exit are external side effects; never invoke them for parity evidence. |
+| **Market Data and other routes** — Python scanner/pipeline and connected Portfolio are the only reviewed UI locations for market data. No standalone Market Data or notification-center route was found in `AppTab` / `_render_asset_workspace`. | Market freshness, source, scanner, quote, and error states appear contextually. No independent Python screen, route, or active Notifications center was found. | Angular `/market-data` displays provider/status, quote/candle data and Java job status. `/portfolio`, `/watchlists-cart`, `/notifications`, `/risk`, and `/intelligence` also have Angular routes without one-to-one Python top-level screens. Java `/api/v1/market-data/*` and `/api/v1/scheduling/jobs` back current status contracts. | **BLOCKED** for direct screen parity because the Python screen does not exist. Keep these Angular-only workspaces distinct from the GGHP reference inventory. |
+
+### Python control-to-business-service and InvestIQ mapping
+
+The Java column identifies existing contracts/services, not proof that the
+Python feature is fully implemented in Java. Angular behavior is the current
+source-level view; API-backed screens must still be verified with focused
+tests and safe fixtures.
+
+| User action / callback | Python state and business/data path | Java / Angular counterpart | Missing behavior and required regression coverage |
+| --- | --- | --- | --- |
+| Select a primary workspace or Explore subtab | `_render_header_tabs`; `_app_navigation_control`, `_app_explore_navigation_control`, `app_navigation`; legacy route normalization. | Angular shell navigation and `frontend/src/app/app.routes.ts`; feature routes under `frontend/src/app/features`. | Verify each parent/subtab selected state, browser back/forward, direct route, legacy normalization, cart count and responsive keyboard/touch use. |
+| Connect, refresh, auto-refresh, disconnect broker | `_render_broker_connection`, `_prepare_oauth_login`, `_exchange_oauth_callback`, `_request_broker_refresh`, `_should_sync_broker_data`, `_polling_sequence`; `BrokerFactory` adapters; user settings persistence. | Java `BrokerController` and adapters; current `DisabledBrokerReadOnlyClient`; Angular `BrokersComponent` / dashboard controls dispatch safe actions. | Mock-only tests for required fields, masked values, callback state/expiry/cancel/error, disconnected/connected status, Auto interval, refresh stale-data errors and no token leakage. Live broker actions are out of scope. |
+| View Portfolio metrics and holdings | `calculate_allocation` (`src/features/portfolio/metrics.py`); `render_home_dashboard` and `build_equity_holdings_display`; broker fetch methods; `equity_holdings`, `portfolio`, `mutual_funds`, `balance`. | Java `PortfolioCalculationService` and `/api/v1/portfolio/calculate`; Angular Dashboard and local Portfolio feature. | Test empty/partial holdings, rounding/sign/allocation and supported asset classes against authoritative existing financial tests; test empty/error/stale and tab states without changing calculations. |
+| Select scan universe, configure gates, run/inspect scanner | `render_market_scanner`, `render_equity_pipeline`, `_stage0_prepare` and Stage handlers; `GatekeeperConfig`; `market_*` and `_equity_pipeline_state`. Data crosses public exchange feeds, broker quotes where configured, cached snapshots and provider enrichment. | Java `EquityScannerService`, `ScannerPipelineService`, `/api/v1/equities/scanner/*`; Angular `EquitiesComponent`, NgRx scanner store and `EquityScannerApiService`. | Cover each universe, empty catalog, BSE missing, each stage idle/running/failure/refresh-required/success, filter threshold boundaries, cached re-evaluation, table sort/page/filter, detail, progress/cancel, explicit AI and cart actions. Verify no external call on passive render. |
+| Add/change/review/remove Cart items | `stock_cart` and `ROW_COMPONENT`; `_row_event`, `_valid_quantity`, `_estimate`, `_quote_currency`; adds originate from scanner/Portfolio suggestions. Review is display-only. | Angular `ResearchWorkspaceService`, IndexedDB store, cart component; Java trading quantity validation/rebalance calculation. | Cover safe integer and fractional/negative quantities, zero, sell-cap rounding, unavailable LTP, unknown/mixed currencies, item and all-cart review, account isolation, and assert review makes no order request. |
+| Add/edit/save Profile, broker, AI settings | `user_settings.py` validation and CRUD; `load_user_settings` / `save_user_settings`; consent; `settings_*` state. | Java `SettingsController` preference validation; Angular Settings preferences and Brokers directory; browser code intentionally excludes credentials/AI keys. | Test email/phone/callback URL/model validation, provider CRUD, error/success states, consent-off session-only handling, consent-on secure storage boundaries, and cross-account Settings isolation. |
+| Run AI thesis / inspect JEV | `call_gemini_portfolio_thesis`, Stage 4 governed AI services, `JevRuleEngine`; analysis result, rule, audit and approved-trade state. Explicit actions can contact AI or place a live order. | Java `IntelligenceAnalysisService` and `RiskAssessmentService`; Angular fixture Intelligence and deterministic Risk views. | Fixture tests for no data, malformed/partial assessment, provider errors, stale result metadata, every rule boundary, decision audit and approved-but-not-executable state. No live AI or orders. |
+| View/validate Mutual Funds | Broker `fetch_mutual_fund_holdings`; `validate_mutual_funds`; Home tab uses Units/NAV fields; no routed CSV upload control found. | Java `MutualFundValuationService`; Angular local `MutualFundStorageService` / valuation API. | Test required columns, finite/nonnegative values, empty states and valuation boundaries; separately establish source evidence before testing any claimed CSV import UX. |
+| View Market Exit / notification state | `_polling_sequence`, `risk_high_water`, `risk_alerts`, `risk_errors`, `alerted_risk_channels`; configured Resend/Twilio senders and `BrokerInterface.place_order`. | Java `NotificationService` with disabled delivery, `NotificationController`; Angular `NotificationsComponent` manual preview/history. | Test strict `< high-water − 3×ATR` boundary and missing-data behavior with fakes; assert no notification delivery or order execution and clear per-session history/account scope. |
+| Read market data or scheduler state | Scanner/pipeline cache and source freshness; provider fetches occur through explicit scanner/sync paths, not a standalone Python page. | Java `MarketDataService` / mock provider and Scheduling status; Angular Market Data page. | Test provider unavailable, stale/fresh metadata, missing quotes/candles and empty jobs. Do not claim direct GGHP screen parity. |
+
+### Required interaction/state regression coverage
+
+These are migration acceptance tests to add or retain in the owning Angular
+feature; they were **not run** for this documentation-only inventory:
+
+- Every surface: accessible names, keyboard and touch interaction, desktop
+  and mobile layouts, loading/error/empty/stale states, and no fabricated
+  success when an API or storage operation fails.
+- Portfolio and broker: disconnected/configuration-required states, one
+  connected state supplied only by a mock, last-good data after sync failure,
+  all four Home holdings tabs, selected allocations and no accidental broker
+  calls.
+- Equities: every universe and conditional control; Stage 0–4 status/progress
+  and eligibility; gate toggles and numeric limits; sorting/paging/filtering,
+  row details, export, error/empty states, and explicit-only enrichment/AI.
+- Cart: empty and populated layouts, integer quantity boundaries, sell
+  holding-limit, conditional holding percentage, saved-price/currency
+  handling, detail/review/remove and a network assertion that review never
+  places or queues an order.
+- Settings and identity: per-field validation, consent persistence boundary,
+  save/load error and success feedback, account-scoped state, and no
+  credentials/tokens in browser state.
+- AI/JEV/notifications/market data: deterministic fixtures for warnings,
+  malformed/missing provider values, rule boundaries, stale data, and
+  disabled external delivery/execution. No live service is required to pass.
+
+### Verified GGHP design-system values
+
+Sources: `.streamlit/config.toml`, `src/ui/helpers.py::gold_theme_css`,
+`brand_lockup_html`, `workspace_subtabs_css`, `broker_connect_button_css`,
+`src/application/dashboard.py::_render_header_tabs`, and the custom Cart row
+CSS in `src/features/cart/row.py`.
+
+| Element | Verified source values |
+| --- | --- |
+| Base surface / accents | CSS overrides the configured light Streamlit base: background `#0B1220` with a top-centered radial `rgba(230,184,0,.09)` glow; gold `#C9A227`, bright gold `#E6B800`, soft gold `rgba(201,162,39,.16)`. Theme-configured light base values are `#F8FAFC` / `#F1F5F9` / `#172033`; dark theme text is `#E5EDF7`. |
+| Primary panels and metrics | Bordered panel: 1.5px gold, 14px radius, dark vertical gradient, `0 16px 32px rgba(0,0,0,.28)` shadow. Metrics: 2px gold border, 3px top border, soft-gold gradient. DataFrame/Plotly: 2px gold border, 8px radius. |
+| Brand and type | Shield 3.15rem square / 15px radius; desktop “GGHP” 1.8rem, weight 850, `.11em` tracking, `#F2C94C`; expansion `.88rem`/750; tagline `.78rem`; LIVE `.65rem`/750 with green indicator. At 640px: shield 2.7rem, brand 1.55rem, expansion `.8rem`, tagline `.72rem`. The app generally inherits Streamlit's configured font; LIVE explicitly uses `system-ui`. |
+| Navigation | Parent segmented control uses `rgba(192,148,62,...)` borders/selected background, 14px outer radius, 48px controls, `.96rem`/600 text. Explore subtab is 44px, `.92rem`/600, 12px outer radius. The separate Home holdings tabs use `.7rem` tab radius and gold selected state. |
+| Primary actions | Primary buttons use `linear-gradient(135deg,#E6B800,#B8860B)`, border `#8A6508`, dark text `#1B1400`, weight 700. Broker connect actions instead use a green `#22c55e` → `#15803d` gradient, `#16a34a` border and 12px radius. |
+| Responsive / motion | Main width 1260px; top/bottom padding 4rem/2.4rem. At 900px: 1.25rem sides and horizontally scrollable tabs. At 640px: 3.5rem top, `.75rem` sides, 1.5rem bottom, columns wrap, dialogs use viewport-bounded width/height. Scanner pipeline has a 700px horizontal-scroll breakpoint; Cart rows reflow at 760px and 380px. Motion is disabled for `prefers-reduced-motion: reduce`. |
+
+## Inventory safety and verification notes
+
+- Python source, README and AUDIT were inspected read-only. No application was
+  launched or navigated during this inventory; no Python files were changed.
+- Prior source/runtime safety inspection found startup calls user-settings
+  loading, conditional legacy-cloud broker cleanup, and a browser-storage
+  bridge. A configured Turso deployment could therefore be read or written
+  during startup. The configuration and credential values were not inspected.
+  Explore actions can contact public data sources; connected broker, AI,
+  notifications and order controls have external side effects. These are
+  blockers to runtime/screenshot parity until an isolated safe harness exists.
+- No standalone Python Market Data or Notifications route was found. No active
+  Python Mutual Fund CSV upload control was found, despite a Home empty-state
+  reference to importing a statement and a CSV-oriented validator.
+- The screen statuses above remain **PARTIAL**, **BLOCKED**, or explicitly
+  unmatched. No screen is marked PASS: source comparison is not visual,
+  interaction or functional runtime evidence.
+
+## Validation record
+
+| Check | Result |
+| --- | --- |
+| Read-only Python source inspection | Completed for routed shell, Home, Cart, Equities, Settings, Analysis/JEV, broker connection, notifications/risk and relevant service code; application not launched. |
+| Existing personal data, production databases, `.env`, or credential contents | Not accessed. |
+| InvestIQ screenshot capture | **PASS** — initial shell captures are in `frontend/test-results/parity/` (Git-ignored). Six Portfolio state baseline captures at 1440x900 and 390x844 use a visible synthetic watermark and mocked API responses; PNG signatures and mobile document widths were checked. The expanded-row interaction was validated in Playwright but not separately captured. |
+| GGHP screenshot comparison | **BLOCKED** — no reference images were available; Python was not launched because a side-effect-free runtime was not established. |
+| External services, brokers, remote Turso, AI, notifications, scheduling, or trading | Not contacted or activated. |
+| Java backend verification | **PASS** — offline `mvn -o clean verify`; 122 tests passed. Backend code was unchanged in this Portfolio UI/state task. |
+| Angular unit tests | **PASS** — 28 test files, 87 tests, including source-matched broker help, scoped sync diagnostics/recovery, row expansion, copy fallback, CSV encoding, table interaction, and Cart-snapshot regressions. Run with `npm test -- --watch=false`. |
+| Focused Portfolio/broker-store tests | **PASS** — 2 test files, 13 tests covering broker help, disabled actions, sync-error scope/recovery, and stale-data wording. |
+| Angular production build | **PASS WITH WARNING** — `npm run build` generated the production bundle; Dashboard component styles are 7.54 kB against the configured 4.00 kB component-style budget. |
+| Playwright UI/security suite | **NOT RUN** — the configured test web servers require ports 8080 and 4200, occupied by an identified local InvestIQ Java backend and Angular dev server; neither process was reused or stopped. The previous mocked, loopback-only Portfolio interaction run passed; no broker operation or non-loopback request occurred. |
+| Source-reference validation | **PASS** — verified 19 cited Python source/document paths and 10 InvestIQ source paths exist; routed Python functions and Java controller mappings were rechecked. |
+| `git diff --check` | **PASS** — no whitespace errors in tracked changes; the untracked parity tracker was separately checked with `git diff --no-index --check` (no diagnostics). |
+
+## Next parity work
+
+1. Complete screenshot and responsive comparison only after a safe, isolated
+   Python runtime can be demonstrated without credentials, broker access,
+   remote databases, external APIs, scheduled jobs, or order actions.
+2. Resolve the supplied priority sequence after the Explore item; do not
+   infer whether the next implementation target is Cart, settings, or another
+   workflow.
+3. Implement each screen from source evidence, with focused Angular
+   regression coverage and synthetic/local test data. Preserve existing
+   account-scoped IndexedDB behavior and server-managed OIDC sessions.
+4. Reassess every status from evidence. Do not promote a screen to PASS based
+   only on matching labels or a successful production build.

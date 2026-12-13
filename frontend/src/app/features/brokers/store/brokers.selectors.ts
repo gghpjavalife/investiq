@@ -18,6 +18,10 @@ export const selectBrokerSyncResults = createSelector(
   selectBrokersState,
   state => state.syncResults
 );
+export const selectBrokerSyncErrors = createSelector(
+  selectBrokersState,
+  state => state.syncErrors
+);
 export const selectBrokersLoading = createSelector(
   selectBrokersState,
   state => state.loading

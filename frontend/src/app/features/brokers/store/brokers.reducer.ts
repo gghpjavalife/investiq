@@ -6,6 +6,7 @@ export interface BrokersState {
   brokers: BrokerDescriptor[];
   initiations: Partial<Record<BrokerId, BrokerConnectionInitiation>>;
   syncResults: Partial<Record<BrokerId, BrokerSyncResponse>>;
+  syncErrors: Partial<Record<BrokerId, string>>;
   loading: boolean;
   error: string | null;
 }
@@ -14,6 +15,7 @@ export const initialBrokersState: BrokersState = {
   brokers: [],
   initiations: {},
   syncResults: {},
+  syncErrors: {},
   loading: false,
   error: null
 };
@@ -36,11 +38,27 @@ export const brokersReducer = createReducer(
     loading: false,
     initiations: { ...state.initiations, [initiation.broker]: initiation }
   })),
-  on(actions.syncBroker, state => ({ ...state, loading: true, error: null })),
-  on(actions.syncBrokerSuccess, (state, { result }) => ({
+  on(actions.syncBroker, (state, { broker }) => {
+    const syncErrors = { ...state.syncErrors };
+    delete syncErrors[broker];
+    return { ...state, loading: true, error: null, syncErrors };
+  }),
+  on(actions.syncBrokerSuccess, (state, { result }) => {
+    const syncErrors = { ...state.syncErrors };
+    delete syncErrors[result.broker];
+    return {
+      ...state,
+      loading: false,
+      error: null,
+      syncResults: { ...state.syncResults, [result.broker]: result },
+      syncErrors
+    };
+  }),
+  on(actions.syncBrokerFailure, (state, { broker, message }) => ({
     ...state,
     loading: false,
-    syncResults: { ...state.syncResults, [result.broker]: result }
+    error: message,
+    syncErrors: { ...state.syncErrors, [broker]: message }
   })),
   on(actions.brokersFailure, (state, { message }) => ({
     ...state,
