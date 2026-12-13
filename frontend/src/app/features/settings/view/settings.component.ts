@@ -148,12 +148,6 @@ const optionalEmailValidator: ValidatorFn = (
     : { email: true };
 };
 
-const optionalNameValidator: ValidatorFn = (
-  control: AbstractControl<string>
-): ValidationErrors | null => /^[^\u0000-\u001F\u007F]*$/u.test(control.value)
-  ? null
-  : { name: true };
-
 const AI_PROVIDER_DEFINITIONS: readonly AiProviderDefinition[] = [
   {
     id: 'GEMINI',
@@ -331,8 +325,7 @@ export class SettingsComponent {
   });
   readonly profileForm = new FormGroup({
     name: new FormControl('', {
-      nonNullable: true,
-      validators: [Validators.maxLength(16_384), optionalNameValidator]
+      nonNullable: true
     }),
     email: new FormControl('', {
       nonNullable: true,

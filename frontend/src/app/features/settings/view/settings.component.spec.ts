@@ -269,6 +269,33 @@ describe('SettingsComponent', () => {
     expect(component.savedSuccessfully()).toBe(true);
   });
 
+  it('accepts a profile name longer than the former Java limit', async () => {
+    profileApi.save.mockReturnValue(of({
+      credentialStorageAvailable: true,
+      stored: true
+    }));
+    const fixture = TestBed.createComponent(SettingsComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const component = fixture.componentInstance;
+    const name = 'N'.repeat(201);
+    component.profileForm.controls.name.setValue(name);
+    component.profileForm.controls.email.setValue('');
+    component.profileForm.controls.phoneCountry.setValue('India');
+    component.profileForm.controls.phoneNationalNumber.setValue('');
+
+    await component.save();
+
+    expect(component.profileForm.controls.name.valid).toBe(true);
+    expect(profileApi.save).toHaveBeenCalledWith({
+      name,
+      email: '',
+      phoneCountry: 'India',
+      phoneNationalNumber: ''
+    }, false, 'local');
+  });
+
   it('keeps unconsented profile values in session memory and clears them on account switch', async () => {
     storage.savePreferences.mockResolvedValue('application-preferences');
     const fixture = TestBed.createComponent(SettingsComponent);

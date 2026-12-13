@@ -62,6 +62,17 @@ class UserProfileSettingsServiceTests {
     }
 
     @Test
+    void acceptsProfileNamesLongerThanTwoHundredCharactersLikeTheReferenceWorkflow() {
+        String name = "N".repeat(201);
+
+        service.save(localOwner, new UserProfileSettingsRequest(
+            name, "", "India", "", true, "local"
+        ));
+
+        assertThat(service.load(localOwner).name()).isEqualTo(name);
+    }
+
+    @Test
     void updatesAndRemovesTheSavedProfileWhenConsentIsWithdrawn() {
         service.save(localOwner, new UserProfileSettingsRequest(
             "Old Name", "old@example.com", "India", "9876543210", true, "local"

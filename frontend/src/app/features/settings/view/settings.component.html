@@ -93,14 +93,7 @@
                   <input
                     type="text"
                     formControlName="name"
-                    autocomplete="name"
-                    [attr.maxlength]="16384" />
-                  @if (profileForm.controls.name.touched
-                    && profileForm.controls.name.hasError('name')) {
-                    <small class="field-error" role="alert">
-                      Enter a valid name or leave it blank.
-                    </small>
-                  }
+                    autocomplete="name" />
                 </label>
 
                 <label class="settings-field">

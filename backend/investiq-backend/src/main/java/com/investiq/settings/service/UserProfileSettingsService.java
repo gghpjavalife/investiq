@@ -119,11 +119,6 @@ public class UserProfileSettingsService {
         String email = normalize(request.email());
         String country = normalize(request.phoneCountry());
         String phone = normalize(request.phoneNationalNumber());
-        if (name.length() > 200 || containsControlCharacter(name)) {
-            throw new UserProfileSettingsValidationException(
-                "Enter a valid name or leave it blank."
-            );
-        }
         if (!email.isEmpty() && !isValidEmail(email)) {
             throw new UserProfileSettingsValidationException(
                 "Enter a valid email address or leave it blank."
@@ -151,10 +146,6 @@ public class UserProfileSettingsService {
             && !localPart.startsWith(".")
             && !localPart.endsWith(".")
             && !localPart.contains("..");
-    }
-
-    private boolean containsControlCharacter(String value) {
-        return value.chars().anyMatch(Character::isISOControl);
     }
 
     private void putIfPresent(Map<String, char[]> fields, String name, String value) {

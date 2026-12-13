@@ -81,7 +81,8 @@ test('enforces CSRF, expires logout session, and rejects reuse of its cookie', a
 
 test('expires idle and absolute sessions without changing production timeout values', async ({
   page,
-  request
+  request,
+  browserRequestUrls
 }) => {
   await page.goto('/');
   await loginAs(page, request, 'timeout-account');
@@ -101,4 +102,5 @@ test('expires idle and absolute sessions without changing production timeout val
   );
   expect(protectedAfterIdleExpiry.status()).toBe(401);
   expect((await sessionStatus(page)).data.authenticated).toBe(false);
+  await assertNoBrowserTokenExposure(page, browserRequestUrls);
 });

@@ -56,7 +56,8 @@ test('completes synthetic OIDC login with PKCE and protects owner APIs', async (
 
 test('rejects a tampered OAuth state and leaves the browser unauthenticated', async ({
   page,
-  request
+  request,
+  browserRequestUrls
 }) => {
   await page.goto('/');
   await loginAs(page, request, 'invalid-state-account', { invalidState: true });
@@ -72,4 +73,5 @@ test('rejects a tampered OAuth state and leaves the browser unauthenticated', as
     { maxRedirects: 0, timeout: 5_000 }
   );
   expect(protectedResponse.status()).toBe(401);
+  await assertNoBrowserTokenExposure(page, browserRequestUrls);
 });
