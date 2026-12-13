@@ -1,24 +1,61 @@
 import { Injectable, inject } from '@angular/core';
 import { Actions, createEffect, ofType } from '@ngrx/effects';
-import { catchError, from, map, mergeMap, switchMap, tap } from 'rxjs';
-import { BrokersApiService } from '../service/brokers-api.service';
+import { Store } from '@ngrx/store';
+import {
+  EMPTY,
+  catchError,
+  concatMap,
+  exhaustMap,
+  filter,
+  firstValueFrom,
+  from,
+  map,
+  mergeMap,
+  of,
+  switchMap,
+  take,
+  takeUntil,
+  tap
+} from 'rxjs';
+import { AUTHENTICATION } from '../../../core/auth/authentication';
+import { clearAuthenticationScopedState } from '../../../core/auth/store/authentication.actions';
+import { Holding, PortfolioResponse } from '../../portfolio/model/portfolio.models';
+import { PortfolioApiService } from '../../portfolio/service/portfolio-api.service';
 import { PortfolioStorageService } from '../../portfolio/service/portfolio-storage.service';
 import * as portfolioActions from '../../portfolio/store/portfolio.actions';
+import { selectBrokerSyncResults } from './brokers.selectors';
+import { BrokersApiService } from '../service/brokers-api.service';
+import {
+  BrokerId,
+  BrokerPortfolioSummary,
+  BrokerSyncFeed,
+  BrokerSyncResponse
+} from '../model/broker.models';
 import * as actions from './brokers.actions';
+
+const DATA_FEEDS: readonly BrokerSyncFeed[] = [
+  'CASH',
+  'TRADING',
+  'EQUITY',
+  'MUTUAL_FUNDS'
+];
 
 @Injectable()
 export class BrokersEffects {
   private readonly actions$ = inject(Actions);
   private readonly api = inject(BrokersApiService);
+  private readonly portfolioApi = inject(PortfolioApiService);
   private readonly portfolioStorage = inject(PortfolioStorageService);
+  private readonly authentication = inject(AUTHENTICATION);
+  private readonly store = inject(Store);
 
   readonly load$ = createEffect(() =>
     this.actions$.pipe(
       ofType(actions.loadBrokers),
       switchMap(() => this.api.list().pipe(
         map(brokers => actions.loadBrokersSuccess({ brokers })),
-        catchError(error => [actions.brokersFailure({
-          message: error?.message ?? 'Could not load broker capabilities'
+        catchError(() => [actions.brokersFailure({
+          message: 'Could not load broker connection status.'
         })])
       ))
     )
@@ -27,8 +64,13 @@ export class BrokersEffects {
   readonly connect$ = createEffect(() =>
     this.actions$.pipe(
       ofType(actions.initiateBrokerConnection),
-      switchMap(({ broker, consentToStoreCredentials }) => this.api
-        .initiateConnection(broker, consentToStoreCredentials).pipe(
+      switchMap(({ broker, consentToStoreCredentials }) => from(
+        this.portfolioStorage.clearBrokerSyncPointer(broker)
+      ).pipe(
+        switchMap(() => this.api.initiateConnection(
+          broker,
+          consentToStoreCredentials
+        )),
         tap(response => {
           if (response.authorizationUrl) {
             window.location.assign(response.authorizationUrl);
@@ -37,10 +79,17 @@ export class BrokersEffects {
         map(({ authorizationUrl, ...initiation }) =>
           actions.initiateBrokerConnectionSuccess({ initiation })
         ),
-        catchError(error => [actions.brokersFailure({
-          message: error?.message ?? 'Could not prepare broker authorization'
+        catchError(() => [actions.brokersFailure({
+          message: 'Could not safely prepare broker authorization.'
         })])
       ))
+    )
+  );
+
+  readonly clearPortfolioOnConnect$ = createEffect(() =>
+    this.actions$.pipe(
+      ofType(actions.initiateBrokerConnection),
+      map(() => portfolioActions.clearPortfolio())
     )
   );
 
@@ -53,9 +102,23 @@ export class BrokersEffects {
           status: result.status,
           message: result.message
         })),
-        catchError(error => [actions.brokersFailure({
-          message: error?.message ?? 'Could not disconnect broker'
+        catchError(() => [actions.brokersFailure({
+          message: 'Could not disconnect the broker.'
         })])
+      ))
+    )
+  );
+
+  readonly clearDisconnectedSnapshot$ = createEffect(() =>
+    this.actions$.pipe(
+      ofType(actions.disconnectBrokerSuccess),
+      concatMap(({ broker }) => from(
+        this.portfolioStorage.clearBrokerSyncPointer(broker)
+      ).pipe(
+        map(() => portfolioActions.clearPortfolio()),
+        catchError(() => of(actions.brokersFailure({
+          message: 'The disconnected broker snapshot pointer could not be cleared.'
+        }), portfolioActions.clearPortfolio()))
       ))
     )
   );
@@ -63,31 +126,403 @@ export class BrokersEffects {
   readonly sync$ = createEffect(() =>
     this.actions$.pipe(
       ofType(actions.syncBroker),
-      switchMap(({ broker }) => this.api.sync(broker).pipe(
-        switchMap(result => {
-          const holdings = result.portfolio.holdings.map(holding => ({
-            symbol: holding.symbol,
-            assetType: holding.assetType,
-            quantity: holding.quantity,
-            averageCost: holding.averageCost,
-            marketPrice: holding.marketPrice
+      exhaustMap(({ broker }) => {
+        const scopeKey = this.currentScopeKey();
+        const attemptedAt = new Date().toISOString();
+        if (scopeKey === null) {
+          return of(actions.syncBrokerFailure({
+            broker,
+            message: 'Broker synchronization requires a verified account scope.',
+            attemptedAt,
+            nextAutoRefreshAt: this.afterSeconds(attemptedAt, 60)
           }));
-          return from(this.portfolioStorage.saveHoldings(holdings)).pipe(
-            map(() => ({ result, holdings }))
-          );
-        }),
-        mergeMap(({ result, holdings }) => [
-          actions.syncBrokerSuccess({ result }),
-          portfolioActions.brokerSnapshotLoaded({
-            holdings,
-            portfolio: result.portfolio
-          })
-        ]),
-        catchError(error => [actions.syncBrokerFailure({
-          broker,
-          message: error?.message ?? 'Broker synchronization is unavailable'
-        })])
-      ))
+        }
+
+        return this.api.sync(broker).pipe(
+          switchMap(result => from(this.mergeResult(result, scopeKey)).pipe(
+            switchMap(merged => {
+              if (!this.isCurrentScope(scopeKey)) {
+                return EMPTY;
+              }
+              return from(this.portfolioStorage.saveBrokerSyncSnapshot(merged.result)).pipe(
+                switchMap(() => this.isCurrentScope(scopeKey)
+                  ? from([
+                      actions.syncBrokerSuccess({ result: merged.result }),
+                      portfolioActions.brokerSnapshotLoaded({
+                        holdings: merged.holdings,
+                        portfolio: merged.result.portfolio
+                      })
+                    ])
+                  : EMPTY)
+              );
+            })
+          )),
+          catchError(error => {
+            if (!this.isCurrentScope(scopeKey)) {
+              return EMPTY;
+            }
+            return from(this.recordRequestFailure(
+              broker,
+              attemptedAt,
+              scopeKey,
+              error?.status
+            )).pipe(
+              map(result => actions.syncBrokerFailure({
+                broker,
+                message: result.syncError
+                  ?? 'Broker synchronization failed; the last successful data remains available.',
+                attemptedAt: result.attemptedAt,
+                nextAutoRefreshAt: result.nextAutoRefreshAt,
+                result
+              })),
+              catchError(() => of(actions.syncBrokerFailure({
+                broker,
+                message: 'Broker synchronization failed and its local status could not be saved.',
+                attemptedAt,
+                nextAutoRefreshAt: this.afterSeconds(attemptedAt, 60)
+              })))
+            );
+          }),
+          takeUntil(this.cancelSyncForScopeOrConnection(broker))
+        );
+      })
     )
   );
+
+  readonly restoreSyncSnapshot$ = createEffect(() =>
+    this.actions$.pipe(
+      ofType(actions.loadBrokersSuccess),
+      exhaustMap(({ brokers }) => {
+        const connected = brokers.find(broker =>
+          broker.connectionStatus === 'CONNECTED'
+        );
+        const scopeKey = this.currentScopeKey();
+        if (!connected || scopeKey === null) {
+          return EMPTY;
+        }
+        return from(this.portfolioStorage.loadBrokerSyncSnapshot(connected.id)).pipe(
+          mergeMap(stored => {
+            if (!this.isCurrentScope(scopeKey)) {
+              return EMPTY;
+            }
+            const result = stored
+              ? this.restoreResult(stored.snapshot, stored.metadata)
+              : null;
+            const restored = result
+              ? [
+                  portfolioActions.clearPortfolio(),
+                  actions.restoreBrokerSyncSnapshot({ result }),
+                  portfolioActions.brokerSnapshotLoaded({
+                    holdings: this.toHoldings(result.portfolio),
+                    portfolio: result.portfolio
+                  })
+                ]
+              : [portfolioActions.clearPortfolio()];
+            return from(restored);
+          }),
+          catchError(() => of(actions.brokersFailure({
+            message: 'Saved broker sync status could not be restored.'
+          }))),
+          takeUntil(this.actions$.pipe(ofType(clearAuthenticationScopedState)))
+        );
+      })
+    )
+  );
+
+  private async mergeResult(
+    incoming: BrokerSyncResponse,
+    scopeKey: string
+  ): Promise<{ result: BrokerSyncResponse; holdings: Holding[] }> {
+    if (!this.isCurrentScope(scopeKey)) {
+      throw new Error('Authenticated account changed during broker synchronization.');
+    }
+
+    const [stored, currentResults] = await Promise.all([
+      this.portfolioStorage.loadBrokerSyncSnapshot(incoming.broker),
+      firstValueFrom(this.store.select(selectBrokerSyncResults).pipe(take(1)))
+    ]);
+    const memoryResult = currentResults[incoming.broker];
+    const incomingIdentifier = incoming.accountIdentity?.identifier;
+    const identitySnapshot = incomingIdentifier
+      ? await this.portfolioStorage.loadBrokerSyncSnapshotForIdentity(
+          incoming.broker,
+          incomingIdentifier
+        )
+      : undefined;
+    const storedSnapshot = identitySnapshot ?? stored?.snapshot ?? null;
+    const previous = incomingIdentifier
+      ? [memoryResult, storedSnapshot].find(snapshot =>
+          snapshot?.accountIdentity?.identifier === incomingIdentifier
+        ) ?? null
+      : memoryResult
+        ? memoryResult.accountIdentity?.identifier ? null : memoryResult
+        : storedSnapshot?.accountIdentity?.identifier ? null : storedSnapshot;
+
+    const feedDiagnostics = { ...incoming.feedDiagnostics };
+    for (const feed of DATA_FEEDS) {
+      const current = feedDiagnostics[feed];
+      const prior = previous?.feedDiagnostics[feed];
+      if (current && !current.lastSuccessfulAt && prior?.lastSuccessfulAt) {
+        feedDiagnostics[feed] = {
+          ...current,
+          lastSuccessfulAt: prior.lastSuccessfulAt
+        };
+      }
+    }
+
+    const cashSucceeded = feedSucceeded(incoming, 'CASH');
+    const equitySucceeded = feedSucceeded(incoming, 'EQUITY');
+    const tradingSucceeded = feedSucceeded(incoming, 'TRADING');
+    const mutualFundsSucceeded = feedSucceeded(incoming, 'MUTUAL_FUNDS');
+    const hasRetainedFeed = Boolean(previous && (
+      (!cashSucceeded && previous.availableCash !== null)
+      || (!equitySucceeded && previous.holdings.holdings.length > 0)
+      || (!tradingSucceeded && previous.positions.holdings.length > 0)
+      || (!mutualFundsSucceeded && previous.mutualFunds.holdings.length > 0)
+    ));
+    const holdings = equitySucceeded
+      ? incoming.holdings
+      : previous?.holdings ?? incoming.holdings;
+    const positions = tradingSucceeded
+      ? incoming.positions
+      : previous?.positions ?? incoming.positions;
+    const mutualFunds = mutualFundsSucceeded
+      ? incoming.mutualFunds
+      : previous?.mutualFunds ?? incoming.mutualFunds;
+    const availableCash = cashSucceeded
+      ? incoming.availableCash
+      : previous?.availableCash ?? incoming.availableCash;
+    const allHoldings = [
+      ...holdings.holdings.map(holding => ({
+        ...holding,
+        assetType: 'Equity' as const
+      })),
+      ...positions.holdings.map(holding => ({
+        ...holding,
+        assetType: 'Trading' as const
+      })),
+      ...mutualFunds.holdings.map(holding => ({
+        ...holding,
+        assetType: 'Mutual fund' as const
+      }))
+    ];
+
+    let portfolio = incoming.portfolio;
+    if (hasRetainedFeed) {
+      portfolio = await firstValueFrom(this.portfolioApi.calculate(
+        this.toRawHoldings(allHoldings)
+      ));
+    }
+    const successfulTimes = [
+      incoming.lastSuccessfulSyncAt,
+      previous?.lastSuccessfulSyncAt
+    ].filter((value): value is string => value !== null && value !== undefined);
+    const lastSuccessfulSyncAt = latestIso(successfulTimes);
+    const issue = Object.entries(feedDiagnostics).find(([feed, diagnostic]) =>
+      feed !== 'ACCOUNT_PROFILE'
+      && (diagnostic?.status === 'ERROR' || diagnostic?.status === 'UNAVAILABLE')
+    );
+    const syncError = issue?.[1]?.message ?? null;
+    const result: BrokerSyncResponse = {
+      ...incoming,
+      accountIdentity: incoming.accountIdentity ?? previous?.accountIdentity ?? null,
+      availableCash,
+      holdings,
+      positions,
+      mutualFunds,
+      portfolio,
+      fetchedAt: lastSuccessfulSyncAt ?? incoming.fetchedAt,
+      attemptedAt: incoming.attemptedAt,
+      lastSuccessfulSyncAt,
+      feedDiagnostics,
+      syncError
+    };
+    if (!this.isCurrentScope(scopeKey)) {
+      throw new Error('Authenticated account changed during broker synchronization.');
+    }
+    return { result, holdings: this.toHoldings(portfolio) };
+  }
+
+  private async recordRequestFailure(
+    broker: BrokerId,
+    attemptedAt: string,
+    scopeKey: string,
+    httpStatus: number | undefined
+  ): Promise<BrokerSyncResponse> {
+    const [stored, currentResults] = await Promise.all([
+      this.portfolioStorage.loadBrokerSyncSnapshot(broker),
+      firstValueFrom(this.store.select(selectBrokerSyncResults).pipe(take(1)))
+    ]);
+    const previous = currentResults[broker]
+      ?? stored?.snapshot
+      ?? (stored ? this.restoreResult(null, stored.metadata) : null);
+    const message = 'Broker synchronization failed; the last successful data remains available.';
+    const nextAutoRefreshAt = this.afterSeconds(
+      attemptedAt,
+      httpStatus === 423 ? 600 : 60
+    );
+    const feedDiagnostics = { ...(previous?.feedDiagnostics ?? {}) };
+    for (const feed of DATA_FEEDS) {
+      const lastSuccessfulAt = feedDiagnostics[feed]?.lastSuccessfulAt ?? null;
+      feedDiagnostics[feed] = {
+        status: 'ERROR',
+        message,
+        attemptedAt,
+        completedAt: attemptedAt,
+        httpStatus: httpStatus ?? null,
+        retryAt: nextAutoRefreshAt,
+        lastSuccessfulAt
+      };
+    }
+    const result = {
+      ...(previous ?? emptyResult(broker, attemptedAt)),
+      attemptedAt,
+      nextAutoRefreshAt,
+      syncError: message,
+      feedDiagnostics
+    };
+    if (!this.isCurrentScope(scopeKey)) {
+      throw new Error('Authenticated account changed during broker synchronization.');
+    }
+    await this.portfolioStorage.saveBrokerSyncSnapshot(result);
+    return result;
+  }
+
+  private restoreResult(
+    snapshot: BrokerSyncResponse | null,
+    metadata: {
+      broker: BrokerId;
+      accountIdentity: BrokerSyncResponse['accountIdentity'];
+      fetchedAt: string;
+      attemptedAt: string;
+      lastSuccessfulSyncAt: string | null;
+      nextAutoRefreshAt: string;
+      feedDiagnostics: BrokerSyncResponse['feedDiagnostics'];
+      syncError?: string | null;
+    }
+  ): BrokerSyncResponse {
+    return {
+      ...(snapshot ?? emptyResult(metadata.broker, metadata.attemptedAt)),
+      broker: metadata.broker,
+      accountIdentity: metadata.accountIdentity,
+      fetchedAt: metadata.fetchedAt,
+      attemptedAt: metadata.attemptedAt,
+      lastSuccessfulSyncAt: metadata.lastSuccessfulSyncAt,
+      nextAutoRefreshAt: metadata.nextAutoRefreshAt,
+      feedDiagnostics: metadata.feedDiagnostics,
+      syncError: metadata.syncError ?? null
+    };
+  }
+
+  private toHoldings(portfolio: PortfolioResponse): Holding[] {
+    return portfolio.holdings.map(holding => ({
+      symbol: holding.symbol,
+      assetType: holding.assetType,
+      quantity: holding.quantity,
+      averageCost: holding.averageCost,
+      marketPrice: holding.marketPrice
+    }));
+  }
+
+  private toRawHoldings(
+    holdings: BrokerPortfolioSummary['holdings']
+  ): Holding[] {
+    return holdings.map(holding => ({
+      symbol: holding.symbol,
+      assetType: holding.assetType,
+      quantity: holding.quantity,
+      averageCost: holding.averageCost,
+      marketPrice: holding.marketPrice
+    }));
+  }
+
+  private currentScopeKey(): string | null {
+    const state = this.authentication.state();
+    const scope = state.storageScope;
+    if (state.status !== 'authenticated' || !state.authenticated || scope === null) {
+      return null;
+    }
+    return scope.kind === 'local' ? 'local' : scope.id;
+  }
+
+  private isCurrentScope(expected: string): boolean {
+    return this.currentScopeKey() === expected;
+  }
+
+  private cancelSyncForScopeOrConnection(broker: BrokerId) {
+    return this.actions$.pipe(
+      ofType(
+        clearAuthenticationScopedState,
+        actions.disconnectBroker,
+        actions.initiateBrokerConnection
+      ),
+      filter(action =>
+        action.type === clearAuthenticationScopedState.type
+        || action.broker === broker
+      )
+    );
+  }
+
+  private afterSeconds(timestamp: string, seconds: number): string {
+    const parsed = Date.parse(timestamp);
+    return new Date((Number.isNaN(parsed) ? Date.now() : parsed) + seconds * 1000)
+      .toISOString();
+  }
+}
+
+function feedSucceeded(
+  result: BrokerSyncResponse,
+  feed: BrokerSyncFeed
+): boolean {
+  return result.feedDiagnostics[feed]?.status === 'SUCCESS';
+}
+
+function latestIso(values: readonly string[]): string | null {
+  return values.length === 0
+    ? null
+    : values.reduce((latest, current) =>
+        Date.parse(current) > Date.parse(latest) ? current : latest
+      );
+}
+
+function emptySummary(): BrokerPortfolioSummary {
+  return {
+    grossExposure: 0,
+    netMarketValue: 0,
+    investedValue: 0,
+    profitLoss: 0,
+    returnPercentage: 0,
+    holdings: []
+  };
+}
+
+function emptyResult(broker: BrokerId, attemptedAt: string): BrokerSyncResponse {
+  const nextAutoRefreshAt = new Date(Date.parse(attemptedAt) + 60_000).toISOString();
+  const feedDiagnostics = Object.fromEntries(DATA_FEEDS.map(feed => [
+    feed,
+    {
+      status: 'ERROR' as const,
+      message: 'No synchronization result is available yet.',
+      attemptedAt,
+      completedAt: null,
+      httpStatus: null,
+      retryAt: nextAutoRefreshAt,
+      lastSuccessfulAt: null
+    }
+  ]));
+  return {
+    broker,
+    availableCash: null,
+    holdings: emptySummary(),
+    positions: emptySummary(),
+    mutualFunds: emptySummary(),
+    portfolio: emptySummary(),
+    fetchedAt: attemptedAt,
+    accountIdentity: null,
+    attemptedAt,
+    lastSuccessfulSyncAt: null,
+    nextAutoRefreshAt,
+    feedDiagnostics,
+    syncError: null
+  };
 }

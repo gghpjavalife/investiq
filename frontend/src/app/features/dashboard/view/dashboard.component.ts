@@ -1,4 +1,3 @@
-import { CurrencyPipe } from '@angular/common';
 import { Component, OnInit, computed, effect, inject, signal } from '@angular/core';
 import {
   FormControl,
@@ -223,7 +222,6 @@ const MUTUAL_FUND_COLUMNS: readonly PortfolioColumn[] = [
     MatButtonModule,
     ReactiveFormsModule,
     RouterLink,
-    CurrencyPipe,
     MetricCardComponent,
     LoadingComponent,
     ErrorMessageComponent
@@ -251,6 +249,7 @@ export class DashboardComponent implements OnInit {
   readonly loading = this.store.selectSignal(selectPortfolioLoading);
   readonly error = this.store.selectSignal(selectPortfolioError);
   readonly selectedBrokerId = signal<BrokerId | null>(null);
+  readonly autoRefreshEnabled = signal(false);
   readonly brokerStorageConsent = signal(false);
   readonly brokerConsentLoading = signal(false);
   readonly brokerConsentError = signal<string | null>(null);
@@ -325,7 +324,7 @@ export class DashboardComponent implements OnInit {
       case 'Mutual Funds':
         return 'No mutual-fund holdings were returned by the connected broker. Check the Mutual Funds tab to import a statement.';
       case 'F&O':
-        return 'Options and futures are not separately classified by the connected broker yet.';
+        return 'No F&O positions are available from the connected broker adapter.';
     }
   });
   readonly tableColumns = computed(() =>
@@ -407,10 +406,30 @@ export class DashboardComponent implements OnInit {
     const broker = this.selectedBroker();
     return broker ? this.brokerSyncErrors()[broker.id] ?? null : null;
   });
+  readonly selectedBrokerHasLastGoodData = computed(() =>
+    this.selectedBrokerSync()?.lastSuccessfulSyncAt !== null
+      && this.selectedBrokerSync()?.lastSuccessfulSyncAt !== undefined
+  );
+  readonly canAutoRefresh = computed(() =>
+    this.selectedBroker()?.connectionStatus === 'CONNECTED'
+      && this.localStorageScopeKey() === 'local'
+  );
+  readonly autoRefreshStatus = computed(() => {
+    if (!this.autoRefreshEnabled()) {
+      return null;
+    }
+    const result = this.selectedBrokerSync();
+    const retryAt = result ? Date.parse(result.nextAutoRefreshAt) : Number.NaN;
+    if (this.selectedBrokerSyncError() && Number.isFinite(retryAt)) {
+      return Date.now() < retryAt
+        ? `Automatic refresh paused until ${this.formatSyncAt(result?.nextAutoRefreshAt ?? '')}.`
+        : 'Automatic refresh will retry on the next 60-second interval.';
+    }
+    return 'Automatic refresh runs every 60 seconds during NSE market hours (weekdays, 09:15–15:30 IST).';
+  });
   readonly canRequestPortfolioThesis = computed(() =>
-    this.holdings().some(holding =>
-      holding.assetType === undefined || holding.assetType === 'Equity'
-    )
+    this.holdings().length > 0
+      || (this.selectedBrokerSync()?.availableCash ?? 0) > 0
   );
   readonly portfolioThesisFeedback = signal<string | null>(null);
   readonly portfolioThesisError = signal<string | null>(null);
@@ -456,6 +475,7 @@ export class DashboardComponent implements OnInit {
       }
       this.activeBrokerConsentScope = scopeKey;
       const generation = ++this.brokerConsentGeneration;
+      this.autoRefreshEnabled.set(false);
       this.brokerStorageConsent.set(false);
       this.brokerConsentError.set(null);
       this.brokerConsentLoading.set(scopeKey !== null);
@@ -466,6 +486,37 @@ export class DashboardComponent implements OnInit {
       if (scopeKey !== null) {
         void this.loadBrokerConsent(scopeKey, generation);
       }
+    });
+    effect(onCleanup => {
+      const broker = this.selectedBroker();
+      if (!broker || broker.connectionStatus !== 'CONNECTED'
+        || this.localStorageScopeKey() !== 'local') {
+        this.autoRefreshEnabled.set(false);
+        return;
+      }
+      if (!this.autoRefreshEnabled()) {
+        return;
+      }
+
+      const brokerId = broker.id;
+      const timer = window.setInterval(() => {
+        const currentBroker = this.selectedBroker();
+        if (
+          currentBroker?.id !== brokerId
+          || currentBroker.connectionStatus !== 'CONNECTED'
+          || this.brokersLoading()
+          || !this.isNseMarketHours()
+          || this.isNightlySettlementWindow()
+        ) {
+          return;
+        }
+        const nextRefreshAt = this.selectedBrokerSync()?.nextAutoRefreshAt;
+        if (nextRefreshAt && Date.now() < Date.parse(nextRefreshAt)) {
+          return;
+        }
+        this.store.dispatch(syncBroker({ broker: brokerId }));
+      }, 60_000);
+      onCleanup(() => window.clearInterval(timer));
     });
   }
 
@@ -654,6 +705,13 @@ export class DashboardComponent implements OnInit {
     const broker = this.selectedBroker();
     if (broker?.connectionStatus === 'CONNECTED' && !this.brokersLoading()) {
       this.store.dispatch(syncBroker({ broker: broker.id }));
+    }
+  }
+
+  setAutoRefresh(event: Event): void {
+    const target = event.target;
+    if (target instanceof HTMLInputElement) {
+      this.autoRefreshEnabled.set(target.checked && this.canAutoRefresh());
     }
   }
 
@@ -967,25 +1025,71 @@ export class DashboardComponent implements OnInit {
     if (!result) {
       return 'Broker data sync pending';
     }
-    const fetchedAt = new Date(result.fetchedAt);
-    const timestamp = Number.isNaN(fetchedAt.getTime())
-      ? result.fetchedAt
-      : fetchedAt.toLocaleString('en-IN', {
-          timeZone: 'Asia/Kolkata',
-          day: '2-digit',
-          month: 'short',
-          year: 'numeric',
-          hour: '2-digit',
-          minute: '2-digit',
-          hour12: false
-        });
-    return `Last sync: ${timestamp}`;
+    const successfulAt = result.lastSuccessfulSyncAt
+      ? `Last successful sync: ${this.formatSyncAt(result.lastSuccessfulSyncAt)}`
+      : 'No successful broker feed refresh yet';
+    const attemptedAt = `Last attempted: ${this.formatSyncAt(result.attemptedAt)}`;
+    return `${successfulAt} · ${attemptedAt}`;
+  }
+
+  private formatSyncAt(value: string): string {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) {
+      return value;
+    }
+    return `${date.toLocaleString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    })} IST`;
+  }
+
+  brokerAccountLabel(): string | null {
+    const identity = this.selectedBrokerSync()?.accountIdentity;
+    if (!identity) {
+      return null;
+    }
+    const accountName = identity.displayName?.trim();
+    const identifier = identity.identifier?.trim();
+    const maskedIdentifier = identifier
+      ? `Account ****${identifier.slice(-4)}`
+      : null;
+    return [accountName, maskedIdentifier].filter(Boolean).join(' · ') || null;
+  }
+
+  brokerFeedDiagnostics(): Array<{
+    label: string;
+    status: string;
+    message: string;
+    lastSuccessfulAt: string | null;
+  }> {
+    const diagnostics = this.selectedBrokerSync()?.feedDiagnostics;
+    if (!diagnostics) {
+      return [];
+    }
+    const labels: Readonly<Record<string, string>> = {
+      CASH: 'Cash',
+      TRADING: 'Trading positions',
+      EQUITY: 'Equity holdings',
+      MUTUAL_FUNDS: 'Mutual-fund holdings',
+      ACCOUNT_PROFILE: 'Account identity'
+    };
+    return Object.entries(diagnostics).map(([feed, diagnostic]) => ({
+      label: labels[feed] ?? feed,
+      status: diagnostic?.status ?? 'UNAVAILABLE',
+      message: diagnostic?.message ?? 'No feed diagnostic is available.',
+      lastSuccessfulAt: diagnostic?.lastSuccessfulAt ?? null
+    }));
   }
 
   async requestPortfolioThesis(): Promise<void> {
     if (!this.canRequestPortfolioThesis()) {
       this.portfolioThesisError.set(
-        'Add at least one equity holding before requesting a Portfolio AI Thesis.'
+        'Sync at least one supported holding or a cash balance before requesting a Portfolio AI Thesis.'
       );
       return;
     }
@@ -1536,6 +1640,14 @@ export class DashboardComponent implements OnInit {
     return value === null || value === undefined ? 'Not synced' : this.formatInr(value);
   }
 
+  portfolioInvestedLabel(): string {
+    return this.formatInr(this.summary().investedValue);
+  }
+
+  portfolioProfitLossLabel(): string {
+    return this.formatInr(this.summary().profitLoss);
+  }
+
   shouldShowBrokerCredentialFields(broker: BrokerDescriptor): boolean {
     return this.brokerCredentialSetup(broker) !== null;
   }
@@ -1693,12 +1805,40 @@ export class DashboardComponent implements OnInit {
   }
 
   private formatInr(value: number): string {
-    return new Intl.NumberFormat('en-IN', {
+    return new Intl.NumberFormat('en-US', {
       style: 'currency',
       currency: 'INR',
       minimumFractionDigits: 2,
       maximumFractionDigits: 2
     }).format(value);
+  }
+
+  private isNseMarketHours(): boolean {
+    const { weekday, minutes } = this.istClock();
+    return ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'].includes(weekday)
+      && minutes >= 9 * 60 + 15
+      && minutes <= 15 * 60 + 30;
+  }
+
+  private isNightlySettlementWindow(): boolean {
+    const { minutes } = this.istClock();
+    return minutes >= 23 * 60 + 55 || minutes < 1 * 60 + 30;
+  }
+
+  private istClock(): { weekday: string; minutes: number } {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Kolkata',
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23'
+    }).formatToParts(new Date());
+    const part = (type: Intl.DateTimeFormatPartTypes): string =>
+      parts.find(item => item.type === type)?.value ?? '';
+    return {
+      weekday: part('weekday'),
+      minutes: Number(part('hour')) * 60 + Number(part('minute'))
+    };
   }
 
   private columnsForTab(tab: HoldingsTab): readonly PortfolioColumn[] {

@@ -5,7 +5,11 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.investiq.brokers.model.BrokerId;
+import com.investiq.brokers.model.BrokerAccountIdentity;
 import com.investiq.brokers.model.BrokerReadOnlySnapshot;
+import com.investiq.brokers.model.BrokerSyncFeed;
+import com.investiq.brokers.model.BrokerSyncFeedDiagnostic;
+import com.investiq.brokers.model.BrokerSyncFeedStatus;
 import com.investiq.brokers.service.AngelOneBrokerAdapter;
 import com.investiq.brokers.service.BrokerAdapterRegistry;
 import com.investiq.brokers.service.BrokerIntegrationService;
@@ -17,6 +21,7 @@ import com.investiq.brokers.service.ZerodhaBrokerAdapter;
 import com.investiq.portfolio.service.PortfolioCalculationService;
 import com.investiq.security.AuthenticatedOwnerResolver;
 import java.time.Instant;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -74,5 +79,140 @@ class BrokerIntegrationServiceTests {
         assertThat(result.portfolio().holdings()).hasSize(2);
         assertThat(result.portfolio().holdings().get(1).assetType()).isEqualTo("Trading");
         assertThat(result.fetchedAt()).isEqualTo(fetchedAt);
+        assertThat(result.attemptedAt()).isNotNull();
+        assertThat(result.lastSuccessfulSyncAt()).isEqualTo(fetchedAt);
+        assertThat(result.feedDiagnostics().get(BrokerSyncFeed.CASH).status())
+            .isEqualTo(BrokerSyncFeedStatus.SUCCESS);
+    }
+
+    @Test
+    void syncPreservesSuccessfulFeedsAndExposesRetryMetadataForPartialFailure() {
+        BrokerReadOnlyClient client = Mockito.mock(BrokerReadOnlyClient.class);
+        var owner = new AuthenticatedOwnerResolver("local").resolveScope(
+            new PreAuthenticatedAuthenticationToken(
+                "local-user", "", AuthorityUtils.NO_AUTHORITIES
+            )
+        );
+        Instant fetchedAt = Instant.parse("2026-01-01T00:00:00Z");
+        var diagnostics = new EnumMap<BrokerSyncFeed, BrokerSyncFeedDiagnostic>(
+            BrokerSyncFeed.class
+        );
+        diagnostics.put(BrokerSyncFeed.CASH, diagnostic(
+            BrokerSyncFeedStatus.ERROR, 423, "Cash is temporarily unavailable."
+        ));
+        diagnostics.put(BrokerSyncFeed.TRADING, diagnostic(
+            BrokerSyncFeedStatus.SUCCESS, null, "Trading positions refreshed."
+        ));
+        diagnostics.put(BrokerSyncFeed.EQUITY, diagnostic(
+            BrokerSyncFeedStatus.SUCCESS, null, "Equity holdings refreshed."
+        ));
+        diagnostics.put(BrokerSyncFeed.MUTUAL_FUNDS, diagnostic(
+            BrokerSyncFeedStatus.UNSUPPORTED, null, "Mutual funds are unsupported."
+        ));
+        when(client.fetch(owner, BrokerId.UPSTOX)).thenReturn(new BrokerReadOnlySnapshot(
+            null,
+            List.of(Map.of(
+                "trading_symbol", "XYZ",
+                "quantity", -1,
+                "average_price", 10,
+                "last_price", 12
+            )),
+            List.of(Map.of(
+                "trading_symbol", "ABC",
+                "quantity", 2,
+                "average_price", 10,
+                "last_price", 12
+            )),
+            null,
+            new BrokerAccountIdentity("Synthetic account", "synthetic-account"),
+            fetchedAt,
+            diagnostics
+        ));
+        var service = service(client);
+
+        var result = service.sync(owner, BrokerId.UPSTOX);
+
+        assertThat(result.availableCash()).isNull();
+        assertThat(result.holdings().holdings()).hasSize(1);
+        assertThat(result.positions().holdings()).hasSize(1);
+        assertThat(result.portfolio().holdings()).hasSize(2);
+        assertThat(result.accountIdentity().identifier()).isEqualTo("synthetic-account");
+        assertThat(result.feedDiagnostics().get(BrokerSyncFeed.CASH).httpStatus())
+            .isEqualTo(423);
+        assertThat(result.nextAutoRefreshAt())
+            .isAfter(result.attemptedAt().plusSeconds(599));
+        assertThat(result.lastSuccessfulSyncAt()).isEqualTo(fetchedAt);
+    }
+
+    @Test
+    void syncReturnsAttemptAndDiagnosticsWhenEveryFeedFails() {
+        BrokerReadOnlyClient client = Mockito.mock(BrokerReadOnlyClient.class);
+        var owner = new AuthenticatedOwnerResolver("local").resolveScope(
+            new PreAuthenticatedAuthenticationToken(
+                "local-user", "", AuthorityUtils.NO_AUTHORITIES
+            )
+        );
+        var diagnostics = new EnumMap<BrokerSyncFeed, BrokerSyncFeedDiagnostic>(
+            BrokerSyncFeed.class
+        );
+        for (BrokerSyncFeed feed : List.of(
+            BrokerSyncFeed.CASH,
+            BrokerSyncFeed.TRADING,
+            BrokerSyncFeed.EQUITY,
+            BrokerSyncFeed.MUTUAL_FUNDS
+        )) {
+            diagnostics.put(feed, diagnostic(
+                BrokerSyncFeedStatus.ERROR, 503, "Broker feed is unavailable."
+            ));
+        }
+        when(client.fetch(owner, BrokerId.UPSTOX)).thenReturn(new BrokerReadOnlySnapshot(
+            null, null, null, null, null, Instant.now(), diagnostics
+        ));
+
+        var result = service(client).sync(owner, BrokerId.UPSTOX);
+
+        assertThat(result.lastSuccessfulSyncAt()).isNull();
+        assertThat(result.portfolio().holdings()).isEmpty();
+        assertThat(result.attemptedAt()).isNotNull();
+        assertThat(result.nextAutoRefreshAt())
+            .isEqualTo(result.attemptedAt().plusSeconds(60));
+        assertThat(result.feedDiagnostics()).containsKeys(
+            BrokerSyncFeed.CASH,
+            BrokerSyncFeed.TRADING,
+            BrokerSyncFeed.EQUITY,
+            BrokerSyncFeed.MUTUAL_FUNDS
+        );
+    }
+
+    private BrokerSyncFeedDiagnostic diagnostic(
+        BrokerSyncFeedStatus status,
+        Integer httpStatus,
+        String message
+    ) {
+        Instant now = Instant.now();
+        return new BrokerSyncFeedDiagnostic(
+            status,
+            message,
+            now,
+            status == BrokerSyncFeedStatus.SUCCESS ? now : null,
+            httpStatus,
+            null,
+            status == BrokerSyncFeedStatus.SUCCESS ? now : null
+        );
+    }
+
+    private BrokerIntegrationService service(BrokerReadOnlyClient client) {
+        var registry = new BrokerAdapterRegistry(List.of(
+            new UpstoxBrokerAdapter(),
+            new ZerodhaBrokerAdapter(),
+            new AngelOneBrokerAdapter(),
+            new DhanBrokerAdapter(),
+            new CustomBrokerAdapter()
+        ));
+        return new BrokerIntegrationService(
+            client,
+            registry,
+            new PortfolioCalculationService()
+        );
     }
 }

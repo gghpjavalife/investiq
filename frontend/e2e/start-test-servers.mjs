@@ -140,6 +140,17 @@ const mockProvider = createServer(async (request, response) => {
     );
     return;
   }
+  if (request.method === 'GET' && url.pathname === '/v2/user/profile') {
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end(
+      JSON.stringify({
+        data: {
+          user_name: 'Synthetic E2E Account',
+          user_id: 'synthetic-e2e-account'
+        }
+      })
+    );
+    return;
+  }
   if (request.method === 'GET' && url.pathname === '/v2/portfolio/short-term-positions') {
     response.writeHead(200, { 'Content-Type': 'application/json' }).end(
       JSON.stringify({ data: [] })

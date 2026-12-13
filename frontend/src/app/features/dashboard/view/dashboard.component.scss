@@ -15,8 +15,7 @@
 }
 
 .portfolio-guidance,
-.oauth-guidance,
-.metric-note {
+.oauth-guidance {
   color: #b5bfce;
   line-height: 1.5;
 }
@@ -269,7 +268,8 @@
   cursor: pointer;
 }
 
-.refresh-diagnostics p {
+.refresh-diagnostics [data-status="error"],
+.refresh-diagnostics [data-status="unavailable"] {
   color: #fca5a5;
 }
 
@@ -282,11 +282,6 @@
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.75rem;
   margin: 0 0 0.55rem;
-}
-
-.metric-note {
-  margin: 0 0 1.25rem;
-  font-size: 0.78rem;
 }
 
 .stale {

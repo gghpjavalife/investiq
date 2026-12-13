@@ -8,8 +8,8 @@ export default defineConfig({
   testDir: './e2e',
   outputDir: './test-results/playwright',
   reporter: 'list',
-  fullyParallel: true,
-  workers: 4,
+  fullyParallel: false,
+  workers: 1,
   forbidOnly: Boolean(process.env.CI),
   retries: 0,
   projects: [

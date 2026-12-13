@@ -91,7 +91,20 @@ describe('brokersReducer', () => {
         returnPercentage: 0,
         holdings: []
       },
-      fetchedAt: '2026-12-13T04:30:00Z'
+      mutualFunds: {
+        grossExposure: 0,
+        netMarketValue: 0,
+        investedValue: 0,
+        profitLoss: 0,
+        returnPercentage: 0,
+        holdings: []
+      },
+      fetchedAt: '2026-12-13T04:30:00Z',
+      accountIdentity: null,
+      attemptedAt: '2026-12-13T04:30:00Z',
+      lastSuccessfulSyncAt: '2026-12-13T04:30:00Z',
+      nextAutoRefreshAt: '2026-12-13T04:31:00Z',
+      feedDiagnostics: {}
     };
     const loaded = brokersReducer(initialBrokersState, syncBrokerSuccess({ result }));
     const failed = brokersReducer(loaded, syncBrokerFailure({

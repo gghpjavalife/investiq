@@ -53,9 +53,34 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
   await expect(page).toHaveURL(/\/dashboard\?broker=UPSTOX&brokerConnection=connected/);
   await expect(page.locator('.connection-status[data-status="connected"]'))
     .toContainText('Upstox connected');
+  await expect(page.locator('.broker-connection-message'))
+    .toContainText('Broker is connected; credentials remain on this device.');
+  await expect(page.getByRole('switch', { name: 'Auto' })).not.toBeChecked();
+  await expect(page.locator('.metric-grid app-metric-card')).toHaveCount(4);
+  await expect(page.getByRole('tab')).toHaveCount(4);
   await expect(page.getByRole('button', { name: 'Refresh' })).toBeEnabled();
   await page.getByRole('button', { name: 'Refresh' }).click();
-  await expect(page.locator('.sync-status')).toContainText('Last sync');
+  await expect(page.locator('.broker-account-label'))
+    .toContainText('Synthetic E2E Account');
+  await expect(page.locator('.broker-account-label'))
+    .toContainText('Account ****ount');
+  await expect(page.locator('.sync-status')).toContainText('Last successful sync');
+  await expect(page.locator('.stale')).toHaveCount(0);
+  await expect(page.locator('.holdings-table tbody')).toContainText('E2E');
+  await expect(page.getByRole('button', { name: 'Portfolio AI Thesis' })).toBeEnabled();
+  await page.getByRole('button', { name: 'Expand details for E2E' }).click();
+  await expect(page.getByRole('region', { name: 'Details for E2E' })).toBeVisible();
+  await page.getByRole('tab', { name: 'Technicals & Gate' }).click();
+  await expect(page.getByRole('tabpanel').getByText('Unavailable').first())
+    .toBeVisible();
+  await page.getByRole('tab', { name: /Trading/ }).click();
+  await expect(page.getByText('The broker returned no open trading positions.'))
+    .toBeVisible();
+  await page.getByRole('tab', { name: /F&O/ }).click();
+  await expect(page.getByText(
+    'No F&O positions are available from the connected broker adapter.'
+  )).toBeVisible();
+  await page.getByRole('tab', { name: /Equities/ }).click();
   await expect(page.locator('.holdings-table tbody')).toContainText('E2E');
 
   const browserStorage = await readBrowserStorage(page);

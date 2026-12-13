@@ -191,14 +191,30 @@
               >
                 {{ broker.displayName }} connected
               </span>
+              @if (broker.connectionMessage) {
+                <span class="broker-connection-message">
+                  {{ broker.connectionMessage }}
+                </span>
+              }
+              @if (brokerAccountLabel(); as accountLabel) {
+                <span class="broker-account-label" aria-label="Connected broker account">
+                  {{ accountLabel }}
+                </span>
+              }
               @if (broker.configurationSaved) {
                 <span class="credential-status">
                   Configuration saved in the encrypted local vault
                 </span>
               }
             </div>
-            <label title="Automatic refresh is unavailable in this environment.">
-              <input type="checkbox" role="switch" disabled />
+            <label title="Automatic refresh runs every 60 seconds during NSE market hours.">
+              <input
+                type="checkbox"
+                role="switch"
+                [checked]="autoRefreshEnabled()"
+                [disabled]="!canAutoRefresh()"
+                (change)="setAutoRefresh($event)"
+              />
               Auto
             </label>
             <button
@@ -221,19 +237,26 @@
               Disconnect
             </button>
           </div>
+          @if (autoRefreshStatus(); as autoStatus) {
+            <p class="sync-status" role="status">{{ autoStatus }}</p>
+          }
           <p class="sync-status" role="status">{{ brokerSyncDiagnostics() }}</p>
         }
         @if (selectedBrokerSyncError(); as refreshError) {
           <p class="stale" role="status">
-            @if (selectedBrokerSync()) {
+            @if (selectedBrokerHasLastGoodData()) {
               Some broker data could not be refreshed; showing the last successful data.
             } @else {
-              Broker data could not be synchronized.
+              Broker data could not be synchronized. {{ refreshError }}
             }
           </p>
           <details class="refresh-diagnostics">
             <summary>Refresh diagnostics</summary>
-            <p>{{ refreshError }}</p>
+            @for (feed of brokerFeedDiagnostics(); track feed.label) {
+              <p class="feed-diagnostic" [attr.data-status]="feed.status.toLowerCase()">
+                <strong>{{ feed.label }} — {{ feed.status }}:</strong> {{ feed.message }}
+              </p>
+            }
           </details>
         }
       </section>
@@ -249,7 +272,7 @@
     <app-metric-card
       class="portfolio-metric"
       label="Invested"
-      [value]="summary().investedValue | currency:'INR':'symbol':'1.2-2'"
+      [value]="portfolioInvestedLabel()"
     />
     <app-metric-card
       class="portfolio-metric"
@@ -264,14 +287,9 @@
     <app-metric-card
       class="portfolio-metric"
       label="Combined P&amp;L"
-      [value]="summary().profitLoss | currency:'INR':'symbol':'1.2-2'"
+      [value]="portfolioProfitLossLabel()"
     />
   </section>
-  <p class="metric-note">
-    Values shown for Invested and Combined P&amp;L are calculated from saved holdings.
-    Broker cash is shown only when supplied by an existing backend sync result.
-    Total portfolio uses the broker-supplied snapshot calculation; it is not recalculated in the browser.
-  </p>
 
       <section class="portfolio-thesis" aria-label="Portfolio AI Thesis">
         <button

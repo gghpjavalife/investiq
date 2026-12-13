@@ -28,27 +28,33 @@ export const brokersReducer = createReducer(
     brokers,
     loading: false
   })),
-  on(actions.initiateBrokerConnection, state => ({
+  on(actions.initiateBrokerConnection, (state, { broker }) => ({
     ...state,
     loading: true,
-    error: null
+    error: null,
+    syncResults: withoutBroker(state.syncResults, broker),
+    syncErrors: withoutBroker(state.syncErrors, broker)
   })),
   on(actions.initiateBrokerConnectionSuccess, (state, { initiation }) => ({
     ...state,
     loading: false,
     initiations: { ...state.initiations, [initiation.broker]: initiation }
   })),
-  on(actions.disconnectBroker, state => ({
+  on(actions.disconnectBroker, (state, { broker }) => ({
     ...state,
     loading: true,
-    error: null
+    error: null,
+    syncResults: withoutBroker(state.syncResults, broker),
+    syncErrors: withoutBroker(state.syncErrors, broker)
   })),
   on(actions.disconnectBrokerSuccess, (state, { broker, status, message }) => ({
     ...state,
     loading: false,
     brokers: state.brokers.map(item => item.id === broker
       ? { ...item, connectionStatus: status, connectionMessage: message }
-      : item)
+      : item),
+    syncResults: withoutBroker(state.syncResults, broker),
+    syncErrors: withoutBroker(state.syncErrors, broker)
   })),
   on(actions.syncBroker, (state, { broker }) => {
     const syncErrors = { ...state.syncErrors };
@@ -57,24 +63,75 @@ export const brokersReducer = createReducer(
   }),
   on(actions.syncBrokerSuccess, (state, { result }) => {
     const syncErrors = { ...state.syncErrors };
-    delete syncErrors[result.broker];
+    const dataFeedIssue = Object.entries(result.feedDiagnostics ?? {})
+      .find(([feed, diagnostic]) =>
+        feed !== 'ACCOUNT_PROFILE'
+        && (diagnostic?.status === 'ERROR' || diagnostic?.status === 'UNAVAILABLE')
+      );
+    const message = result.syncError
+      ?? dataFeedIssue?.[1]?.message
+      ?? null;
+    if (message) {
+      syncErrors[result.broker] = message;
+    } else {
+      delete syncErrors[result.broker];
+    }
     return {
       ...state,
       loading: false,
-      error: null,
+      error: message,
       syncResults: { ...state.syncResults, [result.broker]: result },
       syncErrors
     };
   }),
-  on(actions.syncBrokerFailure, (state, { broker, message }) => ({
-    ...state,
-    loading: false,
-    error: message,
-    syncErrors: { ...state.syncErrors, [broker]: message }
-  })),
+  on(actions.syncBrokerFailure, (
+    state,
+    { broker, message, attemptedAt, nextAutoRefreshAt, result }
+  ) => {
+    const previous = state.syncResults[broker];
+    const updated = result ?? (previous && attemptedAt && nextAutoRefreshAt
+      ? {
+          ...previous,
+          attemptedAt,
+          nextAutoRefreshAt,
+          syncError: message
+        }
+      : previous);
+    return {
+      ...state,
+      loading: false,
+      error: message,
+      syncResults: updated
+        ? { ...state.syncResults, [broker]: updated }
+        : state.syncResults,
+      syncErrors: { ...state.syncErrors, [broker]: message }
+    };
+  }),
+  on(actions.restoreBrokerSyncSnapshot, (state, { result }) => {
+    const syncErrors = { ...state.syncErrors };
+    if (result.syncError) {
+      syncErrors[result.broker] = result.syncError;
+    } else {
+      delete syncErrors[result.broker];
+    }
+    return {
+      ...state,
+      syncResults: { ...state.syncResults, [result.broker]: result },
+      syncErrors
+    };
+  }),
   on(actions.brokersFailure, (state, { message }) => ({
     ...state,
     loading: false,
     error: message
   }))
 );
+
+function withoutBroker<T>(
+  values: Partial<Record<BrokerId, T>>,
+  broker: BrokerId
+): Partial<Record<BrokerId, T>> {
+  const updated = { ...values };
+  delete updated[broker];
+  return updated;
+}

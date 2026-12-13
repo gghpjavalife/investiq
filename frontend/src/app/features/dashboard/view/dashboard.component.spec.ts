@@ -12,7 +12,7 @@ import {
 } from '../../brokers/store/brokers.actions';
 import { BrokersApiService } from '../../brokers/service/brokers-api.service';
 import { selectBrokersLoading } from '../../brokers/store/brokers.selectors';
-import { BrokerDescriptor } from '../../brokers/model/broker.models';
+import { BrokerDescriptor, BrokerSyncResponse } from '../../brokers/model/broker.models';
 import { brokersReducer } from '../../brokers/store/brokers.reducer';
 import { calculatePortfolioSuccess } from '../../portfolio/store/portfolio.actions';
 import { portfolioReducer } from '../../portfolio/store/portfolio.reducer';
@@ -529,7 +529,9 @@ describe('DashboardComponent', () => {
     const page = fixture.nativeElement as HTMLElement;
     expect(page.querySelector('main.dashboard')?.getAttribute('data-presentation-state')).toBe('connected-empty');
     expect(page.textContent).toContain('Upstox connected');
+    expect(page.textContent).toContain('Synthetic broker status.');
     expect(page.querySelectorAll('app-metric-card')).toHaveLength(4);
+    expect(page.textContent.match(/Not synced/g)).toHaveLength(2);
     expect(page.textContent).toContain('No equity holdings were returned by the connected broker.');
     expect(page.querySelector('.oauth-guidance')).toBeNull();
     expect(page.querySelector('#portfolio-broker')).toBeNull();
@@ -537,12 +539,70 @@ describe('DashboardComponent', () => {
     expect(Array.from(page.querySelectorAll('button')).find(button =>
       button.textContent?.includes('Refresh')
     )?.disabled).toBe(false);
-    expect(page.querySelector('.broker-status-grid input[role="switch"][disabled]')).not.toBeNull();
+    expect(page.querySelector('.broker-status-grid input[role="switch"][disabled]')).toBeNull();
+    expect((page.querySelector('.broker-status-grid input[role="switch"]') as HTMLInputElement).checked).toBe(false);
     expect(page.querySelector('button[aria-describedby="broker-auth-guidance"]')).toBeNull();
     const thesisButton = Array.from(page.querySelectorAll('button'))
       .find(button => button.textContent?.includes('Portfolio AI Thesis')) as HTMLButtonElement;
     expect(thesisButton.disabled).toBe(true);
     expect(page.querySelector('.holdings-table')).toBeNull();
+  });
+
+  it('keeps auto refresh opt-in and dispatches at 60-second intervals only during NSE market hours', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-14T05:00:00Z'));
+    try {
+      const fixture = TestBed.createComponent(DashboardComponent);
+      fixture.detectChanges();
+      loadSyntheticBroker();
+      fixture.detectChanges();
+
+      const page = fixture.nativeElement as HTMLElement;
+      const autoRefresh = page.querySelector<HTMLInputElement>(
+        '.broker-status-grid input[role="switch"]'
+      );
+      expect(autoRefresh).not.toBeNull();
+      expect(autoRefresh?.checked).toBe(false);
+
+      autoRefresh?.click();
+      fixture.detectChanges();
+      expect(autoRefresh?.checked).toBe(true);
+
+      const store = TestBed.inject(Store);
+      const isLoading = store.selectSignal(selectBrokersLoading);
+      vi.advanceTimersByTime(59_999);
+      expect(isLoading()).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(isLoading()).toBe(true);
+      vi.advanceTimersByTime(60_000);
+      expect(isLoading()).toBe(true);
+      fixture.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not auto-refresh outside NSE market hours', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-14T11:00:00Z'));
+    try {
+      const fixture = TestBed.createComponent(DashboardComponent);
+      fixture.detectChanges();
+      loadSyntheticBroker();
+      fixture.detectChanges();
+
+      const page = fixture.nativeElement as HTMLElement;
+      page.querySelector<HTMLInputElement>(
+        '.broker-status-grid input[role="switch"]'
+      )?.click();
+      fixture.detectChanges();
+      vi.advanceTimersByTime(60_000);
+
+      expect(TestBed.inject(Store).selectSignal(selectBrokersLoading)()).toBe(false);
+      fixture.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('dispatches a broker sync from the existing Refresh control', () => {
@@ -592,6 +652,7 @@ describe('DashboardComponent', () => {
         returnPercentage: 0,
         holdings: []
       },
+      ...syncMetadataFields(),
       fetchedAt: '2026-12-13T04:30:00Z'
     };
     const store = TestBed.inject(Store);
@@ -611,13 +672,84 @@ describe('DashboardComponent', () => {
     expect(page.textContent).not.toContain('showing the last successful data');
 
     store.dispatch(syncBrokerSuccess({ result }));
+    fixture.detectChanges();
     expect(fixture.componentInstance.portfolioValueLabel()).toContain('123.45');
+    expect(page.querySelector('.sync-status')?.textContent).toContain(
+      '13 Dec 2026, 10:00 IST'
+    );
     store.dispatch(syncBrokerFailure({
       broker: 'UPSTOX',
       message: 'HTTP 503: temporary synchronization failure'
     }));
     fixture.detectChanges();
     expect(page.textContent).toContain('showing the last successful data');
+    expect(fixture.componentInstance.selectedBrokerSync()?.fetchedAt)
+      .toBe('2026-12-13T04:30:00Z');
+    fixture.componentInstance.autoRefreshEnabled.set(true);
+    fixture.detectChanges();
+    expect(page.textContent).toContain(
+      'Automatic refresh will retry on the next 60-second interval.'
+    );
+  });
+
+  it('enables Portfolio AI Thesis for supported trading holdings and broker cash', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    loadHoldings([{ ...holding('SYNTH-TRADE'), assetType: 'Trading' }]);
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.canRequestPortfolioThesis()).toBe(true);
+
+    TestBed.inject(Store).dispatch(calculatePortfolioSuccess({
+      portfolio: {
+        grossExposure: 0,
+        netMarketValue: 0,
+        investedValue: 0,
+        profitLoss: 0,
+        returnPercentage: 0,
+        holdings: []
+      }
+    }));
+    TestBed.inject(Store).dispatch(syncBrokerSuccess({
+      result: {
+        broker: 'UPSTOX',
+        availableCash: 500,
+        holdings: {
+          grossExposure: 0,
+          netMarketValue: 0,
+          investedValue: 0,
+          profitLoss: 0,
+          returnPercentage: 0,
+          holdings: []
+        },
+        positions: {
+          grossExposure: 0,
+          netMarketValue: 0,
+          investedValue: 0,
+          profitLoss: 0,
+          returnPercentage: 0,
+          holdings: []
+        },
+        portfolio: {
+          grossExposure: 0,
+          netMarketValue: 0,
+          investedValue: 0,
+          profitLoss: 0,
+          returnPercentage: 0,
+          holdings: []
+        },
+        ...syncMetadataFields(),
+        fetchedAt: '2026-12-13T04:30:00Z'
+      }
+    }));
+
+    fixture.detectChanges();
+    expect(fixture.componentInstance.canRequestPortfolioThesis()).toBe(true);
+    const thesisButton = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('button')
+    ).find(button => button.textContent?.includes('Portfolio AI Thesis')) as HTMLButtonElement;
+    expect(thesisButton.disabled).toBe(false);
   });
 
   it('shows server-calculated metrics and prompts for missing Gemini configuration', async () => {
@@ -845,6 +977,7 @@ describe('DashboardComponent', () => {
           returnPercentage: 10,
           holdings: []
         },
+        ...syncMetadataFields(),
         fetchedAt: '2026-12-13T04:30:00Z'
       }
     }));
@@ -1161,3 +1294,30 @@ describe('DashboardComponent', () => {
     }
   });
 });
+
+function syncMetadataFields(): Pick<
+  BrokerSyncResponse,
+  | 'mutualFunds'
+  | 'accountIdentity'
+  | 'attemptedAt'
+  | 'lastSuccessfulSyncAt'
+  | 'nextAutoRefreshAt'
+  | 'feedDiagnostics'
+> {
+  const emptySummary: BrokerSyncResponse['mutualFunds'] = {
+    grossExposure: 0,
+    netMarketValue: 0,
+    investedValue: 0,
+    profitLoss: 0,
+    returnPercentage: 0,
+    holdings: []
+  };
+  return {
+    mutualFunds: emptySummary,
+    accountIdentity: null,
+    attemptedAt: '2026-12-13T04:30:00Z',
+    lastSuccessfulSyncAt: '2026-12-13T04:30:00Z',
+    nextAutoRefreshAt: '2026-12-13T04:31:00Z',
+    feedDiagnostics: {}
+  };
+}

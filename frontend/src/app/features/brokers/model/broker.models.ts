@@ -195,11 +195,46 @@ export interface BrokerPortfolioSummary {
   }>;
 }
 
+export type BrokerSyncFeed =
+  | 'CASH'
+  | 'TRADING'
+  | 'EQUITY'
+  | 'MUTUAL_FUNDS'
+  | 'ACCOUNT_PROFILE';
+
+export type BrokerSyncFeedStatus =
+  | 'SUCCESS'
+  | 'ERROR'
+  | 'UNSUPPORTED'
+  | 'UNAVAILABLE';
+
+export interface BrokerSyncFeedDiagnostic {
+  status: BrokerSyncFeedStatus;
+  message: string;
+  attemptedAt: string;
+  completedAt: string | null;
+  httpStatus: number | null;
+  retryAt: string | null;
+  lastSuccessfulAt: string | null;
+}
+
+export interface BrokerAccountIdentity {
+  displayName: string | null;
+  identifier: string | null;
+}
+
 export interface BrokerSyncResponse {
   broker: BrokerId;
   availableCash: number | null;
   holdings: BrokerPortfolioSummary;
   positions: BrokerPortfolioSummary;
+  mutualFunds: BrokerPortfolioSummary;
   portfolio: BrokerPortfolioSummary;
   fetchedAt: string;
+  accountIdentity: BrokerAccountIdentity | null;
+  attemptedAt: string;
+  lastSuccessfulSyncAt: string | null;
+  nextAutoRefreshAt: string;
+  feedDiagnostics: Partial<Record<BrokerSyncFeed, BrokerSyncFeedDiagnostic>>;
+  syncError?: string | null;
 }

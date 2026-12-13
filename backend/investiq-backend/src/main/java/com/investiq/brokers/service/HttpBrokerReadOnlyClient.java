@@ -2,17 +2,26 @@ package com.investiq.brokers.service;
 
 import com.investiq.brokers.exception.BrokerDataException;
 import com.investiq.brokers.exception.BrokerIntegrationUnavailableException;
+import com.investiq.brokers.model.BrokerAccountIdentity;
 import com.investiq.brokers.model.BrokerId;
 import com.investiq.brokers.model.BrokerReadOnlySnapshot;
+import com.investiq.brokers.model.BrokerSyncFeed;
+import com.investiq.brokers.model.BrokerSyncFeedDiagnostic;
+import com.investiq.brokers.model.BrokerSyncFeedStatus;
 import com.investiq.security.VerifiedOwnerScope;
 import java.time.Instant;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.MediaType;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
@@ -30,6 +39,8 @@ public class HttpBrokerReadOnlyClient implements BrokerReadOnlyClient {
     private final RestClient restClient;
     private final BrokerOAuthProperties properties;
     private final BrokerOAuthService oauth;
+    private final Map<String, BrokerAccountIdentity> accountIdentities =
+        new ConcurrentHashMap<>();
 
     @Autowired
     public HttpBrokerReadOnlyClient(
@@ -63,9 +74,9 @@ public class HttpBrokerReadOnlyClient implements BrokerReadOnlyClient {
         try {
             String accessToken = new String(token);
             return switch (broker) {
-                case UPSTOX -> fetchUpstox(accessToken);
-                case ZERODHA -> fetchZerodha(accessToken);
-                case DHAN -> fetchDhan(accessToken);
+                case UPSTOX -> fetchUpstox(owner, accessToken);
+                case ZERODHA -> fetchZerodha(owner, accessToken);
+                case DHAN -> fetchDhan(owner, accessToken);
                 case ANGEL_ONE, CUSTOM -> throw new BrokerIntegrationUnavailableException();
             };
         } finally {
@@ -73,13 +84,40 @@ public class HttpBrokerReadOnlyClient implements BrokerReadOnlyClient {
         }
     }
 
-    private BrokerReadOnlySnapshot fetchUpstox(String token) {
+    @Override
+    public void clearAccountIdentity(VerifiedOwnerScope owner, BrokerId broker) {
+        accountIdentities.remove(identityKey(owner, broker));
+    }
+
+    private BrokerReadOnlySnapshot fetchUpstox(VerifiedOwnerScope owner, String token) {
         String base = properties.getUpstox().getApiBaseUri();
         Map<String, String> headers = Map.of("Authorization", "Bearer " + token);
-        Object account = get(base + "/user/get-funds-and-margin?api_version=2.0&segment=SEC", headers);
-        Object positions = get(base + "/portfolio/short-term-positions?api_version=2.0", headers);
-        Object holdings = get(base + "/portfolio/long-term-holdings?api_version=2.0", headers);
-        return new BrokerReadOnlySnapshot(account, positions, refreshUpstoxPrices(base, token, holdings), Instant.now());
+        var diagnostics = new EnumMap<BrokerSyncFeed, BrokerSyncFeedDiagnostic>(
+            BrokerSyncFeed.class
+        );
+        Instant attemptedAt = Instant.now();
+        Object account = feed(diagnostics, BrokerSyncFeed.CASH, "Upstox cash",
+            () -> get(base + "/user/get-funds-and-margin?api_version=2.0&segment=SEC", headers));
+        Object positions = feed(diagnostics, BrokerSyncFeed.TRADING, "Upstox positions",
+            () -> get(base + "/portfolio/short-term-positions?api_version=2.0", headers));
+        Object holdings = feed(diagnostics, BrokerSyncFeed.EQUITY, "Upstox holdings",
+            () -> refreshUpstoxPrices(
+                base,
+                token,
+                get(base + "/portfolio/long-term-holdings?api_version=2.0", headers)
+            ));
+        unsupported(diagnostics, BrokerSyncFeed.MUTUAL_FUNDS,
+            "The InvestIQ Upstox adapter does not expose a verified mutual-fund holdings feed.");
+        BrokerAccountIdentity identity = accountIdentity(
+            owner,
+            BrokerId.UPSTOX,
+            diagnostics,
+            () -> get(base + "/user/profile?api_version=2.0", headers),
+            "Upstox"
+        );
+        return new BrokerReadOnlySnapshot(
+            account, positions, holdings, null, identity, Instant.now(), diagnostics
+        );
     }
 
     private Object refreshUpstoxPrices(String base, String token, Object payload) {
@@ -110,29 +148,74 @@ public class HttpBrokerReadOnlyClient implements BrokerReadOnlyClient {
         return Map.of("data", holdings);
     }
 
-    private BrokerReadOnlySnapshot fetchZerodha(String token) {
+    private BrokerReadOnlySnapshot fetchZerodha(VerifiedOwnerScope owner, String token) {
         var config = properties.getZerodha();
         Map<String, String> headers = Map.of(
             "Authorization", "token " + config.getClientId() + ":" + token,
             "X-Kite-Version", "3"
         );
         String base = config.getApiBaseUri();
-        Object account = get(base + "/user/margins/equity", headers);
-        Object positions = get(base + "/portfolio/positions", headers);
-        Object holdings = get(base + "/portfolio/holdings", headers);
-        return new BrokerReadOnlySnapshot(account, positions, holdings, Instant.now());
+        var diagnostics = new EnumMap<BrokerSyncFeed, BrokerSyncFeedDiagnostic>(
+            BrokerSyncFeed.class
+        );
+        Object account = feed(diagnostics, BrokerSyncFeed.CASH, "Zerodha cash",
+            () -> get(base + "/user/margins/equity", headers));
+        Object positions = feed(diagnostics, BrokerSyncFeed.TRADING, "Zerodha positions",
+            () -> get(base + "/portfolio/positions", headers));
+        Object holdings = feed(diagnostics, BrokerSyncFeed.EQUITY, "Zerodha holdings",
+            () -> get(base + "/portfolio/holdings", headers));
+        unsupported(diagnostics, BrokerSyncFeed.MUTUAL_FUNDS,
+            "The InvestIQ Zerodha adapter does not normalize mutual-fund holdings yet.");
+        BrokerAccountIdentity identity = accountIdentity(
+            owner,
+            BrokerId.ZERODHA,
+            diagnostics,
+            () -> get(base + "/user/profile", headers),
+            "Zerodha"
+        );
+        return new BrokerReadOnlySnapshot(
+            account,
+            positions,
+            holdings,
+            null,
+            identity,
+            Instant.now(),
+            diagnostics
+        );
     }
 
-    private BrokerReadOnlySnapshot fetchDhan(String token) {
+    private BrokerReadOnlySnapshot fetchDhan(VerifiedOwnerScope owner, String token) {
         var config = properties.getDhan();
         Map<String, String> headers = Map.of(
             "access-token", token,
             "client-id", config.getClientId()
         );
         String base = config.getApiBaseUri();
-        Object account = get(base + "/fundlimit", headers);
-        List<Map<String, Object>> positions = copyRows(rows(get(base + "/positions", headers)));
-        List<Map<String, Object>> holdings = copyRows(rows(get(base + "/holdings", headers)));
+        var diagnostics = new EnumMap<BrokerSyncFeed, BrokerSyncFeedDiagnostic>(
+            BrokerSyncFeed.class
+        );
+        Object account = feed(diagnostics, BrokerSyncFeed.CASH, "Dhan cash",
+            () -> get(base + "/fundlimit", headers));
+        List<Map<String, Object>> positionRows = feed(
+            diagnostics,
+            BrokerSyncFeed.TRADING,
+            "Dhan positions",
+            () -> copyRows(rows(get(base + "/positions", headers)))
+        );
+        List<Map<String, Object>> holdingRows = feed(
+            diagnostics,
+            BrokerSyncFeed.EQUITY,
+            "Dhan holdings",
+            () -> copyRows(rows(get(base + "/holdings", headers)))
+        );
+        boolean positionsAvailable = positionRows != null;
+        boolean holdingsAvailable = holdingRows != null;
+        List<Map<String, Object>> positions = positionsAvailable
+            ? positionRows
+            : new ArrayList<>();
+        List<Map<String, Object>> holdings = holdingsAvailable
+            ? holdingRows
+            : new ArrayList<>();
         List<Integer> securityIds = new ArrayList<>();
         for (Map<String, Object> row : positions) {
             addSecurityId(row, securityIds);
@@ -141,20 +224,193 @@ public class HttpBrokerReadOnlyClient implements BrokerReadOnlyClient {
             addSecurityId(row, securityIds);
         }
         if (!securityIds.isEmpty()) {
-            Object quotePayload = post(
-                base + "/marketfeed/ltp",
-                headers,
-                Map.of("NSE_EQ", securityIds)
-            );
-            enrichDhanPrices(quotePayload, positions);
-            enrichDhanPrices(quotePayload, holdings);
+            Instant quoteAttemptedAt = Instant.now();
+            try {
+                Object quotePayload = post(
+                    base + "/marketfeed/ltp",
+                    headers,
+                    Map.of("NSE_EQ", securityIds)
+                );
+                enrichDhanPrices(quotePayload, positions);
+                enrichDhanPrices(quotePayload, holdings);
+            } catch (BrokerDataException exception) {
+                markFeedError(
+                    diagnostics,
+                    BrokerSyncFeed.TRADING,
+                    "Dhan position quote enrichment",
+                    quoteAttemptedAt,
+                    exception
+                );
+                markFeedError(
+                    diagnostics,
+                    BrokerSyncFeed.EQUITY,
+                    "Dhan holding quote enrichment",
+                    quoteAttemptedAt,
+                    exception
+                );
+                positionsAvailable = false;
+                holdingsAvailable = false;
+            }
         }
+        unsupported(diagnostics, BrokerSyncFeed.MUTUAL_FUNDS,
+            "Dhan does not expose a mutual-fund holdings endpoint.");
+        BrokerAccountIdentity identity = accountIdentity(
+            owner,
+            BrokerId.DHAN,
+            diagnostics,
+            () -> get(base + "/profile", headers),
+            "Dhan"
+        );
         return new BrokerReadOnlySnapshot(
             account,
-            Map.of("data", positions),
-            Map.of("data", holdings),
-            Instant.now()
+            positionsAvailable ? Map.of("data", positions) : null,
+            holdingsAvailable ? Map.of("data", holdings) : null,
+            null,
+            identity,
+            Instant.now(),
+            diagnostics
         );
+    }
+
+    private <T> T feed(
+        Map<BrokerSyncFeed, BrokerSyncFeedDiagnostic> diagnostics,
+        BrokerSyncFeed feed,
+        String label,
+        Supplier<T> request
+    ) {
+        Instant startedAt = Instant.now();
+        try {
+            T value = request.get();
+            Instant completedAt = Instant.now();
+            diagnostics.put(feed, new BrokerSyncFeedDiagnostic(
+                BrokerSyncFeedStatus.SUCCESS,
+                label + " refreshed.",
+                startedAt,
+                completedAt,
+                null,
+                null,
+                completedAt
+            ));
+            return value;
+        } catch (BrokerDataException exception) {
+            markFeedError(diagnostics, feed, label, startedAt, exception);
+            return null;
+        }
+    }
+
+    private void markFeedError(
+        Map<BrokerSyncFeed, BrokerSyncFeedDiagnostic> diagnostics,
+        BrokerSyncFeed feed,
+        String label,
+        Instant attemptedAt,
+        BrokerDataException exception
+    ) {
+        Instant completedAt = Instant.now();
+        Instant retryAt = exception.retryAfterSeconds() == null
+            ? null
+            : completedAt.plusSeconds(exception.retryAfterSeconds());
+        diagnostics.put(feed, new BrokerSyncFeedDiagnostic(
+            BrokerSyncFeedStatus.ERROR,
+            label + " failed: " + exception.getMessage(),
+            attemptedAt,
+            completedAt,
+            exception.httpStatus(),
+            retryAt,
+            null
+        ));
+    }
+
+    private void unsupported(
+        Map<BrokerSyncFeed, BrokerSyncFeedDiagnostic> diagnostics,
+        BrokerSyncFeed feed,
+        String message
+    ) {
+        Instant now = Instant.now();
+        diagnostics.put(feed, new BrokerSyncFeedDiagnostic(
+            BrokerSyncFeedStatus.UNSUPPORTED,
+            message,
+            now,
+            now,
+            null,
+            null,
+            null
+        ));
+    }
+
+    private BrokerAccountIdentity accountIdentity(
+        VerifiedOwnerScope owner,
+        BrokerId broker,
+        Map<BrokerSyncFeed, BrokerSyncFeedDiagnostic> diagnostics,
+        Supplier<Object> request,
+        String provider
+    ) {
+        String key = identityKey(owner, broker);
+        BrokerAccountIdentity cached = accountIdentities.get(key);
+        if (cached != null) {
+            Instant now = Instant.now();
+            diagnostics.put(BrokerSyncFeed.ACCOUNT_PROFILE, new BrokerSyncFeedDiagnostic(
+                BrokerSyncFeedStatus.SUCCESS,
+                "Verified " + provider + " account identity is available.",
+                now,
+                now,
+                null,
+                null,
+                now
+            ));
+            return cached;
+        }
+
+        Object payload = feed(
+            diagnostics,
+            BrokerSyncFeed.ACCOUNT_PROFILE,
+            provider + " account profile",
+            request
+        );
+        if (payload == null) {
+            return null;
+        }
+        Map<?, ?> root = object(payload);
+        Object nestedData = root.get("data");
+        Map<?, ?> data = nestedData instanceof Map<?, ?> map ? map : root;
+        if (payload instanceof List<?> rootList && !rootList.isEmpty()) {
+            data = object(rootList.getFirst());
+        } else if (nestedData instanceof List<?> list && !list.isEmpty()) {
+            data = object(list.getFirst());
+        }
+        String displayName = firstText(data, switch (broker) {
+            case UPSTOX -> new String[] {"user_name", "user_shortname"};
+            case ZERODHA -> new String[] {"user_name", "user_shortname"};
+            case DHAN -> new String[] {"dhanClientName", "name"};
+            default -> new String[] {};
+        });
+        String identifier = firstText(data, switch (broker) {
+            case UPSTOX, ZERODHA -> new String[] {"user_id"};
+            case DHAN -> new String[] {"dhanClientId", "clientId"};
+            default -> new String[] {};
+        });
+        if (displayName.isBlank() && identifier.isBlank()) {
+            return null;
+        }
+        BrokerAccountIdentity identity = new BrokerAccountIdentity(
+            displayName.isBlank() ? null : displayName,
+            identifier.isBlank() ? null : identifier
+        );
+        accountIdentities.put(key, identity);
+        return identity;
+    }
+
+    private String identityKey(VerifiedOwnerScope owner, BrokerId broker) {
+        return owner.value() + ":" + broker.name();
+    }
+
+    private String firstText(Map<?, ?> data, String[] keys) {
+        for (String key : keys) {
+            Object value = data.get(key);
+            if (value != null && !value.toString().isBlank()) {
+                return value.toString().trim();
+            }
+        }
+        return "";
     }
 
     private void addSecurityId(Map<String, Object> row, List<Integer> ids) {
@@ -201,8 +457,12 @@ public class HttpBrokerReadOnlyClient implements BrokerReadOnlyClient {
                 .retrieve()
                 .body(Object.class);
         } catch (RestClientResponseException exception) {
+            Long retryAfterSeconds = retryAfterSeconds(exception.getResponseHeaders());
             throw new BrokerDataException(
-                "Broker read-only request failed with HTTP " + exception.getStatusCode().value() + "."
+                "Broker read-only request failed with HTTP "
+                    + exception.getStatusCode().value() + ".",
+                exception.getStatusCode().value(),
+                retryAfterSeconds
             );
         } catch (RestClientException exception) {
             throw new BrokerDataException("Broker read-only request failed due to a network or timeout error.");
@@ -220,9 +480,12 @@ public class HttpBrokerReadOnlyClient implements BrokerReadOnlyClient {
                 .retrieve()
                 .body(Object.class);
         } catch (RestClientResponseException exception) {
+            Long retryAfterSeconds = retryAfterSeconds(exception.getResponseHeaders());
             throw new BrokerDataException(
                 "Broker read-only quote request failed with HTTP "
-                    + exception.getStatusCode().value() + "."
+                    + exception.getStatusCode().value() + ".",
+                exception.getStatusCode().value(),
+                retryAfterSeconds
             );
         } catch (RestClientException exception) {
             throw new BrokerDataException("Broker read-only quote request failed due to a network or timeout error.");
@@ -255,6 +518,20 @@ public class HttpBrokerReadOnlyClient implements BrokerReadOnlyClient {
 
     private Map<?, ?> object(Object value) {
         return value instanceof Map<?, ?> map ? map : Map.of();
+    }
+
+    private Long retryAfterSeconds(HttpHeaders headers) {
+        if (headers == null || headers.getFirst(HttpHeaders.RETRY_AFTER) == null) {
+            return null;
+        }
+        try {
+            long seconds = Long.parseLong(headers.getFirst(HttpHeaders.RETRY_AFTER));
+            return seconds > 0 && seconds <= Duration.ofHours(24).toSeconds()
+                ? seconds
+                : null;
+        } catch (NumberFormatException exception) {
+            return null;
+        }
     }
 
     private String value(Map<String, Object> row, String name) {

@@ -130,9 +130,11 @@ public class BrokerController {
         @Valid @RequestBody BrokerConnectRequest request,
         Authentication authentication
     ) {
+        var owner = owners.resolveScope(authentication);
+        integration.clearAccountIdentity(owner, broker);
         return ApiResponse.success(oauth.initiate(
             broker,
-            owners.resolveScope(authentication),
+            owner,
             request.consentToStoreCredentials()
         ));
     }
@@ -177,7 +179,10 @@ public class BrokerController {
         @PathVariable BrokerId broker,
         Authentication authentication
     ) {
-        return ApiResponse.success(oauth.disconnect(owners.resolveScope(authentication), broker));
+        var owner = owners.resolveScope(authentication);
+        BrokerConnectionStatusInfo result = oauth.disconnect(owner, broker);
+        integration.clearAccountIdentity(owner, broker);
+        return ApiResponse.success(result);
     }
 
     @PostMapping("/{broker}/sync")
