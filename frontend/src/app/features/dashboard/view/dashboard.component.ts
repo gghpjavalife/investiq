@@ -14,9 +14,11 @@ import {
   disconnectBroker,
   initiateBrokerConnection,
   loadBrokers,
+  setBrokerAutoRefreshEnabled,
   syncBroker
 } from '../../brokers/store/brokers.actions';
 import {
+  selectBrokerAutoRefreshEnabled,
   selectBrokerInitiations,
   selectBrokers,
   selectBrokersError,
@@ -33,6 +35,7 @@ import {
   type BrokerConfigurationDefinition,
   type BrokerDescriptor,
   type BrokerId,
+  type BrokerSyncResponse,
   type ConfigurableBrokerId
 } from '../../brokers/model/broker.models';
 import { type CalculatedHolding } from '../../portfolio/model/portfolio.models';
@@ -244,12 +247,12 @@ export class DashboardComponent implements OnInit {
   readonly brokersError = this.store.selectSignal(selectBrokersError);
   readonly brokerSyncResults = this.store.selectSignal(selectBrokerSyncResults);
   readonly brokerSyncErrors = this.store.selectSignal(selectBrokerSyncErrors);
+  readonly autoRefreshEnabled = this.store.selectSignal(selectBrokerAutoRefreshEnabled);
   readonly summary = this.store.selectSignal(selectPortfolioSummary);
   readonly holdings = this.store.selectSignal(selectCalculatedHoldings);
   readonly loading = this.store.selectSignal(selectPortfolioLoading);
   readonly error = this.store.selectSignal(selectPortfolioError);
   readonly selectedBrokerId = signal<BrokerId | null>(null);
-  readonly autoRefreshEnabled = signal(false);
   readonly brokerStorageConsent = signal(false);
   readonly brokerConsentLoading = signal(false);
   readonly brokerConsentError = signal<string | null>(null);
@@ -415,17 +418,22 @@ export class DashboardComponent implements OnInit {
       && this.localStorageScopeKey() === 'local'
   );
   readonly autoRefreshStatus = computed(() => {
-    if (!this.autoRefreshEnabled()) {
+    if (!this.autoRefreshEnabled() || !this.canAutoRefresh()) {
       return null;
     }
     const result = this.selectedBrokerSync();
-    const retryAt = result ? Date.parse(result.nextAutoRefreshAt) : Number.NaN;
-    if (this.selectedBrokerSyncError() && Number.isFinite(retryAt)) {
-      return Date.now() < retryAt
-        ? `Automatic refresh paused until ${this.formatSyncAt(result?.nextAutoRefreshAt ?? '')}.`
-        : 'Automatic refresh will retry on the next 60-second interval.';
+    this.autoRefreshClock();
+    if (result && this.hasActiveRateLimitBackoff(result)) {
+      if (this.isNightlySettlementWindow()) {
+        return `Broker ledger locked (HTTP 423) — auto-refresh paused until ${
+          this.formatClockAt(result.nextAutoRefreshAt)
+        } IST`;
+      }
+      return 'Broker ledger locked (HTTP 423) — auto-refresh paused for 10m';
     }
-    return 'Automatic refresh runs every 60 seconds during NSE market hours (weekdays, 09:15–15:30 IST).';
+    return this.isNightlySettlementWindow()
+      ? 'Broker auto-refresh paused during nightly settlement (23:55–01:30 IST)'
+      : null;
   });
   readonly canRequestPortfolioThesis = computed(() =>
     this.holdings().length > 0
@@ -462,6 +470,7 @@ export class DashboardComponent implements OnInit {
     nonNullable: true,
     validators: [Validators.required, Validators.maxLength(200)]
   });
+  private readonly autoRefreshClock = signal(Date.now());
   private readonly portfolioThesisCache = new Map<string, PortfolioThesisResponse>();
   private readonly portfolioThesisCartContext =
     signal<PortfolioThesisExecutionContext | null>(null);
@@ -473,9 +482,12 @@ export class DashboardComponent implements OnInit {
       if (scopeKey === this.activeBrokerConsentScope) {
         return;
       }
+      const previousScope = this.activeBrokerConsentScope;
       this.activeBrokerConsentScope = scopeKey;
       const generation = ++this.brokerConsentGeneration;
-      this.autoRefreshEnabled.set(false);
+      if (previousScope !== null) {
+        this.store.dispatch(setBrokerAutoRefreshEnabled({ enabled: false }));
+      }
       this.brokerStorageConsent.set(false);
       this.brokerConsentError.set(null);
       this.brokerConsentLoading.set(scopeKey !== null);
@@ -490,8 +502,7 @@ export class DashboardComponent implements OnInit {
     effect(onCleanup => {
       const broker = this.selectedBroker();
       if (!broker || broker.connectionStatus !== 'CONNECTED'
-        || this.localStorageScopeKey() !== 'local') {
-        this.autoRefreshEnabled.set(false);
+        || !this.canAutoRefresh()) {
         return;
       }
       if (!this.autoRefreshEnabled()) {
@@ -500,18 +511,17 @@ export class DashboardComponent implements OnInit {
 
       const brokerId = broker.id;
       const timer = window.setInterval(() => {
+        this.autoRefreshClock.set(Date.now());
         const currentBroker = this.selectedBroker();
         if (
           currentBroker?.id !== brokerId
           || currentBroker.connectionStatus !== 'CONNECTED'
+          || !this.canAutoRefresh()
           || this.brokersLoading()
           || !this.isNseMarketHours()
           || this.isNightlySettlementWindow()
+          || !this.canStartAutomaticRefreshNow()
         ) {
-          return;
-        }
-        const nextRefreshAt = this.selectedBrokerSync()?.nextAutoRefreshAt;
-        if (nextRefreshAt && Date.now() < Date.parse(nextRefreshAt)) {
           return;
         }
         this.store.dispatch(syncBroker({ broker: brokerId }));
@@ -701,17 +711,30 @@ export class DashboardComponent implements OnInit {
     }
   }
 
-  refreshBroker(): void {
+  refreshBroker(manual = true): void {
     const broker = this.selectedBroker();
     if (broker?.connectionStatus === 'CONNECTED' && !this.brokersLoading()) {
-      this.store.dispatch(syncBroker({ broker: broker.id }));
+      this.store.dispatch(syncBroker({
+        broker: broker.id,
+        manual,
+        requestedAt: manual ? new Date().toISOString() : undefined
+      }));
     }
   }
 
   setAutoRefresh(event: Event): void {
     const target = event.target;
     if (target instanceof HTMLInputElement) {
-      this.autoRefreshEnabled.set(target.checked && this.canAutoRefresh());
+      const enabled = target.checked && this.canAutoRefresh();
+      this.store.dispatch(setBrokerAutoRefreshEnabled({ enabled }));
+      if (
+        enabled
+        && !this.brokersLoading()
+        && !this.isNightlySettlementWindow()
+        && !this.hasActiveRateLimitBackoff(this.selectedBrokerSync())
+      ) {
+        this.refreshBroker(false);
+      }
     }
   }
 
@@ -1046,6 +1069,41 @@ export class DashboardComponent implements OnInit {
       minute: '2-digit',
       hour12: false
     })} IST`;
+  }
+
+  private formatClockAt(value: string): string {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) {
+      return value;
+    }
+    return new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }).format(date);
+  }
+
+  private hasActiveRateLimitBackoff(
+    result: BrokerSyncResponse | null
+  ): boolean {
+    const retryAt = result ? Date.parse(result.nextAutoRefreshAt) : Number.NaN;
+    return Number.isFinite(retryAt)
+      && Date.now() < retryAt
+      && Object.values(result?.feedDiagnostics ?? {}).some(diagnostic =>
+        diagnostic?.httpStatus === 423
+        && (diagnostic.status === 'ERROR' || diagnostic.status === 'UNAVAILABLE')
+      );
+  }
+
+  private canStartAutomaticRefreshNow(): boolean {
+    if (this.hasActiveRateLimitBackoff(this.selectedBrokerSync())) {
+      return false;
+    }
+    const attemptedAt = this.selectedBrokerSync()?.attemptedAt;
+    const attemptedTime = attemptedAt ? Date.parse(attemptedAt) : Number.NaN;
+    return !Number.isFinite(attemptedTime)
+      || Date.now() - attemptedTime >= 60_000;
   }
 
   brokerAccountLabel(): string | null {

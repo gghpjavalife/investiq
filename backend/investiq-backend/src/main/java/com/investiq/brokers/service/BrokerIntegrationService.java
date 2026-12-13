@@ -230,15 +230,9 @@ public class BrokerIntegrationService {
             return next;
         }
         Instant backoff = attemptedAt.plusSeconds(600);
-        Instant providerRetry = diagnostics.values().stream()
-            .map(BrokerSyncFeedDiagnostic::retryAt)
-            .filter(java.util.Objects::nonNull)
-            .max(Instant::compareTo)
-            .orElse(backoff);
-        Instant retryAt = backoff.isAfter(providerRetry) ? backoff : providerRetry;
         return endOfSettlementWindow(attemptedAt)
-            .filter(end -> end.isAfter(retryAt))
-            .orElse(retryAt);
+            .filter(end -> end.isAfter(backoff))
+            .orElse(backoff);
     }
 
     private java.util.Optional<Instant> endOfSettlementWindow(Instant now) {

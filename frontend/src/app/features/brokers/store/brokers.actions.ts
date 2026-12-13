@@ -21,7 +21,11 @@ export const initiateBrokerConnectionSuccess = createAction(
 );
 export const syncBroker = createAction(
   '[Brokers] Sync',
-  props<{ broker: BrokerId }>()
+  props<{ broker: BrokerId; manual?: boolean; requestedAt?: string }>()
+);
+export const setBrokerAutoRefreshEnabled = createAction(
+  '[Brokers] Set Auto Refresh',
+  props<{ enabled: boolean }>()
 );
 export const disconnectBroker = createAction(
   '[Brokers] Disconnect',

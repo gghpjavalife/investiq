@@ -28,6 +28,7 @@ import {
 import {
   disconnectBroker,
   loadBrokersSuccess,
+  setBrokerAutoRefreshEnabled,
   syncBroker,
   syncBrokerSuccess
 } from './brokers.actions';
@@ -138,6 +139,46 @@ describe('BrokersEffects sync', () => {
       expect.objectContaining({ broker: 'UPSTOX', accountIdentity: result.accountIdentity })
     );
     expect(store.selectSignal(selectPortfolioSummary)().netMarketValue).toBe(24);
+  });
+
+  it('starts one initial sync for a connected local broker with no saved snapshot', async () => {
+    api.sync.mockReturnValue(of(syncResult()));
+    const store = TestBed.inject(Store);
+    store.dispatch(setBrokerAutoRefreshEnabled({ enabled: false }));
+    store.dispatch(loadBrokersSuccess({
+      brokers: [{
+        id: 'UPSTOX',
+        displayName: 'Upstox',
+        authMethod: 'UPSTOX_OAUTH2',
+        capabilities: ['ACCOUNT', 'HOLDINGS', 'POSITIONS'],
+        connectionStatus: 'CONNECTED',
+        connectionMessage: 'Broker is connected.',
+        configurationSaved: true,
+        credentialStorageAvailable: true,
+        authorizationAvailable: true
+      }]
+    }));
+
+    await vi.waitFor(() => {
+      expect(api.sync).toHaveBeenCalledTimes(1);
+      expect(store.selectSignal(selectBrokerSyncResults)().UPSTOX).toBeDefined();
+    });
+  });
+
+  it('does not overlap manual and automatic sync requests', async () => {
+    const response = new Subject<BrokerSyncResponse>();
+    api.sync.mockReturnValue(response);
+    const store = TestBed.inject(Store);
+
+    store.dispatch(syncBroker({ broker: 'UPSTOX' }));
+    store.dispatch(syncBroker({ broker: 'UPSTOX' }));
+    expect(api.sync).toHaveBeenCalledTimes(1);
+
+    response.next(syncResult());
+    response.complete();
+    await vi.waitFor(() => {
+      expect(store.selectSignal(selectBrokerSyncResults)().UPSTOX).toBeDefined();
+    });
   });
 
   it('merges a successful feed with the last-good failed feed and recalculates through Java API', async () => {
@@ -343,6 +384,29 @@ describe('BrokersEffects sync', () => {
     expect(Date.parse(failed!.nextAutoRefreshAt) - Date.parse(failed!.attemptedAt))
       .toBe(600_000);
     expect(store.selectSignal(selectCalculatedHoldings)()).toEqual([holding]);
+  });
+
+  it('extends a request-level 423 cooldown through the settlement window', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-14T19:00:00Z'));
+    try {
+      api.sync.mockReturnValue(throwError(() => ({ status: 423 })));
+      const store = TestBed.inject(Store);
+      store.dispatch(syncBroker({ broker: 'UPSTOX' }));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const result = store.selectSignal(selectBrokerSyncResults)().UPSTOX;
+      expect(result?.attemptedAt).toBe('2026-12-14T19:00:00.000Z');
+      expect(result?.nextAutoRefreshAt).toBe('2026-12-14T20:00:00.000Z');
+      expect(store.selectSignal(selectBrokerSyncErrors)().UPSTOX).toContain(
+        'last successful data remains available'
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('clears in-memory holdings on disconnect even if deleting the stored pointer fails', async () => {

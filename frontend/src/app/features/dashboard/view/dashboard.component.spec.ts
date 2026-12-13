@@ -7,11 +7,16 @@ import { of, throwError } from 'rxjs';
 import {
   brokersFailure,
   loadBrokersSuccess,
+  setBrokerAutoRefreshEnabled,
+  syncBroker,
   syncBrokerFailure,
   syncBrokerSuccess
 } from '../../brokers/store/brokers.actions';
 import { BrokersApiService } from '../../brokers/service/brokers-api.service';
-import { selectBrokersLoading } from '../../brokers/store/brokers.selectors';
+import {
+  selectBrokerSyncResults,
+  selectBrokersLoading
+} from '../../brokers/store/brokers.selectors';
 import { BrokerDescriptor, BrokerSyncResponse } from '../../brokers/model/broker.models';
 import { brokersReducer } from '../../brokers/store/brokers.reducer';
 import { calculatePortfolioSuccess } from '../../portfolio/store/portfolio.actions';
@@ -540,7 +545,7 @@ describe('DashboardComponent', () => {
       button.textContent?.includes('Refresh')
     )?.disabled).toBe(false);
     expect(page.querySelector('.broker-status-grid input[role="switch"][disabled]')).toBeNull();
-    expect((page.querySelector('.broker-status-grid input[role="switch"]') as HTMLInputElement).checked).toBe(false);
+    expect((page.querySelector('.broker-status-grid input[role="switch"]') as HTMLInputElement).checked).toBe(true);
     expect(page.querySelector('button[aria-describedby="broker-auth-guidance"]')).toBeNull();
     const thesisButton = Array.from(page.querySelectorAll('button'))
       .find(button => button.textContent?.includes('Portfolio AI Thesis')) as HTMLButtonElement;
@@ -548,7 +553,7 @@ describe('DashboardComponent', () => {
     expect(page.querySelector('.holdings-table')).toBeNull();
   });
 
-  it('keeps auto refresh opt-in and dispatches at 60-second intervals only during NSE market hours', () => {
+  it('defaults auto refresh on and dispatches immediately when enabled, then every 60 seconds', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-14T05:00:00Z'));
     try {
@@ -562,27 +567,36 @@ describe('DashboardComponent', () => {
         '.broker-status-grid input[role="switch"]'
       );
       expect(autoRefresh).not.toBeNull();
+      expect(autoRefresh?.checked).toBe(true);
+
+      const store = TestBed.inject(Store);
+      store.dispatch(setBrokerAutoRefreshEnabled({ enabled: false }));
+      fixture.detectChanges();
       expect(autoRefresh?.checked).toBe(false);
+      vi.advanceTimersByTime(60_000);
+      expect(store.selectSignal(selectBrokersLoading)()).toBe(false);
 
       autoRefresh?.click();
       fixture.detectChanges();
       expect(autoRefresh?.checked).toBe(true);
-
-      const store = TestBed.inject(Store);
-      const isLoading = store.selectSignal(selectBrokersLoading);
+      expect(store.selectSignal(selectBrokersLoading)()).toBe(true);
+      store.dispatch(syncBrokerFailure({
+        broker: 'UPSTOX',
+        message: 'Synthetic refresh completed.'
+      }));
       vi.advanceTimersByTime(59_999);
-      expect(isLoading()).toBe(false);
+      expect(store.selectSignal(selectBrokersLoading)()).toBe(false);
       vi.advanceTimersByTime(1);
-      expect(isLoading()).toBe(true);
+      expect(store.selectSignal(selectBrokersLoading)()).toBe(true);
       vi.advanceTimersByTime(60_000);
-      expect(isLoading()).toBe(true);
+      expect(store.selectSignal(selectBrokersLoading)()).toBe(true);
       fixture.destroy();
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('does not auto-refresh outside NSE market hours', () => {
+  it('does not auto-refresh outside NSE market hours unless the user enables it', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-14T11:00:00Z'));
     try {
@@ -592,14 +606,111 @@ describe('DashboardComponent', () => {
       fixture.detectChanges();
 
       const page = fixture.nativeElement as HTMLElement;
-      page.querySelector<HTMLInputElement>(
-        '.broker-status-grid input[role="switch"]'
-      )?.click();
-      fixture.detectChanges();
       vi.advanceTimersByTime(60_000);
 
       expect(TestBed.inject(Store).selectSignal(selectBrokersLoading)()).toBe(false);
       fixture.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses the fixed 10-minute 423 cooldown, then returns to the 60-second cadence', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-14T05:00:00Z'));
+    try {
+      const fixture = TestBed.createComponent(DashboardComponent);
+      fixture.detectChanges();
+      loadSyntheticBroker();
+      const store = TestBed.inject(Store);
+      const emptySummary = {
+        grossExposure: 0,
+        netMarketValue: 0,
+        investedValue: 0,
+        profitLoss: 0,
+        returnPercentage: 0,
+        holdings: []
+      };
+      const attemptedAt = new Date().toISOString();
+      const nextAutoRefreshAt = new Date(Date.now() + 600_000).toISOString();
+      const failedResult: BrokerSyncResponse = {
+        broker: 'UPSTOX',
+        availableCash: null,
+        holdings: emptySummary,
+        positions: emptySummary,
+        portfolio: emptySummary,
+        ...syncMetadataFields(),
+        fetchedAt: attemptedAt,
+        attemptedAt,
+        nextAutoRefreshAt,
+        feedDiagnostics: {
+          CASH: {
+            status: 'ERROR',
+            message: 'Broker ledger locked.',
+            attemptedAt,
+            completedAt: attemptedAt,
+            httpStatus: 423,
+            retryAt: nextAutoRefreshAt,
+            lastSuccessfulAt: null
+          }
+        },
+        syncError: 'Broker ledger locked.'
+      };
+      store.dispatch(syncBrokerSuccess({ result: failedResult }));
+
+      vi.advanceTimersByTime(9 * 60_000);
+      expect(store.selectSignal(selectBrokersLoading)()).toBe(false);
+      vi.advanceTimersByTime(60_000);
+      expect(store.selectSignal(selectBrokersLoading)()).toBe(true);
+
+      const recoveredAt = new Date().toISOString();
+      store.dispatch(syncBrokerSuccess({
+        result: {
+          ...failedResult,
+          attemptedAt: recoveredAt,
+          lastSuccessfulSyncAt: recoveredAt,
+          nextAutoRefreshAt: new Date(Date.now() + 60_000).toISOString(),
+          feedDiagnostics: {
+            CASH: {
+              status: 'SUCCESS',
+              message: 'Cash refreshed.',
+              attemptedAt: recoveredAt,
+              completedAt: recoveredAt,
+              httpStatus: null,
+              retryAt: null,
+              lastSuccessfulAt: recoveredAt
+            }
+          },
+          syncError: null
+        }
+      }));
+      vi.advanceTimersByTime(59_999);
+      expect(store.selectSignal(selectBrokersLoading)()).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(store.selectSignal(selectBrokersLoading)()).toBe(true);
+      fixture.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cleans up the existing auto-refresh timer when the Dashboard is destroyed', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-14T05:00:00Z'));
+    try {
+      const fixture = TestBed.createComponent(DashboardComponent);
+      fixture.detectChanges();
+      loadSyntheticBroker();
+      fixture.detectChanges();
+      const store = TestBed.inject(Store);
+      const dispatch = vi.spyOn(store, 'dispatch');
+
+      fixture.destroy();
+      vi.advanceTimersByTime(60_000);
+
+      expect(dispatch).not.toHaveBeenCalledWith(
+        expect.objectContaining({ type: syncBroker.type })
+      );
     } finally {
       vi.useRealTimers();
     }
@@ -685,11 +796,107 @@ describe('DashboardComponent', () => {
     expect(page.textContent).toContain('showing the last successful data');
     expect(fixture.componentInstance.selectedBrokerSync()?.fetchedAt)
       .toBe('2026-12-13T04:30:00Z');
-    fixture.componentInstance.autoRefreshEnabled.set(true);
-    fixture.detectChanges();
-    expect(page.textContent).toContain(
-      'Automatic refresh will retry on the next 60-second interval.'
-    );
+    expect(fixture.componentInstance.autoRefreshStatus()).toBeNull();
+  });
+
+  it('shows the fixed 423 pause and nightly settlement messages without exponential backoff', () => {
+    vi.useFakeTimers();
+    try {
+      const fixture = TestBed.createComponent(DashboardComponent);
+      fixture.detectChanges();
+      loadSyntheticBroker();
+      const store = TestBed.inject(Store);
+      const initialRateLimitedResult: BrokerSyncResponse = {
+        broker: 'UPSTOX',
+        availableCash: null,
+        holdings: {
+          grossExposure: 0,
+          netMarketValue: 0,
+          investedValue: 0,
+          profitLoss: 0,
+          returnPercentage: 0,
+          holdings: []
+        },
+        positions: {
+          grossExposure: 0,
+          netMarketValue: 0,
+          investedValue: 0,
+          profitLoss: 0,
+          returnPercentage: 0,
+          holdings: []
+        },
+        portfolio: {
+          grossExposure: 0,
+          netMarketValue: 0,
+          investedValue: 0,
+          profitLoss: 0,
+          returnPercentage: 0,
+          holdings: []
+        },
+        ...syncMetadataFields(),
+        fetchedAt: '2026-12-14T05:00:00Z',
+        nextAutoRefreshAt: '2026-12-14T05:10:00Z',
+        feedDiagnostics: {
+          CASH: {
+            status: 'ERROR',
+            message: 'Broker ledger locked.',
+            attemptedAt: '2026-12-14T05:00:00Z',
+            completedAt: '2026-12-14T05:00:00Z',
+            httpStatus: 423,
+            retryAt: '2026-12-14T05:10:00Z',
+            lastSuccessfulAt: null
+          }
+        },
+        syncError: 'Broker ledger locked.'
+      };
+      store.dispatch(syncBrokerSuccess({ result: initialRateLimitedResult }));
+      vi.setSystemTime(new Date('2026-12-14T05:01:00Z'));
+      expect(fixture.componentInstance.autoRefreshStatus()).toBe(
+        'Broker ledger locked (HTTP 423) — auto-refresh paused for 10m'
+      );
+
+      fixture.componentInstance.refreshBroker();
+      expect(store.selectSignal(selectBrokersLoading)()).toBe(true);
+      expect(fixture.componentInstance.autoRefreshStatus()).toBeNull();
+      store.dispatch(syncBrokerSuccess({ result: initialRateLimitedResult }));
+
+      store.dispatch(syncBrokerSuccess({
+        result: {
+          ...store.selectSignal(selectBrokerSyncResults)().UPSTOX!,
+          attemptedAt: '2026-12-14T19:30:00Z',
+          nextAutoRefreshAt: '2026-12-14T20:00:00Z',
+          feedDiagnostics: {
+            CASH: {
+              status: 'ERROR',
+              message: 'Broker ledger locked.',
+              attemptedAt: '2026-12-14T19:30:00Z',
+              completedAt: '2026-12-14T19:30:00Z',
+              httpStatus: 423,
+              retryAt: '2026-12-14T20:00:00Z',
+              lastSuccessfulAt: null
+            }
+          }
+        }
+      }));
+      vi.setSystemTime(new Date('2026-12-14T19:45:00Z'));
+      expect(fixture.componentInstance.autoRefreshStatus()).toBe(
+        'Broker ledger locked (HTTP 423) — auto-refresh paused until 01:30 IST'
+      );
+
+      store.dispatch(syncBrokerSuccess({
+        result: {
+          ...store.selectSignal(selectBrokerSyncResults)().UPSTOX!,
+          nextAutoRefreshAt: '2026-12-14T19:40:00Z',
+          feedDiagnostics: {}
+        }
+      }));
+      expect(fixture.componentInstance.autoRefreshStatus()).toBe(
+        'Broker auto-refresh paused during nightly settlement (23:55–01:30 IST)'
+      );
+      fixture.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('enables Portfolio AI Thesis for supported trading holdings and broker cash', () => {

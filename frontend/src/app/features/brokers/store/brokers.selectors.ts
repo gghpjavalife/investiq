@@ -22,6 +22,10 @@ export const selectBrokerSyncErrors = createSelector(
   selectBrokersState,
   state => state.syncErrors
 );
+export const selectBrokerAutoRefreshEnabled = createSelector(
+  selectBrokersState,
+  state => state.autoRefreshEnabled
+);
 export const selectBrokersLoading = createSelector(
   selectBrokersState,
   state => state.loading

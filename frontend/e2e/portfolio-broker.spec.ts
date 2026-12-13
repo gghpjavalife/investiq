@@ -55,7 +55,7 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
     .toContainText('Upstox connected');
   await expect(page.locator('.broker-connection-message'))
     .toContainText('Broker is connected; credentials remain on this device.');
-  await expect(page.getByRole('switch', { name: 'Auto' })).not.toBeChecked();
+  await expect(page.getByRole('switch', { name: 'Auto' })).toBeChecked();
   await expect(page.locator('.metric-grid app-metric-card')).toHaveCount(4);
   await expect(page.getByRole('tab')).toHaveCount(4);
   await expect(page.getByRole('button', { name: 'Refresh' })).toBeEnabled();

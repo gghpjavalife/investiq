@@ -7,6 +7,7 @@ export interface BrokersState {
   initiations: Partial<Record<BrokerId, BrokerConnectionInitiation>>;
   syncResults: Partial<Record<BrokerId, BrokerSyncResponse>>;
   syncErrors: Partial<Record<BrokerId, string>>;
+  autoRefreshEnabled: boolean;
   loading: boolean;
   error: string | null;
 }
@@ -16,6 +17,7 @@ export const initialBrokersState: BrokersState = {
   initiations: {},
   syncResults: {},
   syncErrors: {},
+  autoRefreshEnabled: true,
   loading: false,
   error: null
 };
@@ -26,7 +28,16 @@ export const brokersReducer = createReducer(
   on(actions.loadBrokersSuccess, (state, { brokers }) => ({
     ...state,
     brokers,
+    autoRefreshEnabled: state.brokers.some(broker =>
+      broker.connectionStatus === 'CONNECTED'
+    ) && !brokers.some(broker => broker.connectionStatus === 'CONNECTED')
+      ? false
+      : state.autoRefreshEnabled,
     loading: false
+  })),
+  on(actions.setBrokerAutoRefreshEnabled, (state, { enabled }) => ({
+    ...state,
+    autoRefreshEnabled: enabled
   })),
   on(actions.initiateBrokerConnection, (state, { broker }) => ({
     ...state,
@@ -44,6 +55,7 @@ export const brokersReducer = createReducer(
     ...state,
     loading: true,
     error: null,
+    autoRefreshEnabled: false,
     syncResults: withoutBroker(state.syncResults, broker),
     syncErrors: withoutBroker(state.syncErrors, broker)
   })),
@@ -56,10 +68,25 @@ export const brokersReducer = createReducer(
     syncResults: withoutBroker(state.syncResults, broker),
     syncErrors: withoutBroker(state.syncErrors, broker)
   })),
-  on(actions.syncBroker, (state, { broker }) => {
+  on(actions.syncBroker, (state, { broker, manual, requestedAt }) => {
     const syncErrors = { ...state.syncErrors };
     delete syncErrors[broker];
-    return { ...state, loading: true, error: null, syncErrors };
+    const previous = state.syncResults[broker];
+    return {
+      ...state,
+      loading: true,
+      error: null,
+      syncErrors,
+      syncResults: manual && requestedAt && previous
+        ? {
+            ...state.syncResults,
+            [broker]: {
+              ...previous,
+              nextAutoRefreshAt: requestedAt
+            }
+          }
+        : state.syncResults
+    };
   }),
   on(actions.syncBrokerSuccess, (state, { result }) => {
     const syncErrors = { ...state.syncErrors };

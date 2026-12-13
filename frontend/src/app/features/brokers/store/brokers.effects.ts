@@ -201,9 +201,15 @@ export class BrokersEffects {
           return EMPTY;
         }
         return from(this.portfolioStorage.loadBrokerSyncSnapshot(connected.id)).pipe(
-          mergeMap(stored => {
+          mergeMap(async stored => {
             if (!this.isCurrentScope(scopeKey)) {
-              return EMPTY;
+              return [];
+            }
+            const currentResults = await firstValueFrom(
+              this.store.select(selectBrokerSyncResults).pipe(take(1))
+            );
+            if (!stored && currentResults[connected.id]) {
+              return [];
             }
             const result = stored
               ? this.restoreResult(stored.snapshot, stored.metadata)
@@ -217,9 +223,15 @@ export class BrokersEffects {
                     portfolio: result.portfolio
                   })
                 ]
-              : [portfolioActions.clearPortfolio()];
-            return from(restored);
+              : [
+                  portfolioActions.clearPortfolio(),
+                  ...(scopeKey === 'local'
+                    ? [actions.syncBroker({ broker: connected.id })]
+                    : [])
+                ];
+            return restored;
           }),
+          mergeMap(restored => from(restored)),
           catchError(() => of(actions.brokersFailure({
             message: 'Saved broker sync status could not be restored.'
           }))),
@@ -357,10 +369,7 @@ export class BrokersEffects {
       ?? stored?.snapshot
       ?? (stored ? this.restoreResult(null, stored.metadata) : null);
     const message = 'Broker synchronization failed; the last successful data remains available.';
-    const nextAutoRefreshAt = this.afterSeconds(
-      attemptedAt,
-      httpStatus === 423 ? 600 : 60
-    );
+    const nextAutoRefreshAt = this.nextAutoRefreshAt(attemptedAt, httpStatus);
     const feedDiagnostics = { ...(previous?.feedDiagnostics ?? {}) };
     for (const feed of DATA_FEEDS) {
       const lastSuccessfulAt = feedDiagnostics[feed]?.lastSuccessfulAt ?? null;
@@ -467,6 +476,34 @@ export class BrokersEffects {
     const parsed = Date.parse(timestamp);
     return new Date((Number.isNaN(parsed) ? Date.now() : parsed) + seconds * 1000)
       .toISOString();
+  }
+
+  private nextAutoRefreshAt(
+    attemptedAt: string,
+    httpStatus: number | undefined
+  ): string {
+    const retryAt = Date.parse(this.afterSeconds(
+      attemptedAt,
+      httpStatus === 423 ? 600 : 60
+    ));
+    if (httpStatus !== 423) {
+      return new Date(retryAt).toISOString();
+    }
+
+    const local = new Date(Date.parse(attemptedAt) + 330 * 60_000);
+    const localMinutes = local.getUTCHours() * 60 + local.getUTCMinutes();
+    if (localMinutes < 90 || localMinutes >= 23 * 60 + 55) {
+      const nextDay = localMinutes >= 23 * 60 + 55 ? 1 : 0;
+      const settlementDate = Date.UTC(
+        local.getUTCFullYear(),
+        local.getUTCMonth(),
+        local.getUTCDate() + nextDay,
+        1,
+        30
+      ) - 330 * 60_000;
+      return new Date(Math.max(retryAt, settlementDate)).toISOString();
+    }
+    return new Date(retryAt).toISOString();
   }
 }
 

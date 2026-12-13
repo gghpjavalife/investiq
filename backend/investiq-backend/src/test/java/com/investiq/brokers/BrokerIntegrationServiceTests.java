@@ -21,6 +21,8 @@ import com.investiq.brokers.service.ZerodhaBrokerAdapter;
 import com.investiq.portfolio.service.PortfolioCalculationService;
 import com.investiq.security.AuthenticatedOwnerResolver;
 import java.time.Instant;
+import java.time.LocalTime;
+import java.time.ZoneId;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -97,8 +99,15 @@ class BrokerIntegrationServiceTests {
         var diagnostics = new EnumMap<BrokerSyncFeed, BrokerSyncFeedDiagnostic>(
             BrokerSyncFeed.class
         );
-        diagnostics.put(BrokerSyncFeed.CASH, diagnostic(
-            BrokerSyncFeedStatus.ERROR, 423, "Cash is temporarily unavailable."
+        Instant providerRetryAt = Instant.now().plusSeconds(7_200);
+        diagnostics.put(BrokerSyncFeed.CASH, new BrokerSyncFeedDiagnostic(
+            BrokerSyncFeedStatus.ERROR,
+            "Cash is temporarily unavailable.",
+            Instant.now(),
+            null,
+            423,
+            providerRetryAt,
+            null
         ));
         diagnostics.put(BrokerSyncFeed.TRADING, diagnostic(
             BrokerSyncFeedStatus.SUCCESS, null, "Trading positions refreshed."
@@ -139,8 +148,28 @@ class BrokerIntegrationServiceTests {
         assertThat(result.accountIdentity().identifier()).isEqualTo("synthetic-account");
         assertThat(result.feedDiagnostics().get(BrokerSyncFeed.CASH).httpStatus())
             .isEqualTo(423);
-        assertThat(result.nextAutoRefreshAt())
-            .isAfter(result.attemptedAt().plusSeconds(599));
+        Instant expectedRetryAt = result.attemptedAt().plusSeconds(600);
+        var attemptedLocal = result.attemptedAt().atZone(ZoneId.of("Asia/Kolkata"));
+        LocalTime attemptedTime = attemptedLocal.toLocalTime();
+        if (attemptedTime.isBefore(LocalTime.of(1, 30))) {
+            Instant settlementEnd = attemptedLocal.toLocalDate()
+                .atTime(1, 30)
+                .atZone(ZoneId.of("Asia/Kolkata"))
+                .toInstant();
+            if (settlementEnd.isAfter(expectedRetryAt)) {
+                expectedRetryAt = settlementEnd;
+            }
+        } else if (!attemptedTime.isBefore(LocalTime.of(23, 55))) {
+            Instant settlementEnd = attemptedLocal.toLocalDate().plusDays(1)
+                .atTime(1, 30)
+                .atZone(ZoneId.of("Asia/Kolkata"))
+                .toInstant();
+            if (settlementEnd.isAfter(expectedRetryAt)) {
+                expectedRetryAt = settlementEnd;
+            }
+        }
+        assertThat(result.nextAutoRefreshAt()).isEqualTo(expectedRetryAt);
+        assertThat(result.nextAutoRefreshAt()).isBefore(providerRetryAt);
         assertThat(result.lastSuccessfulSyncAt()).isEqualTo(fetchedAt);
     }
 
