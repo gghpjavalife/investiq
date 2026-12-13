@@ -22,6 +22,16 @@ export interface BrokerDescriptor {
   capabilities: BrokerCapability[];
   connectionStatus: BrokerConnectionStatus;
   connectionMessage: string;
+  configurationSaved: boolean;
+  credentialStorageAvailable: boolean;
+  authorizationAvailable: boolean;
+}
+
+export interface BrokerConfigurationStatus {
+  broker: BrokerId;
+  configured: boolean;
+  credentialStorageAvailable: boolean;
+  message: string;
 }
 
 export interface BrokerConnectionInitiation {
@@ -45,6 +55,7 @@ export interface BrokerPortfolioSummary {
   returnPercentage: number;
   holdings: Array<{
     symbol: string;
+    assetType?: 'Equity' | 'Trading' | 'Mutual fund';
     quantity: number;
     averageCost: number;
     marketPrice: number;
@@ -60,5 +71,6 @@ export interface BrokerSyncResponse {
   availableCash: number | null;
   holdings: BrokerPortfolioSummary;
   positions: BrokerPortfolioSummary;
+  portfolio: BrokerPortfolioSummary;
   fetchedAt: string;
 }

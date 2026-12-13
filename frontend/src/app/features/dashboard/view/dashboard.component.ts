@@ -1,8 +1,13 @@
 import { CurrencyPipe } from '@angular/common';
 import { Component, OnInit, computed, inject, signal } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import { MatButtonModule } from '@angular/material/button';
 import { Store } from '@ngrx/store';
-import { loadBrokers } from '../../brokers/store/brokers.actions';
+import {
+  disconnectBroker,
+  loadBrokers,
+  syncBroker
+} from '../../brokers/store/brokers.actions';
 import {
   selectBrokers,
   selectBrokersError,
@@ -189,6 +194,7 @@ const MUTUAL_FUND_COLUMNS: readonly PortfolioColumn[] = [
   standalone: true,
   imports: [
     MatButtonModule,
+    RouterLink,
     CurrencyPipe,
     MetricCardComponent,
     LoadingComponent,
@@ -358,6 +364,24 @@ export class DashboardComponent implements OnInit {
       broker => broker.id === target.value
     );
     this.selectedBrokerId.set(selected?.id ?? null);
+  }
+
+  refreshBroker(): void {
+    const broker = this.selectedBroker();
+    if (broker?.connectionStatus === 'CONNECTED' && !this.brokersLoading()) {
+      this.store.dispatch(syncBroker({ broker: broker.id }));
+    }
+  }
+
+  disconnectSelectedBroker(): void {
+    const broker = this.selectedBroker();
+    if (
+      broker
+      && ['CONNECTED', 'EXPIRED'].includes(broker.connectionStatus)
+      && !this.brokersLoading()
+    ) {
+      this.store.dispatch(disconnectBroker({ broker: broker.id }));
+    }
   }
 
   selectHoldingsTab(tab: HoldingsTab): void {
@@ -685,14 +709,12 @@ export class DashboardComponent implements OnInit {
 
   portfolioCashLabel(): string {
     const cash = this.selectedBrokerSync()?.availableCash;
-    return cash === null || cash === undefined
-      ? 'Not synced'
-      : new Intl.NumberFormat('en-IN', {
-          style: 'currency',
-          currency: 'INR',
-          minimumFractionDigits: 2,
-          maximumFractionDigits: 2
-        }).format(cash);
+    return cash === null || cash === undefined ? 'Not synced' : this.formatInr(cash);
+  }
+
+  portfolioValueLabel(): string {
+    const value = this.selectedBrokerSync()?.portfolio.netMarketValue;
+    return value === null || value === undefined ? 'Not synced' : this.formatInr(value);
   }
 
   shouldShowBrokerCredentialFields(broker: BrokerDescriptor): boolean {
@@ -906,6 +928,15 @@ export class DashboardComponent implements OnInit {
       }
     }));
     this.page.set(1);
+  }
+
+  private formatInr(value: number): string {
+    return new Intl.NumberFormat('en-IN', {
+      style: 'currency',
+      currency: 'INR',
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    }).format(value);
   }
 
   private columnsForTab(tab: HoldingsTab): readonly PortfolioColumn[] {

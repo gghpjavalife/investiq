@@ -10,14 +10,14 @@
     <p class="notice" role="status">{{ message }}</p>
   }
 
-  <label class="credential-consent">
-    <input
-      type="checkbox"
-      [checked]="storageConsent()"
-      (change)="updateConsent($event)" />
-    I explicitly consent to storing broker access and refresh credentials in the
-    encrypted local vault. They are never returned to the browser.
-  </label>
+  <p class="credential-consent">
+    Broker app credentials and encrypted-storage consent are managed in
+    <a routerLink="/settings">User Settings</a>. Explicit consent is required
+    before saving credentials or authorizing token storage.
+  </p>
+  @if (settingsError(); as settingsMessage) {
+    <p class="notice" role="alert">{{ settingsMessage }}</p>
+  }
 
   @if (!brokers().length && !loading() && !error()) {
     <section class="empty" role="status">
@@ -35,6 +35,17 @@
         <mat-card-content>
           <p>Authentication: {{ broker.authMethod.replaceAll('_', ' ').toLowerCase() }}</p>
           <p class="notice" role="status">{{ broker.connectionMessage }}</p>
+          <p>
+            Configuration:
+            {{ broker.configurationSaved ? 'saved in local vault' : 'not saved in User Settings' }}
+          </p>
+          @if (!broker.authorizationAvailable
+            && broker.authMethod !== 'ANGEL_ONE_CREDENTIAL_TOTP'
+            && broker.authMethod !== 'CUSTOM_OPERATOR_CONFIG') {
+            <p class="notice">
+              Save broker app credentials in User Settings and verify the installation callback.
+            </p>
+          }
           <ul>
             @for (capability of broker.capabilities; track capability) {
               <li>{{ capability.toLowerCase() }}</li>
@@ -53,7 +64,7 @@
           <button
             mat-button
             type="button"
-            [disabled]="!canStartConnection(broker) || !storageConsent() || loading()"
+            [disabled]="!canStartConnection(broker) || loading()"
             (click)="connect(broker)">
             Connect
           </button>
@@ -79,7 +90,7 @@
   </section>
 
   <p class="safety-note" role="note">
-    Provider authorization runs only when server-side credentials and the encrypted local vault
-    are configured. Read-only synchronization and order execution remain unavailable.
+      Provider authorization runs only after explicit User Settings consent and with the encrypted
+      local vault configured. Synchronization is read-only; order execution is not available.
   </p>
 </main>

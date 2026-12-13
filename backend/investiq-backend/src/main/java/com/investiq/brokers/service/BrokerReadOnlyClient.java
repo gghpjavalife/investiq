@@ -2,7 +2,8 @@ package com.investiq.brokers.service;
 
 import com.investiq.brokers.model.BrokerId;
 import com.investiq.brokers.model.BrokerReadOnlySnapshot;
+import com.investiq.security.VerifiedOwnerScope;
 
 public interface BrokerReadOnlyClient {
-    BrokerReadOnlySnapshot fetch(String ownerId, BrokerId broker);
+    BrokerReadOnlySnapshot fetch(VerifiedOwnerScope owner, BrokerId broker);
 }

@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
 import { provideEffects } from '@ngrx/effects';
 import { Store, provideStore } from '@ngrx/store';
 import {
@@ -7,6 +8,7 @@ import {
   syncBrokerFailure,
   syncBrokerSuccess
 } from '../../brokers/store/brokers.actions';
+import { selectBrokersLoading } from '../../brokers/store/brokers.selectors';
 import { BrokerDescriptor } from '../../brokers/model/broker.models';
 import { brokersReducer } from '../../brokers/store/brokers.reducer';
 import { calculatePortfolioSuccess } from '../../portfolio/store/portfolio.actions';
@@ -26,6 +28,7 @@ describe('DashboardComponent', () => {
     await TestBed.configureTestingModule({
       imports: [DashboardComponent],
       providers: [
+        provideRouter([]),
         provideStore({
           brokers: brokersReducer,
           portfolio: portfolioReducer
@@ -75,7 +78,10 @@ describe('DashboardComponent', () => {
       authMethod: 'UPSTOX_OAUTH2',
       capabilities: ['ACCOUNT', 'HOLDINGS', 'POSITIONS'],
       connectionStatus,
-      connectionMessage: 'Synthetic broker status.'
+      connectionMessage: 'Synthetic broker status.',
+      configurationSaved: true,
+      credentialStorageAvailable: true,
+      authorizationAvailable: true
     };
   }
 
@@ -98,7 +104,10 @@ describe('DashboardComponent', () => {
         authMethod: 'UPSTOX_OAUTH2',
         capabilities: ['ACCOUNT', 'HOLDINGS', 'POSITIONS'],
         connectionStatus: 'DISCONNECTED',
-        connectionMessage: 'No broker credentials are stored.'
+        connectionMessage: 'No broker credentials are stored.',
+        configurationSaved: false,
+        credentialStorageAvailable: true,
+        authorizationAvailable: false
       }]
     }));
     fixture.detectChanges();
@@ -138,7 +147,10 @@ describe('DashboardComponent', () => {
         authMethod: 'ANGEL_ONE_CREDENTIAL_TOTP',
         capabilities: ['ACCOUNT', 'HOLDINGS', 'POSITIONS'],
         connectionStatus: 'NOT_CONFIGURED',
-        connectionMessage: 'Angel One is not configured.'
+        connectionMessage: 'Angel One is not configured.',
+        configurationSaved: false,
+        credentialStorageAvailable: true,
+        authorizationAvailable: false
       }]
     }));
     fixture.detectChanges();
@@ -158,7 +170,7 @@ describe('DashboardComponent', () => {
     expect(connectButton?.disabled).toBe(true);
   });
 
-  it('renders the connected-empty fixture with metrics, empty tabs, and disabled actions', () => {
+  it('renders the connected-empty fixture with metrics and manual read-only controls', () => {
     const fixture = TestBed.createComponent(DashboardComponent);
     fixture.detectChanges();
     loadSyntheticBroker();
@@ -171,14 +183,29 @@ describe('DashboardComponent', () => {
     expect(page.textContent).toContain('No equity holdings were returned by the connected broker.');
     expect(page.querySelector('.oauth-guidance')).toBeNull();
     expect(page.querySelector('#portfolio-broker')).toBeNull();
-    expect(page.querySelector('button[aria-label="Disconnect this broker and connect another account"]')?.hasAttribute('disabled')).toBe(true);
-    expect(Array.from(page.querySelectorAll('button')).filter(button =>
-      button.textContent?.includes('Refresh') || button.textContent?.includes('Disconnect')
-    ).every(button => button.disabled)).toBe(true);
+    expect(page.querySelector('button[aria-label="Disconnect this broker and connect another account"]')?.hasAttribute('disabled')).toBe(false);
+    expect(Array.from(page.querySelectorAll('button')).find(button =>
+      button.textContent?.includes('Refresh')
+    )?.disabled).toBe(false);
     expect(page.querySelector('.broker-status-grid input[role="switch"][disabled]')).not.toBeNull();
     expect(page.querySelector('button[aria-describedby="broker-auth-guidance"]')).toBeNull();
     expect((page.querySelector('button[title*="full-portfolio AI review"]') as HTMLButtonElement).disabled).toBe(true);
     expect(page.querySelector('.holdings-table')).toBeNull();
+  });
+
+  it('dispatches a broker sync from the existing Refresh control', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    fixture.detectChanges();
+
+    const refresh = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('button')
+    ).find(button => button.textContent?.includes('Refresh'));
+    refresh?.click();
+    fixture.detectChanges();
+
+    expect(TestBed.inject(Store).selectSignal(selectBrokersLoading)()).toBe(true);
   });
 
   it('shows broker-specific sync diagnostics and only calls data stale when a prior sync exists', () => {
@@ -205,6 +232,14 @@ describe('DashboardComponent', () => {
         returnPercentage: 0,
         holdings: []
       },
+      portfolio: {
+        grossExposure: 0,
+        netMarketValue: 123.45,
+        investedValue: 0,
+        profitLoss: 0,
+        returnPercentage: 0,
+        holdings: []
+      },
       fetchedAt: '2026-12-13T04:30:00Z'
     };
     const store = TestBed.inject(Store);
@@ -224,6 +259,7 @@ describe('DashboardComponent', () => {
     expect(page.textContent).not.toContain('showing the last successful data');
 
     store.dispatch(syncBrokerSuccess({ result }));
+    expect(fixture.componentInstance.portfolioValueLabel()).toContain('123.45');
     store.dispatch(syncBrokerFailure({
       broker: 'UPSTOX',
       message: 'HTTP 503: temporary synchronization failure'

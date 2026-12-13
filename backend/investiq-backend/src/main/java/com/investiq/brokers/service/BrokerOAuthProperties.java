@@ -33,6 +33,7 @@ public class BrokerOAuthProperties {
         private String clientId = "";
         private String clientSecret = "";
         private String redirectUri = "";
+        private String apiBaseUri = "https://api.upstox.com/v2";
         private String authorizationUri =
             "https://api.upstox.com/v2/login/authorization/dialog";
         private String tokenUri =
@@ -44,6 +45,8 @@ public class BrokerOAuthProperties {
         public void setClientSecret(String clientSecret) { this.clientSecret = clientSecret; }
         public String getRedirectUri() { return redirectUri; }
         public void setRedirectUri(String redirectUri) { this.redirectUri = redirectUri; }
+        public String getApiBaseUri() { return apiBaseUri; }
+        public void setApiBaseUri(String apiBaseUri) { this.apiBaseUri = apiBaseUri; }
         public String getAuthorizationUri() { return authorizationUri; }
         public void setAuthorizationUri(String authorizationUri) {
             this.authorizationUri = authorizationUri;
@@ -60,6 +63,7 @@ public class BrokerOAuthProperties {
         private String clientId = "";
         private String clientSecret = "";
         private String redirectUri = "";
+        private String apiBaseUri = "https://api.kite.trade";
         private String authorizationUri = "https://kite.zerodha.com/connect/login";
         private String tokenUri = "https://api.kite.trade/session/token";
         private String refreshUri = "https://api.kite.trade/session/refresh_token";
@@ -71,6 +75,8 @@ public class BrokerOAuthProperties {
         public void setClientSecret(String clientSecret) { this.clientSecret = clientSecret; }
         public String getRedirectUri() { return redirectUri; }
         public void setRedirectUri(String redirectUri) { this.redirectUri = redirectUri; }
+        public String getApiBaseUri() { return apiBaseUri; }
+        public void setApiBaseUri(String apiBaseUri) { this.apiBaseUri = apiBaseUri; }
         public String getAuthorizationUri() { return authorizationUri; }
         public void setAuthorizationUri(String authorizationUri) {
             this.authorizationUri = authorizationUri;
@@ -93,6 +99,7 @@ public class BrokerOAuthProperties {
         private String appSecret = "";
         private String redirectUri = "";
         private String authBaseUri = "https://auth.dhan.co";
+        private String apiBaseUri = "https://api.dhan.co/v2";
 
         public String getClientId() { return clientId; }
         public void setClientId(String clientId) { this.clientId = clientId; }
@@ -104,6 +111,8 @@ public class BrokerOAuthProperties {
         public void setRedirectUri(String redirectUri) { this.redirectUri = redirectUri; }
         public String getAuthBaseUri() { return authBaseUri; }
         public void setAuthBaseUri(String authBaseUri) { this.authBaseUri = authBaseUri; }
+        public String getApiBaseUri() { return apiBaseUri; }
+        public void setApiBaseUri(String apiBaseUri) { this.apiBaseUri = apiBaseUri; }
 
         boolean isConfigured() {
             return present(clientId) && present(appId) && present(appSecret)

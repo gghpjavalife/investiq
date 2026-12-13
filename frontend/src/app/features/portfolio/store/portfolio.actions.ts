@@ -15,6 +15,10 @@ export const calculatePortfolioSuccess = createAction(
   '[Portfolio] Calculate Success',
   props<{ portfolio: PortfolioResponse }>()
 );
+export const brokerSnapshotLoaded = createAction(
+  '[Portfolio] Broker Snapshot Loaded',
+  props<{ holdings: Holding[]; portfolio: PortfolioResponse }>()
+);
 export const portfolioFailure = createAction(
   '[Portfolio] Failure',
   props<{ message: string }>()

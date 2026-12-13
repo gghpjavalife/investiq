@@ -1,7 +1,10 @@
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { of, throwError } from 'rxjs';
-import { ApplicationPreferences } from '../../settings/model/application-preferences.models';
+import {
+  ApplicationPreferences,
+  DEFAULT_APPLICATION_PREFERENCES
+} from '../../settings/model/application-preferences.models';
 import { SettingsStorageService } from '../../settings/service/settings-storage.service';
 import {
   MarketExitEvaluation,
@@ -12,6 +15,7 @@ import { NotificationsComponent } from './notifications.component';
 
 describe('NotificationsComponent', () => {
   const preferences: ApplicationPreferences = {
+    ...DEFAULT_APPLICATION_PREFERENCES,
     inAppMarketExitAlertsEnabled: true,
     emailAlertsEnabled: true,
     whatsappAlertsEnabled: false

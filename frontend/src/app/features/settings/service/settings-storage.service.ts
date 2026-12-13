@@ -67,7 +67,11 @@ export class SettingsStorageService {
     return {
       inAppMarketExitAlertsEnabled: value.inAppMarketExitAlertsEnabled,
       emailAlertsEnabled: value.emailAlertsEnabled,
-      whatsappAlertsEnabled: value.whatsappAlertsEnabled
+      whatsappAlertsEnabled: value.whatsappAlertsEnabled,
+      brokerCredentialStorageConsent:
+        value.brokerCredentialStorageConsent ?? false,
+      brokerProfiles: (value.brokerProfiles ?? DEFAULT_APPLICATION_PREFERENCES.brokerProfiles)
+        .map(profile => ({ broker: profile.broker, active: profile.active }))
     };
   }
 

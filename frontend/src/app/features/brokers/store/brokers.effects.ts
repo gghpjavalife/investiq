@@ -1,13 +1,16 @@
 import { Injectable, inject } from '@angular/core';
 import { Actions, createEffect, ofType } from '@ngrx/effects';
-import { catchError, map, switchMap, tap } from 'rxjs';
+import { catchError, from, map, mergeMap, switchMap, tap } from 'rxjs';
 import { BrokersApiService } from '../service/brokers-api.service';
+import { PortfolioStorageService } from '../../portfolio/service/portfolio-storage.service';
+import * as portfolioActions from '../../portfolio/store/portfolio.actions';
 import * as actions from './brokers.actions';
 
 @Injectable()
 export class BrokersEffects {
   private readonly actions$ = inject(Actions);
   private readonly api = inject(BrokersApiService);
+  private readonly portfolioStorage = inject(PortfolioStorageService);
 
   readonly load$ = createEffect(() =>
     this.actions$.pipe(
@@ -61,7 +64,25 @@ export class BrokersEffects {
     this.actions$.pipe(
       ofType(actions.syncBroker),
       switchMap(({ broker }) => this.api.sync(broker).pipe(
-        map(result => actions.syncBrokerSuccess({ result })),
+        switchMap(result => {
+          const holdings = result.portfolio.holdings.map(holding => ({
+            symbol: holding.symbol,
+            assetType: holding.assetType,
+            quantity: holding.quantity,
+            averageCost: holding.averageCost,
+            marketPrice: holding.marketPrice
+          }));
+          return from(this.portfolioStorage.saveHoldings(holdings)).pipe(
+            map(() => ({ result, holdings }))
+          );
+        }),
+        mergeMap(({ result, holdings }) => [
+          actions.syncBrokerSuccess({ result }),
+          portfolioActions.brokerSnapshotLoaded({
+            holdings,
+            portfolio: result.portfolio
+          })
+        ]),
         catchError(error => [actions.syncBrokerFailure({
           broker,
           message: error?.message ?? 'Broker synchronization is unavailable'

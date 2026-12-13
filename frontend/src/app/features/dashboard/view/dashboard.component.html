@@ -60,6 +60,12 @@
           >
             {{ brokerStatusMessage(broker) }}
           </p>
+          <p class="credential-status" role="status">
+            {{ broker.configurationSaved
+              ? 'Broker configuration is saved in the encrypted local vault.'
+              : 'No broker-specific configuration is saved in User Settings.' }}
+            <a routerLink="/settings">Manage broker configuration</a>
+          </p>
 
           @if (shouldShowBrokerCredentialFields(broker)) {
             <div class="broker-credential-form" aria-label="Broker credential requirements">
@@ -123,6 +129,11 @@
               >
                 {{ broker.displayName }} connected
               </span>
+              @if (broker.configurationSaved) {
+                <span class="credential-status">
+                  Configuration saved in the encrypted local vault
+                </span>
+              }
             </div>
             <label title="Automatic refresh is unavailable in this environment.">
               <input type="checkbox" role="switch" disabled />
@@ -131,17 +142,19 @@
             <button
               mat-button
               type="button"
-              disabled
+              [disabled]="brokersLoading()"
               title="Refresh broker account data."
+              (click)="refreshBroker()"
             >
               Refresh
             </button>
             <button
               mat-button
               type="button"
-              disabled
+              [disabled]="brokersLoading()"
               aria-label="Disconnect this broker and connect another account"
               title="Disconnect this broker and connect another account."
+              (click)="disconnectSelectedBroker()"
             >
               Disconnect
             </button>
@@ -179,7 +192,7 @@
     <app-metric-card
       class="portfolio-metric"
       label="Total portfolio"
-      value="Not synced"
+      [value]="portfolioValueLabel()"
     />
     <app-metric-card
       class="portfolio-metric"
@@ -195,7 +208,7 @@
   <p class="metric-note">
     Values shown for Invested and Combined P&amp;L are calculated from saved holdings.
     Broker cash is shown only when supplied by an existing backend sync result.
-    Total portfolio remains unavailable rather than being recalculated in the browser.
+    Total portfolio uses the broker-supplied snapshot calculation; it is not recalculated in the browser.
   </p>
 
       <section class="portfolio-thesis" aria-label="Portfolio AI Thesis">

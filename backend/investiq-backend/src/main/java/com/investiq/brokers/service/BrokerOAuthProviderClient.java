@@ -2,6 +2,7 @@ package com.investiq.brokers.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.investiq.brokers.model.BrokerId;
+import com.investiq.brokers.service.BrokerCredentialVault.BrokerSecret;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -55,55 +56,66 @@ public class BrokerOAuthProviderClient {
         this.clock = clock;
     }
 
-    boolean isConfigured(BrokerId broker) {
+    boolean isConfigured(BrokerId broker, BrokerSecret secret) {
         return switch (broker) {
-            case UPSTOX -> properties.getUpstox().isConfigured();
-            case ZERODHA -> properties.getZerodha().isConfigured();
-            case DHAN -> properties.getDhan().isConfigured();
+            case UPSTOX -> configured(
+                upstoxClientId(secret),
+                upstoxClientSecret(secret),
+                properties.getUpstox().getRedirectUri()
+            );
+            case ZERODHA -> configured(
+                zerodhaClientId(secret),
+                zerodhaClientSecret(secret),
+                properties.getZerodha().getRedirectUri()
+            );
+            case DHAN -> present(dhanClientId(secret))
+                && present(dhanAppId(secret))
+                && present(dhanAppSecret(secret))
+                && validRedirectUri(properties.getDhan().getRedirectUri());
             case ANGEL_ONE, CUSTOM -> false;
         };
     }
 
-    String authorizationUrl(BrokerId broker, String state) {
+    String authorizationUrl(BrokerId broker, String state, BrokerSecret secret) {
         return switch (broker) {
-            case UPSTOX -> upstoxAuthorizationUrl(state);
-            case ZERODHA -> zerodhaAuthorizationUrl(state);
-            case DHAN -> dhanAuthorizationUrl(state);
+            case UPSTOX -> upstoxAuthorizationUrl(state, secret);
+            case ZERODHA -> zerodhaAuthorizationUrl(state, secret);
+            case DHAN -> dhanAuthorizationUrl(state, secret);
             case ANGEL_ONE, CUSTOM -> throw notSupported(broker);
         };
     }
 
-    TokenSet exchange(BrokerId broker, String code) {
+    TokenSet exchange(BrokerId broker, String code, BrokerSecret secret) {
         return switch (broker) {
-            case UPSTOX -> exchangeUpstox(code);
-            case ZERODHA -> exchangeZerodha(code);
-            case DHAN -> exchangeDhan(code);
+            case UPSTOX -> exchangeUpstox(code, secret);
+            case ZERODHA -> exchangeZerodha(code, secret);
+            case DHAN -> exchangeDhan(code, secret);
             case ANGEL_ONE, CUSTOM -> throw notSupported(broker);
         };
     }
 
-    TokenSet refresh(BrokerId broker, char[] refreshToken) {
+    TokenSet refresh(BrokerId broker, char[] refreshToken, BrokerSecret secret) {
         if (refreshToken == null || refreshToken.length == 0) {
             throw new BrokerOAuthException("A refresh token is unavailable; reconnect the broker.");
         }
         return switch (broker) {
-            case UPSTOX -> refreshUpstox(refreshToken);
-            case ZERODHA -> refreshZerodha(refreshToken);
+            case UPSTOX -> refreshUpstox(refreshToken, secret);
+            case ZERODHA -> refreshZerodha(refreshToken, secret);
             case DHAN, ANGEL_ONE, CUSTOM -> throw new BrokerOAuthException(
                 "This broker does not support token refresh; reconnect the broker."
             );
         };
     }
 
-    boolean revoke(BrokerId broker, char[] accessToken) {
-        if (broker != BrokerId.ZERODHA || !properties.getZerodha().isConfigured()) {
+    boolean revoke(BrokerId broker, char[] accessToken, BrokerSecret secret) {
+        if (broker != BrokerId.ZERODHA || !isConfigured(broker, secret)) {
             return false;
         }
         String token = new String(accessToken);
         try {
             restClient.delete()
                 .uri(uri(properties.getZerodha().getRevokeUri())
-                    .queryParam("api_key", properties.getZerodha().getClientId())
+                    .queryParam("api_key", zerodhaClientId(secret))
                     .queryParam("access_token", token)
                     .build()
                     .encode()
@@ -117,12 +129,12 @@ public class BrokerOAuthProviderClient {
         }
     }
 
-    private String upstoxAuthorizationUrl(String state) {
+    private String upstoxAuthorizationUrl(String state, BrokerSecret secret) {
         var config = properties.getUpstox();
-        requireConfigured(BrokerId.UPSTOX);
+        requireConfigured(BrokerId.UPSTOX, secret);
         return uri(config.getAuthorizationUri())
             .queryParam("response_type", "code")
-            .queryParam("client_id", config.getClientId())
+            .queryParam("client_id", upstoxClientId(secret))
             .queryParam("redirect_uri", config.getRedirectUri())
             .queryParam("state", state)
             .build()
@@ -130,31 +142,31 @@ public class BrokerOAuthProviderClient {
             .toUriString();
     }
 
-    private String zerodhaAuthorizationUrl(String state) {
+    private String zerodhaAuthorizationUrl(String state, BrokerSecret secret) {
         var config = properties.getZerodha();
-        requireConfigured(BrokerId.ZERODHA);
+        requireConfigured(BrokerId.ZERODHA, secret);
         return uri(config.getAuthorizationUri())
             .queryParam("v", "3")
-            .queryParam("api_key", config.getClientId())
+            .queryParam("api_key", zerodhaClientId(secret))
             .queryParam("redirect_params", "state=" + state)
             .build()
             .encode()
             .toUriString();
     }
 
-    private String dhanAuthorizationUrl(String state) {
+    private String dhanAuthorizationUrl(String state, BrokerSecret secret) {
         var config = properties.getDhan();
-        requireConfigured(BrokerId.DHAN);
+        requireConfigured(BrokerId.DHAN, secret);
         JsonNode response;
         try {
             response = restClient.post()
                 .uri(uri(config.getAuthBaseUri() + "/app/generate-consent")
-                    .queryParam("client_id", config.getClientId())
+                    .queryParam("client_id", dhanClientId(secret))
                     .build()
                     .encode()
                     .toUri())
-                .header("app_id", config.getAppId())
-                .header("app_secret", config.getAppSecret())
+                .header("app_id", dhanAppId(secret))
+                .header("app_secret", dhanAppSecret(secret))
                 .accept(MediaType.APPLICATION_JSON)
                 .retrieve()
                 .body(JsonNode.class);
@@ -173,13 +185,13 @@ public class BrokerOAuthProviderClient {
             .toUriString();
     }
 
-    private TokenSet exchangeUpstox(String code) {
+    private TokenSet exchangeUpstox(String code, BrokerSecret secret) {
         var config = properties.getUpstox();
-        requireConfigured(BrokerId.UPSTOX);
+        requireConfigured(BrokerId.UPSTOX, secret);
         var form = new LinkedMultiValueMap<String, String>();
         form.add("code", code);
-        form.add("client_id", config.getClientId());
-        form.add("client_secret", config.getClientSecret());
+        form.add("client_id", upstoxClientId(secret));
+        form.add("client_secret", upstoxClientSecret(secret));
         form.add("redirect_uri", config.getRedirectUri());
         form.add("grant_type", "authorization_code");
         try {
@@ -198,13 +210,18 @@ public class BrokerOAuthProviderClient {
         }
     }
 
-    private TokenSet exchangeZerodha(String requestToken) {
+    private TokenSet exchangeZerodha(String requestToken, BrokerSecret secret) {
         var config = properties.getZerodha();
-        requireConfigured(BrokerId.ZERODHA);
+        requireConfigured(BrokerId.ZERODHA, secret);
         var form = new LinkedMultiValueMap<String, String>();
-        form.add("api_key", config.getClientId());
+        String clientId = zerodhaClientId(secret);
+        form.add("api_key", clientId);
         form.add("request_token", requestToken);
-        form.add("checksum", checksum(config.getClientId(), requestToken, config.getClientSecret()));
+        form.add("checksum", checksum(
+            clientId,
+            requestToken,
+            zerodhaClientSecret(secret)
+        ));
         try {
             return tokenSet(
                 BrokerId.ZERODHA,
@@ -224,9 +241,9 @@ public class BrokerOAuthProviderClient {
         }
     }
 
-    private TokenSet exchangeDhan(String tokenId) {
+    private TokenSet exchangeDhan(String tokenId, BrokerSecret secret) {
         var config = properties.getDhan();
-        requireConfigured(BrokerId.DHAN);
+        requireConfigured(BrokerId.DHAN, secret);
         JsonNode response;
         try {
             response = restClient.get()
@@ -235,8 +252,8 @@ public class BrokerOAuthProviderClient {
                     .build()
                     .encode()
                     .toUri())
-                .header("app_id", config.getAppId())
-                .header("app_secret", config.getAppSecret())
+                .header("app_id", dhanAppId(secret))
+                .header("app_secret", dhanAppSecret(secret))
                 .accept(MediaType.APPLICATION_JSON)
                 .retrieve()
                 .body(JsonNode.class);
@@ -244,19 +261,19 @@ public class BrokerOAuthProviderClient {
             throw new BrokerOAuthException("Dhan token exchange failed; start a new connection.");
         }
         String returnedClientId = text(response, "dhanClientId");
-        if (returnedClientId != null && !returnedClientId.equals(config.getClientId())) {
+        if (returnedClientId != null && !returnedClientId.equals(dhanClientId(secret))) {
             throw new BrokerOAuthException("Dhan returned a different account identity.");
         }
         return tokenSet(BrokerId.DHAN, response);
     }
 
-    private TokenSet refreshUpstox(char[] refreshToken) {
+    private TokenSet refreshUpstox(char[] refreshToken, BrokerSecret secret) {
         var config = properties.getUpstox();
-        requireConfigured(BrokerId.UPSTOX);
+        requireConfigured(BrokerId.UPSTOX, secret);
         var form = new LinkedMultiValueMap<String, String>();
         form.add("refresh_token", new String(refreshToken));
-        form.add("client_id", config.getClientId());
-        form.add("client_secret", config.getClientSecret());
+        form.add("client_id", upstoxClientId(secret));
+        form.add("client_secret", upstoxClientSecret(secret));
         form.add("redirect_uri", config.getRedirectUri());
         form.add("grant_type", "refresh_token");
         try {
@@ -277,17 +294,18 @@ public class BrokerOAuthProviderClient {
         }
     }
 
-    private TokenSet refreshZerodha(char[] refreshToken) {
+    private TokenSet refreshZerodha(char[] refreshToken, BrokerSecret secret) {
         var config = properties.getZerodha();
-        requireConfigured(BrokerId.ZERODHA);
+        requireConfigured(BrokerId.ZERODHA, secret);
         String refreshValue = new String(refreshToken);
         var form = new LinkedMultiValueMap<String, String>();
-        form.add("api_key", config.getClientId());
+        String clientId = zerodhaClientId(secret);
+        form.add("api_key", clientId);
         form.add("refresh_token", refreshValue);
         form.add("checksum", checksum(
-            config.getClientId(),
+            clientId,
             refreshValue,
-            config.getClientSecret()
+            zerodhaClientSecret(secret)
         ));
         try {
             return tokenSet(
@@ -434,12 +452,111 @@ public class BrokerOAuthProviderClient {
         return null;
     }
 
-    private void requireConfigured(BrokerId broker) {
-        if (!isConfigured(broker)) {
+    private void requireConfigured(BrokerId broker, BrokerSecret secret) {
+        if (!isConfigured(broker, secret)) {
             throw new BrokerOAuthException(
-                brokerName(broker) + " authorization is not configured on this server."
+                brokerName(broker) + " authorization is not configured for this local user."
             );
         }
+    }
+
+    private String upstoxClientId(BrokerSecret secret) {
+        return configuredValue(
+            secret,
+            "api_key",
+            properties.getUpstox().getClientId()
+        );
+    }
+
+    private String upstoxClientSecret(BrokerSecret secret) {
+        return configuredValue(
+            secret,
+            "api_secret",
+            properties.getUpstox().getClientSecret()
+        );
+    }
+
+    private String zerodhaClientId(BrokerSecret secret) {
+        return configuredValue(
+            secret,
+            "api_key",
+            properties.getZerodha().getClientId()
+        );
+    }
+
+    private String zerodhaClientSecret(BrokerSecret secret) {
+        return configuredValue(
+            secret,
+            "api_secret",
+            properties.getZerodha().getClientSecret()
+        );
+    }
+
+    private String dhanClientId(BrokerSecret secret) {
+        return configuredValue(
+            secret,
+            "client_id",
+            properties.getDhan().getClientId()
+        );
+    }
+
+    private String dhanAppId(BrokerSecret secret) {
+        return configuredValue(
+            secret,
+            "api_key",
+            properties.getDhan().getAppId()
+        );
+    }
+
+    private String dhanAppSecret(BrokerSecret secret) {
+        return configuredValue(
+            secret,
+            "api_secret",
+            properties.getDhan().getAppSecret()
+        );
+    }
+
+    private String configuredValue(
+        BrokerSecret secret,
+        String field,
+        String fallback
+    ) {
+        if (secret == null) {
+            return fallback;
+        }
+        char[] value = secret.credential(BrokerConfigurationService.configField(field));
+        if (value == null) {
+            return fallback;
+        }
+        try {
+            return new String(value);
+        } finally {
+            java.util.Arrays.fill(value, '\0');
+        }
+    }
+
+    private boolean configured(String clientId, String clientSecret, String redirectUri) {
+        return present(clientId) && present(clientSecret) && validRedirectUri(redirectUri);
+    }
+
+    private boolean validRedirectUri(String value) {
+        if (!present(value)) {
+            return false;
+        }
+        try {
+            URI redirectUri = URI.create(value);
+            return redirectUri.isAbsolute() && redirectUri.getHost() != null
+                && ("https".equalsIgnoreCase(redirectUri.getScheme())
+                    || ("http".equalsIgnoreCase(redirectUri.getScheme())
+                        && ("localhost".equalsIgnoreCase(redirectUri.getHost())
+                            || "127.0.0.1".equals(redirectUri.getHost()))));
+        } catch (IllegalArgumentException exception) {
+            return false;
+        }
+    }
+
+    private boolean present(String value) {
+        return value != null && !value.isBlank();
     }
 
     private BrokerOAuthException notSupported(BrokerId broker) {

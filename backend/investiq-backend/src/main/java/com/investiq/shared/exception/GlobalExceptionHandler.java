@@ -2,7 +2,9 @@ package com.investiq.shared.exception;
 
 import com.investiq.shared.dto.ApiError;
 import com.investiq.brokers.exception.BrokerDataException;
+import com.investiq.brokers.exception.BrokerConfigurationValidationException;
 import com.investiq.brokers.exception.BrokerIntegrationUnavailableException;
+import com.investiq.brokers.service.CredentialVaultException;
 import com.investiq.intelligence.exception.AiResponseException;
 import com.investiq.mutualfunds.exception.MutualFundValidationException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -63,6 +65,20 @@ public class GlobalExceptionHandler {
         );
     }
 
+    @ExceptionHandler(CredentialVaultException.class)
+    ResponseEntity<ApiError> handleBrokerCredentialsUnavailable(
+        CredentialVaultException exception,
+        HttpServletRequest request
+    ) {
+        return response(
+            HttpStatus.SERVICE_UNAVAILABLE,
+            "BROKER_CREDENTIALS_UNAVAILABLE",
+            exception.getMessage(),
+            List.of(),
+            request
+        );
+    }
+
     @ExceptionHandler(BrokerDataException.class)
     ResponseEntity<ApiError> handleBrokerData(
         BrokerDataException exception,
@@ -71,6 +87,20 @@ public class GlobalExceptionHandler {
         return response(
             HttpStatus.BAD_GATEWAY,
             "BROKER_RESPONSE_INVALID",
+            exception.getMessage(),
+            List.of(),
+            request
+        );
+    }
+
+    @ExceptionHandler(BrokerConfigurationValidationException.class)
+    ResponseEntity<ApiError> handleBrokerConfigurationValidation(
+        BrokerConfigurationValidationException exception,
+        HttpServletRequest request
+    ) {
+        return response(
+            HttpStatus.BAD_REQUEST,
+            "BROKER_CONFIGURATION_INVALID",
             exception.getMessage(),
             List.of(),
             request

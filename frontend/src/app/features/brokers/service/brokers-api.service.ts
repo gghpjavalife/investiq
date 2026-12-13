@@ -5,6 +5,7 @@ import { environment } from '../../../../environments/environment';
 import {
   BrokerConnectionInitiation,
   BrokerConnectionStatusInfo,
+  BrokerConfigurationStatus,
   BrokerDescriptor,
   BrokerId,
   BrokerSyncResponse
@@ -27,6 +28,39 @@ export class BrokersApiService {
   list(): Observable<BrokerDescriptor[]> {
     return this.http
       .get<ApiEnvelope<BrokerDescriptor[]>>(this.baseUrl)
+      .pipe(map(response => response.data));
+  }
+
+  listConfigurations(): Observable<BrokerConfigurationStatus[]> {
+    return this.http
+      .get<ApiEnvelope<BrokerConfigurationStatus[]>>(`${this.baseUrl}/configuration`)
+      .pipe(map(response => response.data));
+  }
+
+  saveConfiguration(
+    broker: BrokerId,
+    credentials: Record<string, string>,
+    consentToStoreCredentials: boolean
+  ): Observable<BrokerConfigurationStatus> {
+    return this.http
+      .put<ApiEnvelope<BrokerConfigurationStatus>>(
+        `${this.baseUrl}/${broker}/configuration`,
+        { credentials, consentToStoreCredentials }
+      )
+      .pipe(map(response => response.data));
+  }
+
+  removeConfiguration(broker: BrokerId): Observable<BrokerConfigurationStatus> {
+    return this.http
+      .delete<ApiEnvelope<BrokerConfigurationStatus>>(
+        `${this.baseUrl}/${broker}/configuration`
+      )
+      .pipe(map(response => response.data));
+  }
+
+  withdrawConfigurationConsent(): Observable<BrokerConfigurationStatus[]> {
+    return this.http
+      .delete<ApiEnvelope<BrokerConfigurationStatus[]>>(`${this.baseUrl}/configuration`)
       .pipe(map(response => response.data));
   }
 

@@ -92,13 +92,14 @@ Reference details to preserve during later work:
   method come from the backend catalogue; the page does not infer credential
   readiness. Disabled, blank broker-specific fields now have the source-matched
   “Why this field is needed and how to get it” help disclosure and official
-  documentation link. Connect remains disabled, and the page explains that it
-  neither collects credentials nor receives OAuth tokens. In a
-  backend-reported connected state, it hides broker selection and renders
-  disabled Auto, Refresh, and Disconnect controls. Invested value and
-  combined P&L use existing server-calculated saved-holding data; total
-  portfolio remains “Not synced” rather than being inferred, and available
-  cash appears only from an existing broker sync result. Four holdings tabs
+  documentation link. Connect remains on the Brokers page; the Dashboard does
+  not collect credentials or receive OAuth tokens. In a backend-reported
+  connected state, it hides broker selection and enables manual Refresh and
+  Disconnect while Auto remains disabled. Successful Upstox, Zerodha, and
+  Dhan sync responses include a backend-calculated combined Portfolio summary;
+  Total portfolio uses that summary rather than a browser calculation.
+  Invested value and combined P&L use the existing Portfolio calculation, and
+  available cash appears only from a broker sync result. Four holdings tabs
   show allocation and safe empty/unsupported
   states. The Equity table uses the GGHP Home labels (`TICKER`, `ACTION`,
   `WEIGHT %`, `P&L`, `RETURN %`, `1D %`, `1M %`, `3M %`, `LTP`, `AVG COST`,
@@ -121,22 +122,32 @@ Reference details to preserve during later work:
   asset types are skipped. Portfolio AI Thesis has an explicit unavailable
   state and does not call an AI provider. Connected broker diagnostics display
   only existing NgRx broker state; sync errors are scoped by broker and shown
-  separately from broker-catalogue errors. The page does not initiate sync.
+  separately from broker-catalogue errors. Manual refresh dispatches the
+  existing broker sync action and persists a successful account-scoped
+  snapshot through the existing Portfolio storage service. Failed syncs do
+  not overwrite the last saved holdings.
 - **Control-level implementation and evidence:**
 
   | Control | Safe Angular behavior | Python evidence | Verification | Remaining blocker |
   | --- | --- | --- | --- | --- |
-  | Broker selection and credential guidance | Broker-specific fields/status messages are selected from the existing broker catalogue and auth method. Inputs remain blank and disabled; source-matched “why/how” guidance and official links are disclosed without opening them automatically. | `src/application/dashboard.py::_render_broker_connection` and `_render_broker_credential_field`; `BROKER_FIELD_GUIDES` | Dashboard tests cover Upstox and Angel One field labels, help copy/links, status, and disabled blank inputs. | Backend catalogue does not expose credential readiness or validation results; actual credential validation and OAuth must remain in User settings/backend. |
-  | Connected account, Auto, Refresh, Disconnect | Status and last-sync timestamp render from existing NgRx state. Refresh, Auto, and Disconnect remain disabled. Sync errors are keyed by broker, and stale-data wording appears only when a previous successful result exists; catalogue errors are not mislabeled as refresh errors. | `src/application/dashboard.py::_render_workspace_account_context`, `_request_broker_refresh`, `_polling_sequence` | Dashboard/reducer tests verify disabled controls, scoped error diagnostics, retry clearing, and stale wording only with a cached result. | Starting broker sync/authentication or disconnecting would contact/change a live broker session; per-feed diagnostics are not in the current API response. |
-  | Metrics | Invested and Combined P&L use the existing server-calculated saved-holdings summary. Cash is shown only from an existing broker sync result; total portfolio remains unavailable rather than mixing unrelated local and broker data. | `src/features/portfolio/metrics.py::calculate_allocation`, `src/features/home/workspace.py::render_home_dashboard` | Dashboard fixture tests verify server-calculated values and “Not synced” states. | Angular has no single response combining broker holdings, mutual funds, and cash into the authoritative total; do not recalculate it in the browser. |
+  | Broker selection and credential guidance | Existing User Settings exposes provider-specific credential fields and guidance, explicit local-vault consent, encrypted-save status, and remove/withdraw actions. Credentials are cleared after successful save and are never returned by status APIs. | `src/application/dashboard.py::_render_broker_connection` and `_render_broker_credential_field`; `BROKER_FIELD_GUIDES`; `ui/user_settings.py` | Angular tests cover required fields, consent, safe status, credential clearing, persistence, and removal; backend tests cover field validation, encrypted persistence/reload, and owner scope. | Angel One configuration can be saved but its OAuth/read-only workflow is unavailable. Credentials and callback behavior have not been verified against live providers. |
+  | Connected account, Auto, Refresh, Disconnect | Status and last-sync timestamp render from NgRx state. Manual Refresh and Disconnect are enabled for connected providers; Auto remains disabled. Sync errors are broker-scoped, and stale wording appears only when a prior result exists. | `src/application/dashboard.py::_render_workspace_account_context`, `_request_broker_refresh`, `_polling_sequence` | Dashboard and effect tests cover the Refresh action, persisted snapshot update, stale snapshot preservation, and safe diagnostics. | The sync timestamp is session-scoped, Auto refresh and per-feed diagnostics are not implemented, and provider disconnect behavior has not been live-verified. |
+  | Metrics | Invested/P&L use the existing Portfolio calculation; Total portfolio uses the broker response's combined server calculation. Cash is shown only when supplied by sync. | `src/features/portfolio/metrics.py::calculate_allocation`, `src/features/home/workspace.py::render_home_dashboard` | Dashboard fixtures verify the server-calculated combined total; broker integration tests verify Equity/Trading classification. | Mutual-fund holdings are not part of the current broker sync response. |
   | Portfolio AI Thesis | The action explains that provider calls are disabled and sends no AI request. | `src/features/home/workspace.py::_render_portfolio_thesis_result` and the Home thesis callback | Dashboard test asserts the unavailable feedback and no provider request. | Thesis content/action plan requires the Python AI service and configured provider; not safe to invoke here. |
   | Holdings tabs and row expansion | Equity, Trading, Mutual Funds, and F&O states are retained. Expanded rows expose the four source-matched detail tabs and render only fields in the current saved/calculated contract. | `src/features/home/workspace.py::_render_home_holdings_content`; `src/features/analysis/holdings.py::_set_home_holding_tabs`; `src/features/equities/scan_table.py::detail` | Dashboard test verifies expansion, detail tabs, available market value, unavailable research fields, and row selection remains independent. Playwright verified expand/tab interactions. | Technical indicators, gate rationale, fundamentals, analyst consensus, news, and AI review are absent from the Portfolio API/IndexedDB contract. |
   | Selection and Cart | Per-row/select-all checkboxes feed the existing research-only Cart service; order execution is not available. | `src/features/equities/scan_table.py` row-selection and `add_to_cart` callbacks | Dashboard and Playwright fixtures verified selection and one research-only Cart write. | Live order staging/submission remains out of scope; non-equity rows are skipped. |
   | Filtering, sorting, pagination | Text/numeric filters, supported-column sorting, and 10/25/50/100 page sizes operate on the current tab. | `src/features/equities/scan_table.py` table filter/sort/pager handlers | Existing Dashboard tests cover filtering, sorting, pagination; Playwright checked ticker filtering and paging. | Research-only fields cannot be sorted/filtered when the API does not provide their values. |
   | Copy and CSV | Copy uses current-page rows; CSV uses filtered rows, formula-safe cells, and UTF-8 BOM. Clipboard failure reports an error if both browser and document paths fail. | `src/features/equities/scan_table.py` `copy` and `csv` handlers | Dashboard tests cover clipboard fallback and BOM; Playwright verified clipboard feedback and downloaded CSV contents. | Browser permission policy can still deny clipboard access; UI surfaces this failure. |
-  | Loading, empty, error, stale | Existing NgRx loading/error states, empty tab messages, stale saved-holdings message, and broker-specific sync diagnostics remain visible. | `src/application/dashboard.py::_polling_sequence` and `_render_workspace_account_context` | Dashboard state tests and mocked Playwright rendering cover disconnected/empty/holdings states; reducer tests cover sync failure/recovery. | Python's per-feed diagnostics and last-successful snapshots are richer than the current aggregate sync response. |
-- **Gaps:** Broker authentication, credential collection, refresh/disconnect,
-  provider-connected holdings and cash remain intentionally unavailable.
+  | Loading, empty, error, stale | Existing NgRx loading/error states, empty tab messages, stale saved-holdings message, and broker-specific sync diagnostics remain visible. | `src/application/dashboard.py::_polling_sequence` and `_render_workspace_account_context` | Dashboard/effect tests cover sync failure/recovery and snapshot persistence. | The current API is an aggregate request: it cannot preserve individual feeds after a partial provider failure. The sync timestamp is not rehydrated after a browser restart. |
+- **Gaps:** User Settings now owns the non-sensitive broker-profile choices
+  and explicit storage-consent preference in account-scoped IndexedDB.
+  Sensitive provider configuration and OAuth tokens are stored together only
+  in the existing encrypted vault, which is enabled only in local mode.
+  Configuration update, per-provider removal, and consent withdrawal are
+  supported. Angel One and custom broker authentication/sync,
+  mutual-fund sync, Auto refresh, and per-feed diagnostics remain unavailable.
+  The implemented Upstox, Zerodha, and Dhan HTTP flows have mock coverage only;
+  no live-provider parity is claimed.
   Research-only columns such as daily/monthly performance, technical scores,
   gate reasons, AI review, fund identifiers and NAV dates are absent from the
   Angular saved-holdings contract and are shown as unavailable, not fabricated.
@@ -151,8 +162,8 @@ Reference details to preserve during later work:
 
   | GGHP setting/contract | Verified Python use | InvestIQ mapping and status |
   | --- | --- | --- |
-  | Upstox, Zerodha, Angel One, Dhan credential fields | Per-user broker credentials are collected in User settings and saved only with explicit sensitive-storage consent (`ui/user_settings.py`, `services/user_settings.py`). They are not read from a general broker environment-variable set. | No Angular credential-entry/persistence contract. A local-only, opt-in AES-256-GCM `BrokerCredentialVault` now persists opaque credential fields by owner and broker in a dedicated SQLite file; no REST endpoint returns stored values. Python values were not read or copied. |
-  | `UPSTOX_REDIRECT_URI` | Configures the Upstox OAuth callback (`core/config.py`); API key/secret are supplied to its adapter separately. | Java emits a fixed callback path, has no configured provider client credentials, and explicitly defers token exchange. No mapping is active. |
+  | Upstox, Zerodha, Angel One, Dhan credential fields | Per-user broker credentials are collected in User settings and saved only with explicit sensitive-storage consent (`ui/user_settings.py`, `services/user_settings.py`). They are not read from a general broker environment-variable set. | Angular Settings now validates and submits provider-specific values only after consent. Non-sensitive profile/consent preferences are account-scoped in IndexedDB; secrets and OAuth tokens use the existing encrypted local vault and are not returned to Angular. No Python values were read or copied. |
+  | `UPSTOX_REDIRECT_URI` | Configures the Upstox OAuth callback (`core/config.py`); API key/secret are supplied to its adapter separately. | The callback remains server-configured; saved Upstox credentials supply app credentials to the existing OAuth client. Redirect configuration is not editable in Angular. |
   | `OAUTH_CREDENTIAL_ENCRYPTION_KEY`, `WEALTH_HOME_OAUTH_DB`, `WEALTH_HOME_DB_ENCRYPTION_KEY` | Protect Python-owned OAuth/user-settings storage (`core/config.py`, `security/credentials.py`, `services/database.py`). | Not reused or migrated. InvestIQ's local-only vault uses its separate `INVESTIQ_BROKER_VAULT_KEY_BASE64`; key provisioning and loss implications are documented in [Security foundation](../architecture/SECURITY_FOUNDATION.md). |
   | `UPSTOX_ANALYTICS_TOKEN` | Separate Upstox market-data/enrichment token used by scanner and background data services; it is not the broker account OAuth token. | No live provider is registered for Portfolio enrichment. Do not substitute it for broker authentication. |
   | `DYNAMIC_BROKER_ALLOWED_HOSTS` | Operator allowlist for custom broker hosts (`core/config.py` and dynamic broker adapter). | Java has a URI/path validation policy but no enabled custom-broker client or deployed operator allowlist. |
@@ -163,20 +174,28 @@ Reference details to preserve during later work:
   expected broker, encryption-key, `UPSTOX_ANALYTICS_TOKEN`, `GEMINI_API_KEY`,
   or Turso configuration was present. Values were not read. The vault is
   disabled by default and fails startup if explicitly enabled without its
-  configured key. Live provider integration remains blocked: provider OAuth
-  client configuration and an authorized account token are unavailable, so
-  read-only holdings synchronization cannot be verified. Do not enable
-  `/connect` or `/sync` as though the vault alone constitutes integration.
+  configured key. Live provider integration remains unverified: provider OAuth
+  client configuration and an authorized account token are unavailable.
+  Read-only Upstox, Zerodha, and Dhan requests are implemented and covered
+  with mocked responses only. Do not treat mock coverage or the vault alone
+  as proof of live provider parity.
 
-  The existing Java broker API remains a protected, owner-resolved boundary,
-  not a working integration: `BrokerOAuthService` creates and validates
-  single-use state but returns `ACCEPTED_EXCHANGE_DEFERRED`; the
-  local vault stores encrypted owner/broker credential records with expiry
-  metadata, but the OAuth service does not yet use it.
-  `DisabledBrokerReadOnlyClient.fetch` returns the explicit unavailable error.
-  The provider adapter classes normalize payloads but do not perform HTTP
-  requests. Consequently no token lifecycle, provider response, holdings
-  synchronization, or live diagnostic behavior was exercised.
+  **Validation for this implementation:** Maven `clean verify` passed (150
+  tests, 0 failures, 1 skipped); Angular unit tests passed (96 tests across 29
+  files); the Angular production build passed with the existing Dashboard
+  stylesheet budget warning; and `git diff --check` passed. Provider tests use
+  synthetic data and mocked HTTP responses only.
+
+  The Java broker API is protected and owner-resolved.   OAuth authorization,
+  token exchange, and supported refresh flows for Upstox, Zerodha, and Dhan
+  use the encrypted local vault. Saved settings are reusable across sessions
+  in the same account-scoped browser store; credentials remain backend-only.
+  The HTTP read-only client retrieves provider
+  data for those three brokers; payload normalization and Portfolio
+  calculations continue through the existing adapters/services. Mocked tests
+  cover the supported HTTP requests and safe failures. Angel One and custom
+  broker synchronization remain unavailable, and no live provider behavior
+  or callback assumptions have been verified.
 - **Synthetic screenshot evidence (local, not committed):** Fresh browser
   contexts used a mocked local session, broker catalogue, and portfolio
   calculation at 1440x900 and 390x844 for disconnected, connected-empty, and
@@ -188,17 +207,16 @@ Reference details to preserve during later work:
   3240px table content).
 - **Visual / interaction validation:** Focused Dashboard tests pass
   (13 tests across Dashboard and broker state); the full Angular suite passes
-  (28 files, 87 tests). Production build succeeds with a Dashboard component-
-  style budget warning (7.54 kB against a 4.00 kB maximum). `git diff --check`
-  passes. A custom Playwright
+  (29 files, 96 tests). Production build succeeds with a Dashboard component-
+  style budget warning. `git diff --check` passes. A custom Playwright
   interaction run passed using a connected synthetic broker and saved-holdings
   fixture; it verified filters, paging, row details, selection, research-only
   Cart write, copy, and CSV download. All API responses were intercepted,
   no broker operation or non-loopback request occurred, and the browser
   reported no page errors. The local backend on port 8080 was not used. The
-  normal configured Playwright suite was not run because its web servers
-  require ports 8080 and 4200, both occupied by identified local InvestIQ
-  processes; neither was replaced or stopped. No GGHP reference screenshot
+  normal configured Playwright suite was not run because test startup found
+  port 8080 already occupied; no existing process was replaced or stopped.
+  No GGHP reference screenshot
   was available, so visual parity is not verified.
 - **Status:** PARTIAL.
 
@@ -299,13 +317,19 @@ Reference details to preserve during later work:
   country code, ten-digit phone, validation and delivery guidance; broker
   registry/configuration; AI provider/model configuration; sensitive-storage
   consent and privacy warning; save action and success/error states.
-- **Angular current:** `/settings` contains local notification preference
-  checkboxes and save/error/loading states. It intentionally does not collect
-  contact details, broker tokens, or AI keys.
-- **Gaps:** Dialog and tabs, profile inputs/validation, broker and AI
-  configuration, consent workflow, and related states are absent. Do not
-  introduce browser-held OAuth tokens or persist secrets in NgRx/browser
-  storage to mimic the Python screen.
+- **Angular current:** Existing `/settings` retains notification preferences
+  and adds provider-specific broker configuration, field validation/guidance,
+  explicit persistent-storage consent, encrypted-vault availability/status,
+  per-broker removal, and consent withdrawal. Non-sensitive profile/consent
+  metadata is account-scoped in IndexedDB. Secret fields are transient in the
+  form for submission and are not persisted to NgRx/IndexedDB or returned by
+  backend APIs. AI provider settings and the broader Python profile dialog
+  remain separate/unimplemented.
+- **Gaps:** AI provider CRUD and profile/contact fields are not migrated.
+  Broker credential storage is restricted to the local profile; shared-mode
+  credential storage is intentionally disabled. Angel One OAuth/sync remains
+  unsupported. Do not introduce browser-held OAuth tokens or persist secrets
+  in NgRx/browser storage to mimic the Python screen.
 - **Status:** PARTIAL.
 
 ### Broker selection and connection
@@ -320,15 +344,15 @@ Reference details to preserve during later work:
   pending/success states. Custom read-only broker connections have a
   session-only bearer-token input. Connected state exposes status, refresh,
   Auto, disconnect/switch, last-sync and diagnostics.
-- **Angular current:** `/brokers` presents capabilities/status and read-only
-  actions; it does not implement these broker connection workflows. Angular
-  OIDC is app authentication and is not a broker login.
-- **Gaps:** Broker selection, safe credential setup, broker OAuth flows,
-  callback/error states, connected Home controls, and provider-specific
-  behavior are not migrated. Any broker connection work requires synthetic
-  tests and separate explicit authorization; do not use live brokers for
-  parity validation.
-- **Status:** NOT IMPLEMENTED.
+- **Angular current:** `/settings` owns broker configuration and consent;
+  `/brokers` shows safe configured/authorization status and routes users to
+  Settings. Existing OAuth and read-only sync services are wired for Upstox,
+  Zerodha, and Dhan. Angular OIDC remains app authentication, not broker login.
+- **Gaps:** Angel One/custom OAuth and sync, callback/runtime behavior against
+  live providers, and full Python diagnostics are unverified. Any live broker
+  validation requires separately authorized credentials; no live call was
+  made for this implementation.
+- **Status:** PARTIAL.
 
 ### AI Insights and JEV guardrails
 
@@ -496,9 +520,9 @@ CSS in `src/features/cart/row.py`.
 | InvestIQ screenshot capture | **PASS** — initial shell captures are in `frontend/test-results/parity/` (Git-ignored). Six Portfolio state baseline captures at 1440x900 and 390x844 use a visible synthetic watermark and mocked API responses; PNG signatures and mobile document widths were checked. The expanded-row interaction was validated in Playwright but not separately captured. |
 | GGHP screenshot comparison | **BLOCKED** — no reference images were available; Python was not launched because a side-effect-free runtime was not established. |
 | External services, brokers, remote Turso, AI, notifications, scheduling, or trading | Not contacted or activated. |
-| Java backend verification | **PASS** — offline `mvn -o clean verify`; 122 tests passed. Backend code was unchanged in this Portfolio UI/state task. |
-| Angular unit tests | **PASS** — 28 test files, 87 tests, including source-matched broker help, scoped sync diagnostics/recovery, row expansion, copy fallback, CSV encoding, table interaction, and Cart-snapshot regressions. Run with `npm test -- --watch=false`. |
-| Focused Portfolio/broker-store tests | **PASS** — 2 test files, 13 tests covering broker help, disabled actions, sync-error scope/recovery, and stale-data wording. |
+| Java backend verification | **PASS** — offline `mvn -o clean verify`; 150 tests passed, 0 failures, 1 skipped. |
+| Angular unit tests | **PASS** — 29 test files, 96 tests, including broker Settings consent/validation, safe storage, sync diagnostics/recovery, Portfolio interaction, and Cart-snapshot regressions. Run with `npm test -- --watch=false`. |
+| Focused broker configuration/OAuth/API tests | **PASS** — 43 tests covering encrypted configuration persistence, consent, owner scope, OAuth lifecycle, and broker API responses. |
 | Angular production build | **PASS WITH WARNING** — `npm run build` generated the production bundle; Dashboard component styles are 7.54 kB against the configured 4.00 kB component-style budget. |
 | Playwright UI/security suite | **NOT RUN** — the configured test web servers require ports 8080 and 4200, occupied by an identified local InvestIQ Java backend and Angular dev server; neither process was reused or stopped. The previous mocked, loopback-only Portfolio interaction run passed; no broker operation or non-loopback request occurred. |
 | Source-reference validation | **PASS** — verified 19 cited Python source/document paths and 10 InvestIQ source paths exist; routed Python functions and Java controller mappings were rechecked. |

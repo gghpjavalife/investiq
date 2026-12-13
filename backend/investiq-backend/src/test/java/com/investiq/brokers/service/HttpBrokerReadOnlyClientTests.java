@@ -1,0 +1,155 @@
+package com.investiq.brokers.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
+
+import com.investiq.brokers.model.BrokerId;
+import com.investiq.security.AuthenticatedOwnerResolver;
+import com.investiq.security.VerifiedOwnerScope;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import org.springframework.security.core.authority.AuthorityUtils;
+import org.springframework.security.web.authentication.preauth.PreAuthenticatedAuthenticationToken;
+import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.RestClient;
+
+class HttpBrokerReadOnlyClientTests {
+    private BrokerOAuthProperties properties;
+    private MockRestServiceServer server;
+    private BrokerOAuthService oauth;
+    private HttpBrokerReadOnlyClient client;
+    private VerifiedOwnerScope owner;
+    private char[] token;
+
+    @BeforeEach
+    void setUp() {
+        properties = new BrokerOAuthProperties();
+        RestClient.Builder builder = RestClient.builder();
+        server = MockRestServiceServer.bindTo(builder).build();
+        oauth = mock(BrokerOAuthService.class);
+        owner = new AuthenticatedOwnerResolver("local").resolveScope(
+            new PreAuthenticatedAuthenticationToken(
+                "local-user", "", AuthorityUtils.NO_AUTHORITIES
+            )
+        );
+        token = "synthetic-access-token".toCharArray();
+        client = new HttpBrokerReadOnlyClient(builder.build(), properties, oauth);
+    }
+
+    @Test
+    void upstoxFetchesReadOnlyDataAndRefreshesEquityHoldingPrices() {
+        properties.getUpstox().setApiBaseUri("https://mock.upstox/v2");
+        when(oauth.accessToken(owner, BrokerId.UPSTOX)).thenReturn(token);
+        server.expect(requestTo("https://mock.upstox/v2/user/get-funds-and-margin?api_version=2.0&segment=SEC"))
+            .andExpect(method(HttpMethod.GET))
+            .andExpect(header("Authorization", "Bearer synthetic-access-token"))
+            .andRespond(withSuccess(
+                "{\"data\":{\"equity\":{\"available_margin\":50}}}",
+                MediaType.APPLICATION_JSON
+            ));
+        server.expect(requestTo("https://mock.upstox/v2/portfolio/short-term-positions?api_version=2.0"))
+            .andRespond(withSuccess("{\"data\":[]}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://mock.upstox/v2/portfolio/long-term-holdings?api_version=2.0"))
+            .andRespond(withSuccess(
+                """
+                    {"data":[{"trading_symbol":"ABC","instrument_token":"NSE_EQ|INE000A01000",
+                    "quantity":2,"average_price":10,"last_price":11}]}
+                    """,
+                MediaType.APPLICATION_JSON
+            ));
+        server.expect(requestTo(org.hamcrest.Matchers.hasToString(
+            org.hamcrest.Matchers.containsString(
+                "https://mock.upstox/v2/market-quote/ltp?instrument_key="
+            )
+        )))
+            .andRespond(withSuccess(
+                """
+                    {"data":{"NSE_EQ|INE000A01000":{"last_price":12}}}
+                    """,
+                MediaType.APPLICATION_JSON
+            ));
+
+        var result = client.fetch(owner, BrokerId.UPSTOX);
+        Map<?, ?> holding = (Map<?, ?>) ((List<?>) ((Map<?, ?>) result.holdings()).get("data")).getFirst();
+
+        assertThat(holding.get("last_price")).isEqualTo(12);
+        assertThat(token).containsOnly('\0');
+        server.verify();
+    }
+
+    @Test
+    void zerodhaUsesItsTokenHeaderAndOnlyReadEndpoints() {
+        properties.getZerodha().setClientId("synthetic-client");
+        properties.getZerodha().setApiBaseUri("https://mock.kite");
+        when(oauth.accessToken(owner, BrokerId.ZERODHA)).thenReturn(token);
+        server.expect(requestTo("https://mock.kite/user/margins/equity"))
+            .andExpect(method(HttpMethod.GET))
+            .andExpect(header("Authorization", "token synthetic-client:synthetic-access-token"))
+            .andExpect(header("X-Kite-Version", "3"))
+            .andRespond(withSuccess(
+                "{\"data\":{\"available\":{\"cash\":20}}}",
+                MediaType.APPLICATION_JSON
+            ));
+        server.expect(requestTo("https://mock.kite/portfolio/positions"))
+            .andExpect(method(HttpMethod.GET))
+            .andRespond(withSuccess("{\"data\":{\"net\":[]}}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://mock.kite/portfolio/holdings"))
+            .andExpect(method(HttpMethod.GET))
+            .andRespond(withSuccess("{\"data\":[]}", MediaType.APPLICATION_JSON));
+
+        var result = client.fetch(owner, BrokerId.ZERODHA);
+
+        assertThat(result.account()).isNotNull();
+        assertThat(result.holdings()).isEqualTo(Map.of("data", List.of()));
+        assertThat(token).containsOnly('\0');
+        server.verify();
+    }
+
+    @Test
+    void dhanFetchesNseQuotesForPositionsAndHoldings() {
+        properties.getDhan().setClientId("synthetic-client");
+        properties.getDhan().setApiBaseUri("https://mock.dhan/v2");
+        when(oauth.accessToken(owner, BrokerId.DHAN)).thenReturn(token);
+        server.expect(requestTo("https://mock.dhan/v2/fundlimit"))
+            .andExpect(header("client-id", "synthetic-client"))
+            .andRespond(withSuccess("[{\"availableBalance\":30}]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://mock.dhan/v2/positions"))
+            .andRespond(withSuccess(
+                "[{\"exchangeSegment\":\"NSE_EQ\",\"tradingSymbol\":\"ABC\","
+                    + "\"netQty\":1,\"buyAvg\":10,\"securityId\":\"42\"}]",
+                MediaType.APPLICATION_JSON
+            ));
+        server.expect(requestTo("https://mock.dhan/v2/holdings"))
+            .andRespond(withSuccess(
+                "[{\"exchangeSegment\":\"NSE_EQ\",\"tradingSymbol\":\"XYZ\","
+                    + "\"totalQty\":2,\"avgCostPrice\":5,\"securityId\":\"43\"}]",
+                MediaType.APPLICATION_JSON
+            ));
+        server.expect(requestTo("https://mock.dhan/v2/marketfeed/ltp"))
+            .andExpect(method(HttpMethod.POST))
+            .andRespond(withSuccess(
+                """
+                    {"data":{"NSE_EQ":{"42":{"last_price":11},"43":{"last_price":6}}}}
+                    """,
+                MediaType.APPLICATION_JSON
+            ));
+
+        var result = client.fetch(owner, BrokerId.DHAN);
+        Map<?, ?> position = (Map<?, ?>) ((List<?>) ((Map<?, ?>) result.positions()).get("data")).getFirst();
+        Map<?, ?> holding = (Map<?, ?>) ((List<?>) ((Map<?, ?>) result.holdings()).get("data")).getFirst();
+
+        assertThat(position.get("last_price")).isEqualTo(11);
+        assertThat(holding.get("last_price")).isEqualTo(6);
+        assertThat(token).containsOnly('\0');
+        server.verify();
+    }
+}

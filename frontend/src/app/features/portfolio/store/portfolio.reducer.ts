@@ -46,6 +46,18 @@ export const portfolioReducer = createReducer(
     returnPercentage: portfolio.returnPercentage,
     loading: false
   })),
+  on(actions.brokerSnapshotLoaded, (state, { holdings, portfolio }) => ({
+    ...state,
+    holdings,
+    calculatedHoldings: portfolio.holdings,
+    grossExposure: portfolio.grossExposure,
+    netMarketValue: portfolio.netMarketValue,
+    investedValue: portfolio.investedValue,
+    profitLoss: portfolio.profitLoss,
+    returnPercentage: portfolio.returnPercentage,
+    loading: false,
+    error: null
+  })),
   on(actions.portfolioFailure, (state, { message }) => ({
     ...state,
     loading: false,

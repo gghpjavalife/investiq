@@ -17,7 +17,10 @@ describe('brokersReducer', () => {
         authMethod: 'UPSTOX_OAUTH2',
         capabilities: ['ACCOUNT', 'HOLDINGS', 'POSITIONS'],
         connectionStatus: 'DISCONNECTED',
-        connectionMessage: 'No broker credentials are stored.'
+        connectionMessage: 'No broker credentials are stored.',
+        configurationSaved: false,
+        credentialStorageAvailable: true,
+        authorizationAvailable: true
       }]
     }));
     const connected = brokersReducer(listed, initiateBrokerConnectionSuccess({
@@ -43,7 +46,10 @@ describe('brokersReducer', () => {
         authMethod: 'UPSTOX_OAUTH2',
         capabilities: ['ACCOUNT'],
         connectionStatus: 'CONNECTED',
-        connectionMessage: 'Broker is connected.'
+        connectionMessage: 'Broker is connected.',
+        configurationSaved: true,
+        credentialStorageAvailable: true,
+        authorizationAvailable: true
       }]
     }));
     const disconnected = brokersReducer(listed, disconnectBrokerSuccess({
@@ -70,6 +76,14 @@ describe('brokersReducer', () => {
         holdings: []
       },
       positions: {
+        grossExposure: 0,
+        netMarketValue: 0,
+        investedValue: 0,
+        profitLoss: 0,
+        returnPercentage: 0,
+        holdings: []
+      },
+      portfolio: {
         grossExposure: 0,
         netMarketValue: 0,
         investedValue: 0,

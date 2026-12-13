@@ -35,15 +35,120 @@
           <mat-checkbox formControlName="whatsappAlertsEnabled" [disabled]="!ready()">
             WhatsApp alerts (preference only; delivery disabled)
           </mat-checkbox>
-          <button mat-raised-button color="primary" type="submit" [disabled]="!ready() || saving() || loading()">
-            Save preferences
+          <mat-checkbox
+            formControlName="brokerCredentialStorageConsent"
+            [disabled]="!ready()
+              || saving()
+              || brokerConfigurationLoading()
+              || (!canPersistBrokerCredentials()
+                && !form.controls.brokerCredentialStorageConsent.value)">
+            I explicitly consent to storing broker app credentials and OAuth tokens
+            in this device's encrypted local vault.
+          </mat-checkbox>
+          <button
+            mat-raised-button
+            color="primary"
+            type="submit"
+            [disabled]="!ready() || saving() || loading()">
+            Save settings
           </button>
         </fieldset>
       </form>
     </mat-card-content>
   </mat-card>
 
+  <section class="broker-settings" aria-labelledby="broker-settings-title">
+    <header>
+      <h2 id="broker-settings-title">Broker configuration</h2>
+      <p>
+        Configure broker-specific app credentials here. Sensitive fields are sent
+        directly to the local backend vault and are not saved in IndexedDB or NgRx.
+      </p>
+      <p class="callback-note" role="note">
+        OAuth callback URLs are managed by this installation. Register the configured
+        callback with each broker app; User Settings cannot override it.
+      </p>
+    </header>
+
+    <app-loading [visible]="brokerConfigurationLoading()" />
+    <app-error-message [message]="brokerConfigurationError()" />
+    @if (brokerConfigurationMessage(); as message) {
+      <p class="message" role="status">{{ message }}</p>
+    }
+
+    @for (broker of configurationDefinitions; track broker.id) {
+      <mat-card class="broker-configuration">
+        <mat-card-header>
+          <mat-card-title>{{ broker.name }}</mat-card-title>
+          @if (configurationStatus(broker.id); as status) {
+            <mat-card-subtitle>
+              {{ status.configured ? 'Configuration saved' : 'Not configured' }}
+            </mat-card-subtitle>
+          }
+        </mat-card-header>
+        <mat-card-content>
+          @if (configurationStatus(broker.id); as status) {
+            <p class="configuration-status" role="status">{{ status.message }}</p>
+            @if (!status.credentialStorageAvailable) {
+              <p class="configuration-status">
+                Sensitive configuration is unavailable for this account or vault setup.
+              </p>
+            }
+          }
+          <a [href]="broker.guide" target="_blank" rel="noopener noreferrer">
+            {{ broker.name }} API setup guide
+          </a>
+          <form
+            [formGroup]="credentialForms[broker.id]"
+            (ngSubmit)="saveBrokerConfiguration(broker)">
+            @for (field of broker.fields; track field.name) {
+              <label class="credential-field">
+                <span>{{ field.label }}</span>
+                <input
+                  [type]="field.secret ? 'password' : 'text'"
+                  [formControlName]="field.name"
+                  autocomplete="off"
+                  spellcheck="false" />
+                <small>{{ field.help }}</small>
+                @if (credentialForms[broker.id].controls[field.name].touched
+                  && credentialForms[broker.id].controls[field.name].invalid) {
+                  <small class="field-error" role="alert">
+                    Enter a non-empty value without control characters.
+                  </small>
+                }
+              </label>
+            }
+            <div class="broker-actions">
+              <button
+                mat-raised-button
+                color="primary"
+                type="submit"
+                [disabled]="!ready()
+                  || !form.controls.brokerCredentialStorageConsent.value
+                  || !configurationStatus(broker.id)?.credentialStorageAvailable
+                  || configurationSaving() !== null">
+                {{ configurationSaving() === broker.id ? 'Saving...' : 'Save encrypted configuration' }}
+              </button>
+              @if (configurationStatus(broker.id)?.configured) {
+                <button
+                  mat-button
+                  type="button"
+                  [disabled]="configurationSaving() !== null
+                    || !configurationStatus(broker.id)?.credentialStorageAvailable"
+                  (click)="removeBrokerConfiguration(broker)">
+                  Remove configuration
+                </button>
+              }
+            </div>
+          </form>
+        </mat-card-content>
+      </mat-card>
+    }
+  </section>
+
   <p class="privacy-note" role="note">
-    This page does not collect email addresses, phone numbers, broker tokens, or AI API keys.
+    Credentials are transiently present in this form when entered and during submission.
+    The backend never returns them; they are not persisted to NgRx or IndexedDB.
+    AI provider credentials remain separate and are not collected here.
   </p>
 </main>

@@ -82,7 +82,7 @@ public class BrokerOAuthService {
         }
         BrokerAuthMethod method = authMethod(broker);
         BrokerCredentialVault vault = vaultSupplier.get();
-        if (vault == null || !providers.isConfigured(broker)) {
+        if (vault == null) {
             return new BrokerConnectionInitiation(
                 broker,
                 BrokerConnectionStatus.NOT_CONFIGURED,
@@ -91,11 +91,29 @@ public class BrokerOAuthService {
                 "Broker authorization is not configured for this local installation."
             );
         }
+        try (BrokerSecret configuration = vault.load(owner, broker).orElse(null)) {
+            if (!providers.isConfigured(broker, configuration)) {
+                return new BrokerConnectionInitiation(
+                    broker,
+                    BrokerConnectionStatus.NOT_CONFIGURED,
+                    method,
+                    null,
+                    "Save broker app credentials in User Settings and configure the callback on this installation."
+                );
+            }
+        }
         byte[] random = new byte[32];
         try {
             secureRandom.nextBytes(random);
             String state = Base64.getUrlEncoder().withoutPadding().encodeToString(random);
-            String authorizationUrl = providers.authorizationUrl(broker, state);
+            String authorizationUrl;
+            try (BrokerSecret configuration = vault.load(owner, broker).orElse(null)) {
+                authorizationUrl = providers.authorizationUrl(
+                    broker,
+                    state,
+                    configuration
+                );
+            }
             Instant now = clock.instant();
             states.save(
                 digest(state),
@@ -128,8 +146,7 @@ public class BrokerOAuthService {
         String providerError,
         String providerStatus
     ) {
-        if (state == null || state.isBlank() || state.length() > 256
-            || !providers.isConfigured(broker)) {
+        if (state == null || state.isBlank() || state.length() > 256) {
             return callbackResult(broker, CallbackStatus.INVALID_STATE,
                 "This broker authorization is invalid or has expired.");
         }
@@ -154,12 +171,22 @@ public class BrokerOAuthService {
             return callbackResult(broker, CallbackStatus.REJECTED,
                 "The encrypted local credential vault is unavailable.");
         }
-        try (TokenSet tokenSet = providers.exchange(broker, authorizationCode)) {
-            storeTokens(vault, owner, broker, tokenSet, null, null);
-            return callbackResult(broker, CallbackStatus.CONNECTED,
-                "Broker authorization completed and tokens were stored in the encrypted local vault.");
-        } catch (BrokerOAuthException exception) {
-            return callbackResult(broker, CallbackStatus.REJECTED, exception.getMessage());
+        try (BrokerSecret configuration = vault.load(owner, broker).orElse(null)) {
+            if (!providers.isConfigured(broker, configuration)) {
+                return callbackResult(broker, CallbackStatus.REJECTED,
+                    "Broker app credentials or callback configuration are unavailable.");
+            }
+            try (TokenSet tokenSet = providers.exchange(
+                broker,
+                authorizationCode,
+                configuration
+            )) {
+                storeTokens(vault, owner, broker, tokenSet, null, null);
+                return callbackResult(broker, CallbackStatus.CONNECTED,
+                    "Broker authorization completed and tokens were stored in the encrypted local vault.");
+            } catch (BrokerOAuthException exception) {
+                return callbackResult(broker, CallbackStatus.REJECTED, exception.getMessage());
+            }
         }
     }
 
@@ -168,25 +195,26 @@ public class BrokerOAuthService {
         BrokerId broker
     ) {
         BrokerCredentialVault vault = vaultSupplier.get();
-        if (vault == null || !providers.isConfigured(broker)) {
+        if (vault == null) {
             return status(broker, BrokerConnectionStatus.NOT_CONFIGURED,
                 "Broker authorization or the encrypted local vault is not configured.");
         }
         CredentialMetadata metadata = vault.metadata(owner, broker);
-        if (!metadata.present()) {
-            return status(broker, BrokerConnectionStatus.DISCONNECTED,
-                "No broker credentials are stored for this local user.");
-        }
-        if (metadata.expiresAt() != null && !metadata.expiresAt().isAfter(clock.instant())) {
+        if (metadata.present() && metadata.expiresAt() != null
+            && !metadata.expiresAt().isAfter(clock.instant())) {
             return status(broker, BrokerConnectionStatus.EXPIRED,
                 "Stored broker credentials have expired; reconnect the broker.");
         }
         Optional<BrokerSecret> loaded = vault.load(owner, broker);
-        if (loaded.isEmpty()) {
-            return status(broker, BrokerConnectionStatus.EXPIRED,
-                "Stored broker credentials are no longer valid; reconnect the broker.");
-        }
-        try (BrokerSecret secret = loaded.get()) {
+        try (BrokerSecret secret = loaded.orElse(null)) {
+            if (!providers.isConfigured(broker, secret)) {
+                return status(broker, BrokerConnectionStatus.NOT_CONFIGURED,
+                    "Broker app credentials or callback configuration are not configured.");
+            }
+            if (secret == null || !secret.credentialNames().contains("access_token")) {
+                return status(broker, BrokerConnectionStatus.DISCONNECTED,
+                    "Broker is configured; connect to authorize read-only access.");
+            }
             Instant accessExpiry = secretInstant(secret, "access_token_expires_at");
             if (accessExpiry == null || !accessExpiry.isAfter(clock.instant())) {
                 return status(broker, BrokerConnectionStatus.EXPIRED,
@@ -215,7 +243,11 @@ public class BrokerOAuthService {
                 accessToken = secret.credential("access_token");
                 if (accessToken != null) {
                     try {
-                        remoteRevocationConfirmed = providers.revoke(broker, accessToken);
+                        remoteRevocationConfirmed = providers.revoke(
+                            broker,
+                            accessToken,
+                            secret
+                        );
                     } catch (IllegalArgumentException exception) {
                         remoteRevocationConfirmed = false;
                     }
@@ -228,11 +260,15 @@ public class BrokerOAuthService {
                 Arrays.fill(accessToken, '\0');
             }
             try {
+                if (secret == null) {
+                    vault.delete(owner, broker);
+                } else {
+                    removeOAuthCredentials(vault, owner, broker, secret);
+                }
+            } finally {
                 if (secret != null) {
                     secret.close();
                 }
-            } finally {
-                vault.delete(owner, broker);
             }
         }
         String message = remoteRevocationConfirmed
@@ -266,7 +302,13 @@ public class BrokerOAuthService {
                 );
             }
             Instant refreshExpiry = secretInstant(secret, "refresh_token_expires_at");
-            try (TokenSet refreshed = providers.refresh(broker, refreshToken)) {
+            if (refreshExpiry != null && !refreshExpiry.isAfter(clock.instant())) {
+                Arrays.fill(refreshToken, '\0');
+                throw new CredentialVaultException(
+                    "The broker refresh token has expired; reconnect the broker."
+                );
+            }
+            try (TokenSet refreshed = providers.refresh(broker, refreshToken, secret)) {
                 storeTokens(vault, owner, broker, refreshed, refreshToken, refreshExpiry);
                 return refreshed.accessToken();
             } finally {
@@ -291,10 +333,19 @@ public class BrokerOAuthService {
         Instant refreshExpiry = tokenSet.refreshExpiresAt() == null
             ? previousRefreshExpiry
             : tokenSet.refreshExpiresAt();
-        Instant recordExpiry = refreshToken == null
-            ? tokenSet.accessExpiresAt()
-            : refreshExpiry;
         Map<String, char[]> credentials = new LinkedHashMap<>();
+        try (BrokerSecret existing = vault.load(owner, broker).orElse(null)) {
+            if (existing != null) {
+                for (String name : existing.credentialNames()) {
+                    if (name.startsWith("config.")) {
+                        char[] value = existing.credential(name);
+                        if (value != null) {
+                            credentials.put(name, value);
+                        }
+                    }
+                }
+            }
+        }
         credentials.put("access_token", accessToken);
         credentials.put(
             "access_token_expires_at",
@@ -306,10 +357,46 @@ public class BrokerOAuthService {
         if (refreshExpiry != null) {
             credentials.put("refresh_token_expires_at", refreshExpiry.toString().toCharArray());
         }
-        try (BrokerSecret secret = new BrokerSecret(credentials, recordExpiry)) {
+        try (BrokerSecret secret = new BrokerSecret(credentials, null)) {
             vault.store(owner, broker, secret);
         } finally {
             credentials.values().forEach(value -> Arrays.fill(value, '\0'));
+        }
+    }
+
+    private void removeOAuthCredentials(
+        BrokerCredentialVault vault,
+        VerifiedOwnerScope owner,
+        BrokerId broker,
+        BrokerSecret existing
+    ) {
+        Map<String, char[]> configuration = new LinkedHashMap<>();
+        for (String name : existing.credentialNames()) {
+            if (name.startsWith("config.")) {
+                char[] value = existing.credential(name);
+                if (value != null) {
+                    configuration.put(name, value);
+                }
+            }
+        }
+        if (configuration.isEmpty()) {
+            vault.delete(owner, broker);
+            return;
+        }
+        try (BrokerSecret secret = new BrokerSecret(configuration, null)) {
+            vault.store(owner, broker, secret);
+        } finally {
+            configuration.values().forEach(value -> Arrays.fill(value, '\0'));
+        }
+    }
+
+    public boolean authorizationConfigured(VerifiedOwnerScope owner, BrokerId broker) {
+        BrokerCredentialVault vault = vaultSupplier.get();
+        if (vault == null) {
+            return false;
+        }
+        try (BrokerSecret configuration = vault.load(owner, broker).orElse(null)) {
+            return providers.isConfigured(broker, configuration);
         }
     }
 

@@ -99,6 +99,7 @@ public class PortfolioCalculationService {
             : percentage(pnl, costBasis);
         return new CalculatedHolding(
             holding.symbol(),
+            holding.assetType(),
             scale(holding.quantity()),
             scale(holding.averageCost()),
             scale(holding.marketPrice()),

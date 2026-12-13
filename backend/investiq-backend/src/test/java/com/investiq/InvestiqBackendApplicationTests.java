@@ -19,7 +19,9 @@ import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors;
 import org.springframework.security.web.authentication.preauth.PreAuthenticatedAuthenticationToken;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -51,6 +53,34 @@ class InvestiqBackendApplicationTests {
     void brokerApiRequiresAuthentication() throws Exception {
         mockMvc.perform(get("/api/v1/brokers"))
             .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void brokerConfigurationStatusIsSafeAndOwnerScoped() throws Exception {
+        mockMvc.perform(localUserRequest(get("/api/v1/brokers/configuration")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.success").value(true))
+            .andExpect(jsonPath("$.data[0].configured").value(false))
+            .andExpect(jsonPath("$.data[0].credentialStorageAvailable").exists())
+            .andExpect(jsonPath("$.data[0].credentials").doesNotExist());
+    }
+
+    @Test
+    void brokerConfigurationWriteRequiresExplicitConsent() throws Exception {
+        mockMvc.perform(localUserRequest(put("/api/v1/brokers/UPSTOX/configuration"))
+                .with(csrf())
+                .contentType("application/json")
+                .content("""
+                    {
+                      "consentToStoreCredentials": false,
+                      "credentials": {
+                        "api_key": "synthetic-key",
+                        "api_secret": "synthetic-secret"
+                      }
+                    }
+                    """))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("BROKER_CONFIGURATION_INVALID"));
     }
 
     @Test
@@ -163,7 +193,7 @@ class InvestiqBackendApplicationTests {
 
         mockMvc.perform(localUserRequest(post("/api/v1/brokers/UPSTOX/sync")))
             .andExpect(status().isServiceUnavailable())
-            .andExpect(jsonPath("$.code").value("BROKER_INTEGRATION_UNAVAILABLE"));
+            .andExpect(jsonPath("$.code").value("BROKER_CREDENTIALS_UNAVAILABLE"));
     }
 
     @Test

@@ -188,7 +188,8 @@ metadata. Expired records are not returned; updates replace one owner/broker
 record, and revocation deletes it. The vault requires a `VerifiedOwnerScope`
 created by `AuthenticatedOwnerResolver`, not a request-supplied owner ID.
 Credentials are not exposed through a REST controller. The vault is opt-in
-and does not activate broker flows.
+and broker operations remain unavailable until the vault and the provider
+configuration are enabled; shared-mode credential storage is not enabled.
 
 SQLite application/schema identifiers prevent initialization inside a
 non-empty database belonging to another application. POSIX file permissions
@@ -203,12 +204,41 @@ remains unverified and is not used by this local vault.
 
 Broker OAuth initiation, authorization-code/token exchange, refresh where
 implemented, status, and disconnect are available for the configured Upstox,
-Zerodha, and Dhan flows. Provider app credentials are read from server-side
-environment configuration and are empty by default. Tokens are stored only
-in the opt-in encrypted local vault; Angular receives only connection status
-and diagnostics. OAuth initiation requires explicit consent. No real provider
-credentials or live provider endpoints were used for validation, and broker
-synchronization and order execution remain unavailable.
+Zerodha, and Dhan flows. Provider app credentials can be read from the
+existing encrypted vault configuration saved through User Settings, with
+server-side environment configuration retained as a fallback. Tokens and saved
+provider configuration share the opt-in encrypted local vault; the read-only
+client retrieves them using a `VerifiedOwnerScope`, and Angular receives only
+configuration/connection status, calculated holdings, cash, and non-sensitive
+diagnostics. OAuth initiation and credential persistence require explicit
+consent. Manual read-only HTTP synchronization is implemented for Upstox,
+Zerodha, and Dhan, including quote retrieval needed by the current
+normalization adapters. Provider requests are user-triggered; the client
+contains no order-placement path. These endpoints were exercised only with
+mocked responses, not real provider credentials or live endpoints. Angel One
+and custom-provider authentication/synchronization remain unavailable, as do
+broker mutual-fund feeds and per-feed partial-refresh diagnostics.
+Auto-refresh is not enabled. The existing vault remains local-profile-only;
+shared-mode credential storage is not enabled.
+
+User Settings stores only broker profile choices and the explicit consent
+preference in the existing account-scoped IndexedDB settings record. Provider
+secrets are transient in the Settings form for the save request and are never
+written to IndexedDB or NgRx, nor returned in API responses. The backend
+accepts credential writes only for the verified local owner and only when the
+request includes explicit consent. Configuration update replaces prior
+provider tokens, per-provider removal and consent withdrawal delete local
+vault records, and OAuth disconnect clears tokens while retaining configured
+app credentials. These deletion paths do not call provider revocation APIs.
+Sensitive storage is unavailable in shared/OIDC mode. The server response
+reports availability and configured status only; it does not prove that
+provider credentials are valid.
+
+The broker and User Settings integration was validated with Maven
+`clean verify` (150 tests, 0 failures, 1 skipped), Angular unit tests (96 tests
+across 29 files), an Angular production build, and `git diff --check`.
+Provider behavior was tested with synthetic payloads and mocked HTTP responses
+only; no live broker call was made.
 
 OAuth state is 256-bit random data. Only its SHA-256 digest is stored, scoped
 to broker and authenticated owner, with a five-minute expiry and atomic

@@ -3,6 +3,7 @@ import {
   PERSONAL_DATA_STORE,
   PersonalDataStore
 } from '../../../core/persistence/personal-data-store';
+import { DEFAULT_APPLICATION_PREFERENCES } from '../model/application-preferences.models';
 import { SettingsStorageService } from './settings-storage.service';
 
 class InMemoryDataStore implements PersonalDataStore {
@@ -56,12 +57,20 @@ describe('SettingsStorageService', () => {
     await expect(service.getPreferences()).resolves.toEqual({
       inAppMarketExitAlertsEnabled: true,
       emailAlertsEnabled: false,
-      whatsappAlertsEnabled: false
+      whatsappAlertsEnabled: false,
+      brokerCredentialStorageConsent: false,
+      brokerProfiles: [
+        { broker: 'UPSTOX', active: true },
+        { broker: 'ZERODHA', active: true },
+        { broker: 'ANGEL_ONE', active: true },
+        { broker: 'DHAN', active: true }
+      ]
     });
   });
 
   it('persists only the supported non-sensitive preference fields', async () => {
     const preferences = {
+      ...DEFAULT_APPLICATION_PREFERENCES,
       inAppMarketExitAlertsEnabled: false,
       emailAlertsEnabled: true,
       whatsappAlertsEnabled: false,
@@ -74,15 +83,53 @@ describe('SettingsStorageService', () => {
     expect(store.values.get('settings:application-preferences')).toEqual({
       inAppMarketExitAlertsEnabled: false,
       emailAlertsEnabled: true,
-      whatsappAlertsEnabled: false
+      whatsappAlertsEnabled: false,
+      brokerCredentialStorageConsent: false,
+      brokerProfiles: [
+        { broker: 'UPSTOX', active: true },
+        { broker: 'ZERODHA', active: true },
+        { broker: 'ANGEL_ONE', active: true },
+        { broker: 'DHAN', active: true }
+      ]
     });
+  });
+
+  it('persists consent and broker profile choices without credential values', async () => {
+    const preferences = {
+      ...DEFAULT_APPLICATION_PREFERENCES,
+      brokerCredentialStorageConsent: true,
+      brokerProfiles: [
+        { broker: 'UPSTOX' as const, active: false },
+        { broker: 'ZERODHA' as const, active: true }
+      ],
+      brokerCredentials: {
+        UPSTOX: { api_key: 'never-index-this', api_secret: 'never-index-this-either' }
+      }
+    };
+
+    await service.savePreferences(preferences, 'local');
+
+    await expect(service.getPreferences()).resolves.toMatchObject({
+      brokerCredentialStorageConsent: true,
+      brokerProfiles: [
+        { broker: 'UPSTOX', active: false },
+        { broker: 'ZERODHA', active: true }
+      ]
+    });
+    expect(store.values.get('settings:application-preferences')).not.toHaveProperty(
+      'brokerCredentials'
+    );
+    expect(JSON.stringify(store.values.get('settings:application-preferences')))
+      .not.toContain('never-index-this');
   });
 
   it('rejects malformed saved data rather than silently replacing it with defaults', async () => {
     store.values.set('settings:application-preferences', {
       inAppMarketExitAlertsEnabled: true,
       emailAlertsEnabled: 'yes',
-      whatsappAlertsEnabled: false
+      whatsappAlertsEnabled: false,
+      brokerCredentialStorageConsent: false,
+      brokerProfiles: []
     });
 
     await expect(service.getPreferences()).rejects.toThrow('Saved application preferences are invalid.');

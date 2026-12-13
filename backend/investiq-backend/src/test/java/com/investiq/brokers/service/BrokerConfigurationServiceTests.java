@@ -1,0 +1,156 @@
+package com.investiq.brokers.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.investiq.brokers.model.BrokerConfigurationRequest;
+import com.investiq.brokers.model.BrokerId;
+import com.investiq.security.AuthenticatedOwnerResolver;
+import com.investiq.security.VerifiedOwnerScope;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.SecureRandom;
+import java.util.Arrays;
+import java.util.Map;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.authority.AuthorityUtils;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.security.web.authentication.preauth.PreAuthenticatedAuthenticationToken;
+
+class BrokerConfigurationServiceTests {
+    @TempDir
+    Path tempDirectory;
+
+    private Path databasePath;
+    private byte[] key;
+    private LocalEncryptedBrokerCredentialVault vault;
+    private BrokerConfigurationService service;
+    private VerifiedOwnerScope localOwner;
+
+    @BeforeEach
+    void setUp() {
+        databasePath = tempDirectory.resolve("broker-configuration.sqlite3");
+        key = new byte[32];
+        Arrays.fill(key, (byte) 23);
+        vault = newVault();
+        service = new BrokerConfigurationService(() -> vault);
+        localOwner = new AuthenticatedOwnerResolver("local").resolveScope(
+            new PreAuthenticatedAuthenticationToken(
+                "local-user", "", AuthorityUtils.NO_AUTHORITIES
+            )
+        );
+    }
+
+    @Test
+    void explicitConsentAndProviderSpecificFieldsAreRequired() {
+        assertThatThrownBy(() -> service.save(
+            localOwner,
+            BrokerId.UPSTOX,
+            new BrokerConfigurationRequest(false, upstoxCredentials())
+        )).isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("Explicit consent");
+
+        assertThatThrownBy(() -> service.save(
+            localOwner,
+            BrokerId.UPSTOX,
+            new BrokerConfigurationRequest(
+                true,
+                Map.of("api_key", "synthetic-key", "client_secret", "wrong-field")
+            )
+        )).isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("required fields");
+
+        assertThat(vault.metadata(localOwner, BrokerId.UPSTOX).present()).isFalse();
+    }
+
+    @Test
+    void savesOnlyEncryptedCredentialsAndReportsSafeStatusAcrossRestart() throws Exception {
+        var saved = service.save(
+            localOwner,
+            BrokerId.UPSTOX,
+            new BrokerConfigurationRequest(true, upstoxCredentials())
+        );
+
+        assertThat(saved.configured()).isTrue();
+        assertThat(saved.credentialStorageAvailable()).isTrue();
+        assertThat(saved.toString()).doesNotContain("synthetic-upstox");
+        assertThat(Files.readString(databasePath, StandardCharsets.ISO_8859_1))
+            .doesNotContain("synthetic-upstox");
+
+        LocalEncryptedBrokerCredentialVault restartedVault = newVault();
+        BrokerConfigurationService restarted = new BrokerConfigurationService(
+            () -> restartedVault
+        );
+        assertThat(restarted.status(localOwner, BrokerId.UPSTOX).configured()).isTrue();
+        try (var stored = restartedVault.load(localOwner, BrokerId.UPSTOX).orElseThrow()) {
+            assertThat(new String(stored.credential("config.api_key")))
+                .isEqualTo("synthetic-upstox-key");
+            assertThat(new String(stored.credential("config.api_secret")))
+                .isEqualTo("synthetic-upstox-secret");
+        }
+    }
+
+    @Test
+    void removesOneConfigurationAndWithdrawsConsentAcrossBrokers() {
+        service.save(localOwner, BrokerId.UPSTOX,
+            new BrokerConfigurationRequest(true, upstoxCredentials()));
+        service.save(localOwner, BrokerId.DHAN,
+            new BrokerConfigurationRequest(true, Map.of(
+                "client_id", "synthetic-dhan-client",
+                "api_key", "synthetic-dhan-key",
+                "api_secret", "synthetic-dhan-secret"
+            )));
+
+        assertThat(service.remove(localOwner, BrokerId.UPSTOX).configured()).isFalse();
+        var withdrawn = service.withdrawConsent(localOwner);
+
+        assertThat(withdrawn).allSatisfy(status -> assertThat(status.configured()).isFalse());
+        assertThat(vault.metadata(localOwner, BrokerId.DHAN).present()).isFalse();
+    }
+
+    @Test
+    void refusesSensitiveConfigurationForSharedAccountScopes() {
+        Jwt jwt = Jwt.withTokenValue("synthetic-jwt")
+            .header("alg", "RS256")
+            .issuer("https://issuer.example")
+            .subject("synthetic-owner")
+            .build();
+        VerifiedOwnerScope sharedOwner = new AuthenticatedOwnerResolver("oidc").resolveScope(
+            new JwtAuthenticationToken(
+                jwt,
+                AuthorityUtils.createAuthorityList("ROLE_USER"),
+                "synthetic-owner"
+            )
+        );
+
+        assertThatThrownBy(() -> service.save(
+            sharedOwner,
+            BrokerId.UPSTOX,
+            new BrokerConfigurationRequest(true, upstoxCredentials())
+        )).isInstanceOf(AccessDeniedException.class)
+            .hasMessageContaining("only in local mode");
+    }
+
+    private LocalEncryptedBrokerCredentialVault newVault() {
+        return new LocalEncryptedBrokerCredentialVault(
+            databasePath,
+            new AesGcmCredentialCipher(
+                java.util.Base64.getEncoder().encodeToString(key),
+                new SecureRandom()
+            ),
+            java.time.Clock.systemUTC()
+        );
+    }
+
+    private Map<String, String> upstoxCredentials() {
+        return Map.of(
+            "api_key", "synthetic-upstox-key",
+            "api_secret", "synthetic-upstox-secret"
+        );
+    }
+}

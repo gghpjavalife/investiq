@@ -9,6 +9,7 @@ public record BrokerSyncResponse(
     BigDecimal availableCash,
     PortfolioSummary holdings,
     PortfolioSummary positions,
+    PortfolioSummary portfolio,
     Instant fetchedAt
 ) {
 }

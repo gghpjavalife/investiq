@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 
 public record CalculatedHolding(
     String symbol,
+    String assetType,
     BigDecimal quantity,
     BigDecimal averageCost,
     BigDecimal marketPrice,
@@ -15,6 +16,7 @@ public record CalculatedHolding(
     public CalculatedHolding withAllocation(BigDecimal allocation) {
         return new CalculatedHolding(
             symbol,
+            assetType,
             quantity,
             averageCost,
             marketPrice,

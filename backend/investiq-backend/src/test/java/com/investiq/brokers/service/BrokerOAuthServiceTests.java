@@ -32,6 +32,7 @@ import org.springframework.http.MediaType;
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.security.web.authentication.preauth.PreAuthenticatedAuthenticationToken;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.util.UriComponentsBuilder;
@@ -124,6 +125,66 @@ class BrokerOAuthServiceTests {
             assertThat(new String(stored.credential("refresh_token")))
                 .isEqualTo("synthetic-upstox-refresh");
         }
+        server.verify();
+    }
+
+    @Test
+    void userSettingsCredentialsDriveOAuthAndRemainAfterDisconnect() {
+        var upstox = properties.getUpstox();
+        upstox.setRedirectUri(
+            "https://app.example/api/v1/brokers/UPSTOX/oauth/callback"
+        );
+        upstox.setAuthorizationUri("https://mock.upstox/authorize");
+        upstox.setTokenUri("https://mock.upstox/token");
+        VerifiedOwnerScope owner = localOwner();
+        BrokerConfigurationService configuration = new BrokerConfigurationService(
+            () -> vault
+        );
+        configuration.save(
+            owner,
+            BrokerId.UPSTOX,
+            new com.investiq.brokers.model.BrokerConfigurationRequest(
+                true,
+                Map.of(
+                    "api_key", "synthetic-settings-client",
+                    "api_secret", "synthetic-settings-secret"
+                )
+            )
+        );
+        server.expect(requestTo("https://mock.upstox/token"))
+            .andExpect(method(HttpMethod.POST))
+            .andExpect(content().string(org.hamcrest.Matchers.containsString(
+                "client_secret=synthetic-settings-secret"
+            )))
+            .andRespond(withSuccess(
+                """
+                    {"access_token":"synthetic-settings-access",
+                     "refresh_token":"synthetic-settings-refresh",
+                     "expires_in":3600}
+                    """,
+                MediaType.APPLICATION_JSON
+            ));
+
+        var initiation = service.initiate(BrokerId.UPSTOX, owner, true);
+        assertThat(initiation.authorizationUrl())
+            .contains("client_id=synthetic-settings-client");
+        var result = service.complete(
+            BrokerId.UPSTOX,
+            owner,
+            queryValue(initiation.authorizationUrl(), "state"),
+            "synthetic-settings-code",
+            null,
+            null,
+            null,
+            null
+        );
+
+        assertThat(result.status()).isEqualTo(CallbackStatus.CONNECTED);
+        assertThat(configuration.status(owner, BrokerId.UPSTOX).configured()).isTrue();
+        service.disconnect(owner, BrokerId.UPSTOX);
+        assertThat(configuration.status(owner, BrokerId.UPSTOX).configured()).isTrue();
+        assertThat(service.connectionStatus(owner, BrokerId.UPSTOX).status())
+            .isEqualTo(BrokerConnectionStatus.DISCONNECTED);
         server.verify();
     }
 
@@ -295,7 +356,11 @@ class BrokerOAuthServiceTests {
             clock
         ) {
             @Override
-            boolean revoke(BrokerId broker, char[] accessToken) {
+            boolean revoke(
+                BrokerId broker,
+                char[] accessToken,
+                BrokerCredentialVault.BrokerSecret configuration
+            ) {
                 throw new IllegalArgumentException("Invalid synthetic revocation endpoint.");
             }
         };
@@ -417,6 +482,16 @@ class BrokerOAuthServiceTests {
                 AuthorityUtils.createAuthorityList("ROLE_USER"),
                 subject
             ));
+    }
+
+    private VerifiedOwnerScope localOwner() {
+        return new AuthenticatedOwnerResolver("local").resolveScope(
+            new PreAuthenticatedAuthenticationToken(
+                "local-user",
+                "",
+                AuthorityUtils.NO_AUTHORITIES
+            )
+        );
     }
 
     private byte[] testKey() {
