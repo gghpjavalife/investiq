@@ -7,9 +7,11 @@ import { PERSONAL_DATA_STORE } from '../../../core/persistence/personal-data-sto
 import { type ScannerResult } from '../../equities/model/equity-scanner.models';
 import { type CalculatedHolding } from '../../portfolio/model/portfolio.models';
 import {
-  CartAddResult,
+  type CartAddResult,
   DEFAULT_WATCHLIST_SYMBOLS,
-  ResearchCartItem
+  type PortfolioThesisCartAction,
+  type PortfolioThesisCartSuggestion,
+  type ResearchCartItem
 } from '../model/research-workspace.models';
 
 @Injectable()
@@ -199,6 +201,102 @@ export class ResearchWorkspaceService {
     return { items, result: { added, skipped } };
   }
 
+  async previewPortfolioThesisRecommendations(
+    actions: PortfolioThesisCartAction[],
+    holdings: CalculatedHolding[],
+    totalPortfolioValue: number,
+    availableCash: number | null
+  ): Promise<PortfolioThesisCartSuggestion[]> {
+    const scopeKey = this.requireCurrentScope();
+    const items = await this.getCart();
+    this.assertCurrentScope(scopeKey);
+    return this.portfolioThesisSuggestions(
+      actions,
+      holdings,
+      totalPortfolioValue,
+      availableCash,
+      items
+    );
+  }
+
+  async addPortfolioThesisRecommendations(
+    actions: PortfolioThesisCartAction[],
+    holdings: CalculatedHolding[],
+    totalPortfolioValue: number,
+    availableCash: number | null
+  ): Promise<{
+    items: ResearchCartItem[];
+    result: CartAddResult;
+    suggestions: PortfolioThesisCartSuggestion[];
+  }> {
+    const scopeKey = this.requireCurrentScope();
+    const items = await this.getCart();
+    this.assertCurrentScope(scopeKey);
+    const suggestions = this.portfolioThesisSuggestions(
+      actions,
+      holdings,
+      totalPortfolioValue,
+      availableCash,
+      items
+    );
+    const updated = [...items];
+    let added = 0;
+    let skipped = 0;
+
+    for (const suggestion of suggestions) {
+      if (suggestion.status === 'already-in-cart' || suggestion.status === 'no-safe-quantity') {
+        skipped++;
+      }
+      if (
+        suggestion.status !== 'ready'
+        || suggestion.ticker === null
+        || suggestion.quantity === null
+        || suggestion.holdingQuantity === null
+      ) {
+        continue;
+      }
+
+      const ticker = suggestion.ticker;
+      const snapshot: ScannerResult = {
+        ticker,
+        instrumentKey: ticker,
+        recommendation: suggestion.action,
+        price: suggestion.price,
+        rsi14: null,
+        averageVolume20: null,
+        relativeVolume: null,
+        atrPct: null,
+        sma50: null,
+        positiveSignals: null,
+        signalScore: null,
+        passesFilters: false
+      };
+      updated.push({
+        id: ticker.toUpperCase(),
+        ticker,
+        name: ticker,
+        signal: suggestion.action,
+        quantity: suggestion.quantity,
+        holdingQuantity: suggestion.holdingQuantity,
+        price: suggestion.price,
+        currency: 'INR',
+        snapshot
+      });
+      added++;
+    }
+
+    this.assertCurrentScope(scopeKey);
+    if (added > 0) {
+      await this.saveCart(updated);
+      this.assertCurrentScope(scopeKey);
+    }
+    return {
+      items: added > 0 ? updated : items,
+      result: { added, skipped },
+      suggestions
+    };
+  }
+
   private async addScannerRowsToCart(
     current: ResearchCartItem[],
     rows: ScannerResult[]
@@ -258,6 +356,123 @@ export class ResearchWorkspaceService {
 
     await this.saveCart(items);
     return { items, result: { added, skipped } };
+  }
+
+  private portfolioThesisSuggestions(
+    actions: PortfolioThesisCartAction[],
+    holdings: CalculatedHolding[],
+    totalPortfolioValue: number,
+    availableCash: number | null,
+    items: ResearchCartItem[]
+  ): PortfolioThesisCartSuggestion[] {
+    const holdingsBySymbol = new Map<string, CalculatedHolding>();
+    for (const holding of holdings) {
+      const normalized = this.normalizePortfolioSymbol(holding.symbol);
+      if (normalized && !holdingsBySymbol.has(normalized)) {
+        holdingsBySymbol.set(normalized, holding);
+      }
+    }
+
+    const existingIds = new Set(items.map(item => item.id.toUpperCase()));
+    const addCount = actions.filter(action => action.action === 'ADD').length;
+    const cash = Math.max(0, this.finiteNumber(availableCash, 0));
+    const portfolioValue = this.finiteNumber(totalPortfolioValue, 0);
+    const addBudget = Math.min(cash, portfolioValue * 0.05);
+    const perAddBudget = addCount > 0 ? addBudget / addCount : 0;
+
+    return actions.map(action => {
+      const symbol = action.symbol.trim();
+      const tickerSymbol = this.normalizePortfolioSymbol(symbol);
+      const holding = tickerSymbol ? holdingsBySymbol.get(tickerSymbol) : undefined;
+      const ticker = holding?.symbol.trim() || null;
+      if (action.action !== 'ADD' && action.action !== 'TRIM') {
+        return this.emptyPortfolioThesisSuggestion(action, ticker, 'not-actionable');
+      }
+      if (!holding || ticker === null) {
+        return this.emptyPortfolioThesisSuggestion(action, ticker, 'no-holding');
+      }
+
+      const held = Math.trunc(Math.abs(this.finiteNumber(holding.quantity, Number.NaN)));
+      const price = this.usablePrice(holding.marketPrice);
+      const quantity = action.action === 'ADD'
+        ? price === null ? 0 : Math.floor(perAddBudget / price)
+        : held > 0 ? -Math.min(Math.max(1, Math.trunc(held * 0.25)), held) : 0;
+      const wrongDirection = action.action === 'ADD'
+        ? quantity <= 0
+        : quantity >= 0;
+      if (
+        !Number.isSafeInteger(held)
+        || !Number.isSafeInteger(quantity)
+        || wrongDirection
+      ) {
+        return {
+          ...this.emptyPortfolioThesisSuggestion(action, ticker, 'no-safe-quantity'),
+          holdingQuantity: Number.isSafeInteger(held) ? held : null,
+          price
+        };
+      }
+      const id = ticker.toUpperCase();
+      if (existingIds.has(id)) {
+        return {
+          symbol: action.symbol,
+          action: action.action,
+          ticker,
+          quantity,
+          holdingQuantity: held,
+          price,
+          status: 'already-in-cart'
+        };
+      }
+      existingIds.add(id);
+      return {
+        symbol: action.symbol,
+        action: action.action,
+        ticker,
+        quantity,
+        holdingQuantity: held,
+        price,
+        status: 'ready'
+      };
+    });
+  }
+
+  private emptyPortfolioThesisSuggestion(
+    action: PortfolioThesisCartAction,
+    ticker: string | null,
+    status: PortfolioThesisCartSuggestion['status']
+  ): PortfolioThesisCartSuggestion {
+    return {
+      symbol: action.symbol,
+      action: action.action,
+      ticker,
+      quantity: null,
+      holdingQuantity: null,
+      price: null,
+      status
+    };
+  }
+
+  private normalizePortfolioSymbol(symbol: string): string {
+    return symbol
+      .trim()
+      .toUpperCase()
+      .replace(/\.NS$/, '')
+      .replace(/\.BO$/, '')
+      .replace(/-EQ$/, '');
+  }
+
+  private requireCurrentScope(): string {
+    const scopeKey = this.currentScopeKey();
+    if (scopeKey === null) {
+      throw new Error('A verified account is required to update the research cart.');
+    }
+    return scopeKey;
+  }
+
+  private assertCurrentScope(expectedScope: string): void {
+    if (this.currentScopeKey() !== expectedScope) {
+      throw new Error('The verified account changed while updating the research cart.');
+    }
   }
 
   private normalizeCart(items: ResearchCartItem[]): ResearchCartItem[] {

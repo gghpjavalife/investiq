@@ -223,6 +223,10 @@ describe('App', () => {
       .querySelector('nav[aria-label="Primary navigation"] a[href="/watchlists-cart"]');
     expect(cartLink?.textContent).toContain('Cart');
     expect(cartLink?.textContent).toContain('(4)');
+
+    cartCount.set(5);
+    fixture.detectChanges();
+    expect(cartLink?.textContent).toContain('(5)');
   });
 
   it('omits the cart count when the scoped cart is empty', async () => {

@@ -248,7 +248,7 @@
             <p>{{ thesis.cash_deployment_guidance }}</p>
             <h3>Equity action plan</h3>
             <ul>
-              @for (action of thesis.action_plan; track action.symbol) {
+              @for (action of thesis.action_plan; track action.symbol + ':' + $index; let index = $index) {
                 <li>
                   <strong>{{ action.symbol }}: {{ action.action }}</strong>
                   ({{ action.confidence_pct }}% confidence) — {{ action.rationale }}
@@ -258,12 +258,55 @@
                   @if (action.trailing_stop !== null) {
                     <span> Trailing stop: {{ action.trailing_stop }}</span>
                   }
+                  @if (portfolioThesisCartSuggestions()[index]; as suggestion) {
+                    @if (suggestion.status === 'ready') {
+                      <span>
+                        Suggested Cart quantity: {{ suggestion.quantity }} whole share(s).
+                        Negative quantities represent sells.
+                      </span>
+                    } @else if (suggestion.status === 'already-in-cart') {
+                      <span> Already in Cart; the existing entry will be preserved.</span>
+                    } @else if (suggestion.status === 'no-holding') {
+                      <span> No matching portfolio holding; not added.</span>
+                    } @else if (suggestion.status === 'no-safe-quantity') {
+                      <span> No safe whole-share quantity is available.</span>
+                    } @else {
+                      <span> This action is not eligible for Cart staging.</span>
+                    }
+                  }
                 </li>
               }
             </ul>
+            @if (portfolioThesisCartLoading()) {
+              <p class="credential-status" role="status">Calculating review-only Cart suggestions…</p>
+            }
+            @if (portfolioThesisCartError(); as error) {
+              <p class="credential-status" data-status="error" role="alert">{{ error }}</p>
+            }
+            @if (portfolioThesisCartMessage(); as message) {
+              <p class="credential-status" role="status">{{ message }}</p>
+            }
+            @if (
+              !portfolioThesisCartLoading()
+              && portfolioThesisCartSuggestions().length > 0
+              && !hasReadyPortfolioThesisSuggestions()
+            ) {
+              <p class="credential-status" role="status">
+                No new safe suggestions are available. Existing Cart entries are unchanged.
+              </p>
+            }
+            <button
+              mat-flat-button
+              color="primary"
+              type="button"
+              [disabled]="!canAddPortfolioThesisToCart()"
+              (click)="addPortfolioThesisToCart()"
+            >
+              {{ portfolioThesisCartAdding() ? 'Adding to Cart…' : 'Add Suggested Rebalance Orders to Cart' }}
+            </button>
             <p class="credential-safety-note">
               Informational only; not personalized investment advice. Verify all facts and
-              prices before making decisions.
+              prices before making decisions. Cart entries are research-only and do not place orders.
             </p>
           </article>
         }

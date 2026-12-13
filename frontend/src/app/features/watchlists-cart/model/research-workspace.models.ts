@@ -27,3 +27,25 @@ export interface CartAddResult {
   added: number;
   skipped: number;
 }
+
+export interface PortfolioThesisCartAction {
+  symbol: string;
+  action: string;
+}
+
+export type PortfolioThesisCartSuggestionStatus =
+  | 'ready'
+  | 'already-in-cart'
+  | 'no-holding'
+  | 'no-safe-quantity'
+  | 'not-actionable';
+
+export interface PortfolioThesisCartSuggestion {
+  symbol: string;
+  action: string;
+  ticker: string | null;
+  quantity: number | null;
+  holdingQuantity: number | null;
+  price: number | null;
+  status: PortfolioThesisCartSuggestionStatus;
+}

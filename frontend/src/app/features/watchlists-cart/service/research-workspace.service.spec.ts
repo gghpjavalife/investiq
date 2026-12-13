@@ -7,6 +7,7 @@ import {
 import { PERSONAL_DATA_STORE, PersonalDataStore } from '../../../core/persistence/personal-data-store';
 import { ScannerResult } from '../../equities/model/equity-scanner.models';
 import { CalculatedHolding } from '../../portfolio/model/portfolio.models';
+import { type PortfolioThesisCartAction } from '../model/research-workspace.models';
 import { ResearchWorkspaceService } from './research-workspace.service';
 
 describe('ResearchWorkspaceService', () => {
@@ -272,5 +273,151 @@ describe('ResearchWorkspaceService', () => {
     expect(service.cartCount()).toBe(1);
     expect(storage.delete).not.toHaveBeenCalled();
     expect(storage.clear).not.toHaveBeenCalled();
+  });
+
+  it('previews GGHP ADD and TRIM whole-share quantities without changing the cart', async () => {
+    const service = TestBed.inject(ResearchWorkspaceService);
+    const actions = [
+      { symbol: 'ABC', action: 'ADD' },
+      { symbol: 'DEF', action: 'ADD' },
+      { symbol: 'XYZ', action: 'TRIM' },
+      { symbol: 'HOLDING', action: 'HOLD' }
+    ] satisfies PortfolioThesisCartAction[];
+
+    const suggestions = await service.previewPortfolioThesisRecommendations(
+      actions,
+      [
+        portfolioHolding('ABC.NS', 5, 100),
+        portfolioHolding('DEF.BO', 10, 200),
+        portfolioHolding('XYZ-EQ', 7, 50),
+        portfolioHolding('HOLDING', 3, 10)
+      ],
+      10_000,
+      1_000
+    );
+
+    expect(suggestions.map(({ symbol, quantity, status }) => ({ symbol, quantity, status }))).toEqual([
+      { symbol: 'ABC', quantity: 2, status: 'ready' },
+      { symbol: 'DEF', quantity: 1, status: 'ready' },
+      { symbol: 'XYZ', quantity: -1, status: 'ready' },
+      { symbol: 'HOLDING', quantity: null, status: 'not-actionable' }
+    ]);
+    expect(await service.getCart()).toEqual([]);
+    expect(storage.put).not.toHaveBeenCalled();
+  });
+
+  it('adds thesis suggestions while preserving existing rows and updating persisted cart count', async () => {
+    const service = TestBed.inject(ResearchWorkspaceService);
+    const existing = await service.addScannerRows([scannerRow('EXISTING', 'BUY', 25)]);
+
+    const result = await service.addPortfolioThesisRecommendations(
+      [
+        { symbol: 'ABC', action: 'ADD' },
+        { symbol: 'XYZ', action: 'TRIM' }
+      ],
+      [
+        portfolioHolding('ABC.NS', 5, 100),
+        portfolioHolding('XYZ.BO', 8, 50)
+      ],
+      10_000,
+      1_000
+    );
+
+    expect(result.result).toEqual({ added: 2, skipped: 0 });
+    expect(result.suggestions.map(suggestion => suggestion.quantity)).toEqual([5, -2]);
+    expect(result.items.map(item => item.id)).toEqual(['EXISTING', 'ABC.NS', 'XYZ.BO']);
+    expect(result.items.map(item => item.quantity)).toEqual([1, 5, -2]);
+    expect(result.items[0]).toEqual(existing.items[0]);
+    expect(result.items[1]).toMatchObject({
+      id: 'ABC.NS',
+      ticker: 'ABC.NS',
+      signal: 'ADD',
+      quantity: 5,
+      holdingQuantity: 5,
+      price: 100,
+      currency: 'INR'
+    });
+    expect(service.cartCount()).toBe(3);
+    await expect(service.getCart()).resolves.toEqual(result.items);
+  });
+
+  it('skips duplicates and unsafe quantities without replacing existing cart edits', async () => {
+    const service = TestBed.inject(ResearchWorkspaceService);
+    const initial = await service.addPortfolioHoldings([
+      portfolioHolding('ABC.NS', 5, 100)
+    ]);
+    await service.saveCart([{ ...initial.items[0], quantity: -4 }]);
+
+    const result = await service.addPortfolioThesisRecommendations(
+      [
+        { symbol: 'ABC', action: 'ADD' },
+        { symbol: 'BADPRICE', action: 'ADD' },
+        { symbol: 'MISSING', action: 'ADD' },
+        { symbol: 'INVALID', action: 'TRIM' },
+        { symbol: 'IGNORED', action: 'HOLD' }
+      ],
+      [
+        portfolioHolding('ABC.NS', 5, 100),
+        portfolioHolding('BADPRICE', 5, Number.NaN),
+        portfolioHolding('INVALID', Number.NaN, 20)
+      ],
+      10_000,
+      500
+    );
+
+    expect(result.result).toEqual({ added: 0, skipped: 3 });
+    expect(result.suggestions.map(({ status }) => status)).toEqual([
+      'already-in-cart',
+      'no-safe-quantity',
+      'no-holding',
+      'no-safe-quantity',
+      'not-actionable'
+    ]);
+    expect(result.items).toEqual([{ ...initial.items[0], quantity: -4 }]);
+    expect(storage.put).toHaveBeenCalledTimes(2);
+  });
+
+  it('stages only one item when the AI action plan repeats a ticker', async () => {
+    const service = TestBed.inject(ResearchWorkspaceService);
+    const result = await service.addPortfolioThesisRecommendations(
+      [
+        { symbol: 'ABC', action: 'ADD' },
+        { symbol: 'ABC.NS', action: 'ADD' }
+      ],
+      [portfolioHolding('ABC.NS', 5, 100)],
+      10_000,
+      1_000
+    );
+
+    expect(result.result).toEqual({ added: 1, skipped: 1 });
+    expect(result.suggestions.map(suggestion => suggestion.status)).toEqual([
+      'ready',
+      'already-in-cart'
+    ]);
+    expect(result.items.map(item => item.id)).toEqual(['ABC.NS']);
+    expect(result.items[0].quantity).toBe(2);
+  });
+
+  it('rejects thesis cart updates if the verified storage account changes mid-operation', async () => {
+    const service = TestBed.inject(ResearchWorkspaceService);
+    const pending = service.addPortfolioThesisRecommendations(
+      [{ symbol: 'ABC', action: 'ADD' }],
+      [portfolioHolding('ABC', 5, 100)],
+      10_000,
+      1_000
+    );
+
+    authenticationState.set({
+      authenticated: true,
+      displayName: 'Synthetic account',
+      mode: 'oidc',
+      storageScope: { kind: 'account', id: 'synthetic-account' },
+      status: 'authenticated',
+      error: null
+    });
+    TestBed.flushEffects();
+
+    await expect(pending).rejects.toThrow(/account changed/i);
+    expect(storage.put).not.toHaveBeenCalled();
   });
 });

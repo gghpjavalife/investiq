@@ -40,6 +40,7 @@ import { IntelligenceApiService } from '../../intelligence/service/intelligence-
 import {
   PortfolioThesisResponse
 } from '../../intelligence/model/intelligence.models';
+import { type PortfolioThesisCartSuggestion } from '../../watchlists-cart/model/research-workspace.models';
 
 type HoldingsTab = 'Equities' | 'Trading' | 'Mutual Funds' | 'F&O';
 type HoldingDetailTab =
@@ -114,6 +115,14 @@ interface BrokerCredentialField {
   howToGet: string;
   guideLabel: string;
   guideUrl: string;
+}
+
+interface PortfolioThesisExecutionContext {
+  payload: Record<string, unknown>;
+  holdings: CalculatedHolding[];
+  totalPortfolioValue: number;
+  availableCash: number;
+  storageScope: string;
 }
 
 const HOLDING_DETAIL_FIELDS: Readonly<Record<HoldingDetailTab, readonly HoldingDetailField[]>> = {
@@ -366,6 +375,21 @@ export class DashboardComponent implements OnInit {
   readonly portfolioThesisError = signal<string | null>(null);
   readonly portfolioThesisLoading = signal(false);
   readonly portfolioThesisResponse = signal<PortfolioThesisResponse | null>(null);
+  readonly portfolioThesisCartSuggestions = signal<PortfolioThesisCartSuggestion[]>([]);
+  readonly portfolioThesisCartLoading = signal(false);
+  readonly portfolioThesisCartAdding = signal(false);
+  readonly portfolioThesisCartMessage = signal<string | null>(null);
+  readonly portfolioThesisCartError = signal<string | null>(null);
+  readonly hasReadyPortfolioThesisSuggestions = computed(() =>
+    this.portfolioThesisCartSuggestions().some(
+      suggestion => suggestion.status === 'ready'
+    )
+  );
+  readonly canAddPortfolioThesisToCart = computed(() =>
+    !this.portfolioThesisCartLoading()
+      && !this.portfolioThesisCartAdding()
+      && this.hasReadyPortfolioThesisSuggestions()
+  );
   readonly portfolioThesisDialogOpen = signal(false);
   readonly portfolioThesisDialogReason = signal<string | null>(null);
   readonly portfolioThesisConfigurationId = signal<string | null>(null);
@@ -379,6 +403,9 @@ export class DashboardComponent implements OnInit {
     validators: [Validators.required, Validators.maxLength(200)]
   });
   private readonly portfolioThesisCache = new Map<string, PortfolioThesisResponse>();
+  private readonly portfolioThesisCartContext =
+    signal<PortfolioThesisExecutionContext | null>(null);
+  private portfolioThesisCartPreviewGeneration = 0;
 
   ngOnInit(): void {
     this.store.dispatch(loadPortfolio());
@@ -769,7 +796,7 @@ export class DashboardComponent implements OnInit {
         return;
       }
       await this.runPortfolioThesis(
-        this.buildPortfolioThesisPayload(),
+        this.buildPortfolioThesisContext(),
         geminiProfile.model,
         geminiProfile.id
       );
@@ -794,7 +821,7 @@ export class DashboardComponent implements OnInit {
     const configurationId = this.portfolioThesisConfigurationId() ?? 'one-time';
     this.closePortfolioThesisDialog();
     void this.runPortfolioThesis(
-      this.buildPortfolioThesisPayload(),
+      this.buildPortfolioThesisContext(),
       model,
       configurationId,
       apiKey
@@ -868,7 +895,7 @@ export class DashboardComponent implements OnInit {
       }));
       this.closePortfolioThesisDialog();
       await this.runPortfolioThesis(
-        this.buildPortfolioThesisPayload(),
+        this.buildPortfolioThesisContext(),
         model,
         profileId
       );
@@ -914,7 +941,7 @@ export class DashboardComponent implements OnInit {
   }
 
   private async runPortfolioThesis(
-    payload: Record<string, unknown>,
+    context: PortfolioThesisExecutionContext,
     model: string,
     configurationId: string,
     apiKey?: string
@@ -922,18 +949,33 @@ export class DashboardComponent implements OnInit {
     this.portfolioThesisLoading.set(true);
     this.portfolioThesisError.set(null);
     this.portfolioThesisFeedback.set(null);
+    this.portfolioThesisResponse.set(null);
+    this.portfolioThesisCartContext.set(null);
+    this.portfolioThesisCartSuggestions.set([]);
+    this.portfolioThesisCartPreviewGeneration++;
+    this.portfolioThesisCartLoading.set(false);
+    this.portfolioThesisCartMessage.set(null);
+    this.portfolioThesisCartError.set(null);
     try {
       const cacheKey = await this.portfolioThesisCacheKey(
-        payload,
+        context.payload,
         model,
         configurationId,
         apiKey
       );
+      if (context.storageScope !== this.localStorageScopeKey()) {
+        this.portfolioThesisError.set(
+          'The verified account changed. Run Portfolio AI Thesis again in the active local session.'
+        );
+        return;
+      }
       const cached = cacheKey === null
         ? undefined
         : this.portfolioThesisCache.get(cacheKey);
       if (cached) {
         this.portfolioThesisResponse.set(cached);
+        this.portfolioThesisCartContext.set(context);
+        await this.refreshPortfolioThesisCartSuggestions(context, cached);
         this.portfolioThesisFeedback.set('Portfolio AI Thesis loaded from this session cache.');
         return;
       }
@@ -942,12 +984,20 @@ export class DashboardComponent implements OnInit {
         providerId: 'GEMINI',
         model,
         ...(apiKey ? { apiKey } : {}),
-        portfolioPayload: payload
+        portfolioPayload: context.payload
       }));
+      if (context.storageScope !== this.localStorageScopeKey()) {
+        this.portfolioThesisError.set(
+          'The verified account changed. Run Portfolio AI Thesis again in the active local session.'
+        );
+        return;
+      }
       if (cacheKey !== null) {
         this.portfolioThesisCache.set(cacheKey, response);
       }
       this.portfolioThesisResponse.set(response);
+      this.portfolioThesisCartContext.set(context);
+      await this.refreshPortfolioThesisCartSuggestions(context, response);
       this.portfolioThesisFeedback.set('Portfolio AI Thesis completed.');
     } catch {
       this.portfolioThesisError.set(
@@ -961,7 +1011,7 @@ export class DashboardComponent implements OnInit {
     }
   }
 
-  private buildPortfolioThesisPayload(): Record<string, unknown> {
+  private buildPortfolioThesisContext(): PortfolioThesisExecutionContext {
     const allHoldings = this.holdings();
     const equityHoldings = allHoldings.filter(holding =>
       holding.assetType === undefined || holding.assetType === 'Equity'
@@ -974,6 +1024,8 @@ export class DashboardComponent implements OnInit {
     );
     const summary = this.summary();
     const sync = this.selectedBrokerSync();
+    const availableCash = sync?.availableCash ?? 0;
+    const totalPortfolioValue = summary.grossExposure + availableCash;
     const gaps = [
       'Sector classification and scanner research are unavailable in the Java portfolio snapshot.',
       'Derivatives holdings and provider-specific research are unavailable unless included in a synchronized snapshot.'
@@ -981,11 +1033,12 @@ export class DashboardComponent implements OnInit {
     if (sync === null) {
       gaps.push('No broker snapshot is available for this review.');
     }
-    return {
+    const payload = {
       holdings: equityHoldings.map(holding => this.thesisHolding(holding)),
       trading_positions: tradingPositions.map(holding => this.thesisHolding(holding)),
       mutual_funds: mutualFunds.map(holding => this.thesisHolding(holding)),
-      available_cash: sync?.availableCash ?? null,
+      available_cash: availableCash,
+      total_portfolio_value: totalPortfolioValue,
       portfolio_totals: {
         gross_exposure: summary.grossExposure,
         net_market_value: summary.netMarketValue,
@@ -998,24 +1051,142 @@ export class DashboardComponent implements OnInit {
         ? null
         : {
             broker: this.selectedBroker()?.id ?? null,
-              fetched_at: sync.fetchedAt
+            fetched_at: sync.fetchedAt
           },
       data_gap_warnings: gaps
+    };
+    return {
+      payload,
+      holdings: equityHoldings,
+      totalPortfolioValue,
+      availableCash,
+      storageScope: this.localStorageScopeKey() ?? ''
     };
   }
 
   private thesisHolding(holding: CalculatedHolding): Record<string, unknown> {
+    const symbol = this.normalizeThesisSymbol(holding.symbol);
     return {
-      symbol: holding.symbol,
+      symbol,
       quantity: holding.quantity,
       average_cost: holding.averageCost,
       market_price: holding.marketPrice,
+      broker_position: {
+        ticker: symbol,
+        qty: holding.quantity,
+        ltp: holding.marketPrice
+      },
       market_value: holding.marketValue,
       profit_loss: holding.profitLoss,
       return_percentage: holding.returnPercentage,
       allocation_percentage: holding.allocationPercentage,
       asset_type: holding.assetType ?? 'Equity'
     };
+  }
+
+  async addPortfolioThesisToCart(): Promise<void> {
+    const context = this.portfolioThesisCartContext();
+    const thesis = this.portfolioThesisResponse();
+    if (!context || !thesis) {
+      this.portfolioThesisCartError.set('Run Portfolio AI Thesis before adding suggestions to Cart.');
+      return;
+    }
+    if (
+      context.storageScope !== this.localStorageScopeKey()
+      || JSON.stringify(context.payload)
+        !== JSON.stringify(this.buildPortfolioThesisContext().payload)
+    ) {
+      this.portfolioThesisCartError.set(
+        'The account or portfolio snapshot changed. Run Portfolio AI Thesis again before adding suggestions.'
+      );
+      return;
+    }
+    this.portfolioThesisCartAdding.set(true);
+    this.portfolioThesisCartMessage.set(null);
+    this.portfolioThesisCartError.set(null);
+    try {
+      const result = await this.researchWorkspace.addPortfolioThesisRecommendations(
+        thesis.action_plan.map(({ symbol, action }) => ({ symbol, action })),
+        context.holdings,
+        context.totalPortfolioValue,
+        context.availableCash
+      );
+      const messages: string[] = [];
+      if (result.result.added > 0) {
+        messages.push(
+          `${result.result.added} suggested rebalance order${result.result.added === 1 ? '' : 's'} added to Cart.`
+        );
+      }
+      if (result.result.skipped > 0) {
+        messages.push(
+          `Skipped ${result.result.skipped} suggestion(s) with no safe whole-share quantity or an existing Cart entry.`
+        );
+      }
+      if (result.result.added === 0 && result.result.skipped === 0) {
+        messages.push('No valid suggested rebalance orders were available.');
+      }
+      messages.push('No orders were submitted.');
+      this.portfolioThesisCartMessage.set(messages.join(' '));
+      await this.refreshPortfolioThesisCartSuggestions(context, thesis);
+    } catch (error) {
+      this.portfolioThesisCartError.set(
+        error instanceof Error
+          ? `Could not add suggestions to Cart: ${error.message}`
+          : 'Could not add suggestions to Cart.'
+      );
+    } finally {
+      this.portfolioThesisCartAdding.set(false);
+    }
+  }
+
+  private async refreshPortfolioThesisCartSuggestions(
+    context: PortfolioThesisExecutionContext,
+    thesis: PortfolioThesisResponse
+  ): Promise<void> {
+    const generation = ++this.portfolioThesisCartPreviewGeneration;
+    if (context.storageScope !== this.localStorageScopeKey()) {
+      this.portfolioThesisCartSuggestions.set([]);
+      this.portfolioThesisCartLoading.set(false);
+      this.portfolioThesisCartError.set(
+        'The verified account changed. Run Portfolio AI Thesis again in the active local session.'
+      );
+      return;
+    }
+    this.portfolioThesisCartLoading.set(true);
+    this.portfolioThesisCartError.set(null);
+    try {
+      const suggestions = await this.researchWorkspace.previewPortfolioThesisRecommendations(
+        thesis.action_plan.map(({ symbol, action }) => ({ symbol, action })),
+        context.holdings,
+        context.totalPortfolioValue,
+        context.availableCash
+      );
+      if (generation === this.portfolioThesisCartPreviewGeneration) {
+        this.portfolioThesisCartSuggestions.set(suggestions);
+      }
+    } catch (error) {
+      if (generation === this.portfolioThesisCartPreviewGeneration) {
+        this.portfolioThesisCartSuggestions.set([]);
+        this.portfolioThesisCartError.set(
+          error instanceof Error
+            ? `Could not load Cart suggestions: ${error.message}`
+            : 'Could not load Cart suggestions.'
+        );
+      }
+    } finally {
+      if (generation === this.portfolioThesisCartPreviewGeneration) {
+        this.portfolioThesisCartLoading.set(false);
+      }
+    }
+  }
+
+  private normalizeThesisSymbol(symbol: string): string {
+    return symbol
+      .trim()
+      .toUpperCase()
+      .replace(/\.NS$/, '')
+      .replace(/\.BO$/, '')
+      .replace(/-EQ$/, '');
   }
 
   private async portfolioThesisCacheKey(
