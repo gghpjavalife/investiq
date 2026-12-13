@@ -33,13 +33,19 @@ public final class MockBffTestApplication {
             provider.close();
         }, "investiq-mock-bff-shutdown"));
         System.out.println("Loopback mock OIDC issuer: " + provider.issuer());
-        System.out.println("Shared-mode BFF test app: http://127.0.0.1:8080");
+        System.out.println(
+            "Shared-mode BFF test app: http://127.0.0.1:"
+                + System.getProperty("investiq.e2e.bff-port", "8080")
+        );
     }
 
     private static Map<String, Object> testProperties(LoopbackMockOidcProvider provider) {
+        String bffPort = System.getProperty("investiq.e2e.bff-port", "8080");
+        String frontendPort = System.getProperty("investiq.e2e.frontend-port", "4200");
+        String frontendUrl = "http://127.0.0.1:" + frontendPort;
         Map<String, Object> properties = new LinkedHashMap<>();
         properties.put("server.address", "127.0.0.1");
-        properties.put("server.port", "8080");
+        properties.put("server.port", bffPort);
         properties.put("server.servlet.session.cookie.name", "INVESTIQSESSION");
         properties.put("server.servlet.session.cookie.secure", "true");
         properties.put("server.servlet.session.cookie.http-only", "true");
@@ -47,8 +53,8 @@ public final class MockBffTestApplication {
         properties.put("investiq.security.mode", "oidc");
         properties.put("investiq.security.oidc-enabled", "true");
         properties.put("investiq.security.mock-oidc-enabled", "true");
-        properties.put("investiq.security.allowed-origins[0]", "http://127.0.0.1:4200");
-        properties.put("investiq.security.frontend-url", "http://127.0.0.1:4200");
+        properties.put("investiq.security.allowed-origins[0]", frontendUrl);
+        properties.put("investiq.security.frontend-url", frontendUrl);
         properties.put(
             "spring.security.oauth2.resourceserver.jwt.issuer-uri",
             provider.issuer()
@@ -67,7 +73,7 @@ public final class MockBffTestApplication {
         );
         properties.put(
             "spring.security.oauth2.client.registration.investiq.redirect-uri",
-            "http://127.0.0.1:8080/login/oauth2/code/investiq"
+            "http://127.0.0.1:" + bffPort + "/login/oauth2/code/investiq"
         );
         properties.put(
             "spring.security.oauth2.client.provider.investiq.issuer-uri",

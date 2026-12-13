@@ -1,4 +1,5 @@
 export type BrokerId = 'UPSTOX' | 'ZERODHA' | 'ANGEL_ONE' | 'DHAN' | 'CUSTOM';
+export type ConfigurableBrokerId = Exclude<BrokerId, 'CUSTOM'>;
 export type BrokerCapability = 'ACCOUNT' | 'HOLDINGS' | 'POSITIONS';
 export type BrokerAuthMethod =
   | 'UPSTOX_OAUTH2'
@@ -15,6 +16,121 @@ export type BrokerConnectionStatus =
   | 'ERROR'
   | 'NOT_CONFIGURED';
 
+export interface BrokerCredentialField {
+  readonly name: string;
+  readonly label: string;
+  readonly help: string;
+  readonly secret: boolean;
+}
+
+export interface BrokerConfigurationDefinition {
+  readonly id: ConfigurableBrokerId;
+  readonly name: string;
+  readonly guide: string;
+  readonly fields: readonly BrokerCredentialField[];
+}
+
+export const BROKER_CREDENTIAL_MAX_LENGTH = 16_384;
+export const BROKER_CREDENTIAL_NON_WHITESPACE_PATTERN = /\S/;
+export const BROKER_CREDENTIAL_SAFE_TEXT_PATTERN = /^[^\u0000-\u001F\u007F]+$/;
+
+export const BROKER_CONFIGURATION_DEFINITIONS = {
+  UPSTOX: {
+    id: 'UPSTOX',
+    name: 'Upstox',
+    guide: 'https://upstox.com/developer/api-documentation/authentication/',
+    fields: [
+      {
+        name: 'api_key',
+        label: 'API key',
+        help: 'Identifies your Upstox developer app during OAuth sign-in.',
+        secret: true
+      },
+      {
+        name: 'api_secret',
+        label: 'API secret',
+        help: 'Proves your app identity during authorization-code exchange.',
+        secret: true
+      }
+    ]
+  },
+  ZERODHA: {
+    id: 'ZERODHA',
+    name: 'Zerodha',
+    guide: 'https://kite.trade/docs/connect/v3/user/',
+    fields: [
+      {
+        name: 'api_key',
+        label: 'API key',
+        help: 'Identifies your Kite Connect app on the Zerodha login page.',
+        secret: true
+      },
+      {
+        name: 'api_secret',
+        label: 'API secret',
+        help: 'Verifies your app when Zerodha exchanges the request token.',
+        secret: true
+      }
+    ]
+  },
+  ANGEL_ONE: {
+    id: 'ANGEL_ONE',
+    name: 'Angel One',
+    guide: 'https://smartapi.angelone.in/',
+    fields: [
+      {
+        name: 'api_key',
+        label: 'API key',
+        help: 'Identifies the SmartAPI application used to request broker data.',
+        secret: true
+      },
+      {
+        name: 'client_id',
+        label: 'Client ID',
+        help: 'Your Angel One trading account client ID.',
+        secret: false
+      },
+      {
+        name: 'password',
+        label: 'Password',
+        help: 'Your Angel One account password.',
+        secret: true
+      },
+      {
+        name: 'totp_secret',
+        label: 'TOTP secret',
+        help: 'Used to generate the time-based one-time password during sign-in.',
+        secret: true
+      }
+    ]
+  },
+  DHAN: {
+    id: 'DHAN',
+    name: 'Dhan',
+    guide: 'https://dhanhq.co/docs/v2/authentication/',
+    fields: [
+      {
+        name: 'client_id',
+        label: 'Client ID',
+        help: 'Your Dhan trading account client ID.',
+        secret: false
+      },
+      {
+        name: 'api_key',
+        label: 'API key',
+        help: 'Identifies the Dhan API application linked to your account.',
+        secret: true
+      },
+      {
+        name: 'api_secret',
+        label: 'API secret',
+        help: 'The secret paired with your Dhan API key to create an authorization session.',
+        secret: true
+      }
+    ]
+  }
+} as const satisfies Record<ConfigurableBrokerId, BrokerConfigurationDefinition>;
+
 export interface BrokerDescriptor {
   id: BrokerId;
   displayName: string;
@@ -25,6 +141,19 @@ export interface BrokerDescriptor {
   configurationSaved: boolean;
   credentialStorageAvailable: boolean;
   authorizationAvailable: boolean;
+}
+
+export function canInitiateBrokerConnection(
+  broker: BrokerDescriptor,
+  consentGranted: boolean
+): boolean {
+  return consentGranted
+    && broker.configurationSaved
+    && broker.credentialStorageAvailable
+    && broker.authorizationAvailable
+    && broker.connectionStatus !== 'CONNECTED'
+    && broker.authMethod !== 'ANGEL_ONE_CREDENTIAL_TOTP'
+    && broker.authMethod !== 'CUSTOM_OPERATOR_CONFIG';
 }
 
 export interface BrokerConfigurationStatus {

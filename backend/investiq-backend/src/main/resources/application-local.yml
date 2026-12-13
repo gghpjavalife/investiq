@@ -10,10 +10,12 @@ investiq:
       - http://127.0.0.1:4200
   brokers:
     vault:
+      enabled: true
       database-path: ${INVESTIQ_BROKER_VAULT_DATABASE_PATH:${user.home}/.investiq/broker-vault.sqlite3}
+      key-file: ${user.home}/.investiq/vault-key/broker-vault.key
       key-base64: ${INVESTIQ_BROKER_VAULT_KEY_BASE64:}
     oauth:
-      frontend-return-uri: ${INVESTIQ_BROKER_OAUTH_FRONTEND_RETURN_URI:http://localhost:4200/brokers}
+      frontend-return-uri: ${INVESTIQ_BROKER_OAUTH_FRONTEND_RETURN_URI:http://localhost:4200/dashboard}
       upstox:
         client-id: ${INVESTIQ_UPSTOX_CLIENT_ID:}
         client-secret: ${INVESTIQ_UPSTOX_CLIENT_SECRET:}

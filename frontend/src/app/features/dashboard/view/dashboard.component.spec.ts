@@ -10,6 +10,7 @@ import {
   syncBrokerFailure,
   syncBrokerSuccess
 } from '../../brokers/store/brokers.actions';
+import { BrokersApiService } from '../../brokers/service/brokers-api.service';
 import { selectBrokersLoading } from '../../brokers/store/brokers.selectors';
 import { BrokerDescriptor } from '../../brokers/model/broker.models';
 import { brokersReducer } from '../../brokers/store/brokers.reducer';
@@ -46,8 +47,20 @@ describe('DashboardComponent', () => {
     portfolioThesis: vi.fn(),
     removeCredential: vi.fn()
   };
+  const brokersApi = {
+    saveConfiguration: vi.fn()
+  };
 
   beforeEach(async () => {
+    vi.clearAllMocks();
+    authenticationState.set({
+      authenticated: true,
+      displayName: 'Local user',
+      mode: 'local',
+      storageScope: { kind: 'local' },
+      status: 'authenticated',
+      error: null
+    });
     addPortfolioHoldings = vi.fn().mockResolvedValue({
       items: [],
       result: { added: 1, skipped: 0 }
@@ -62,6 +75,11 @@ describe('DashboardComponent', () => {
       ...DEFAULT_APPLICATION_PREFERENCES,
       aiProviderProfiles: []
     });
+    brokersApi.saveConfiguration.mockReturnValue(of({
+      broker: 'UPSTOX',
+      configurationSaved: true,
+      credentialStorageAvailable: true
+    }));
     await TestBed.configureTestingModule({
       imports: [DashboardComponent],
       providers: [
@@ -81,6 +99,7 @@ describe('DashboardComponent', () => {
         },
         { provide: AUTHENTICATION, useValue: { state: authenticationState } },
         { provide: SettingsStorageService, useValue: settingsStorage },
+        { provide: BrokersApiService, useValue: brokersApi },
         { provide: IntelligenceApiService, useValue: intelligenceApi }
       ]
     }).compileComponents();
@@ -137,9 +156,15 @@ describe('DashboardComponent', () => {
     }));
   }
 
-  it('renders the Portfolio guidance, safe broker selection, and disabled connection action', () => {
+  it('renders disconnected broker credential fields and keeps authorization disabled until configuration and consent exist', async () => {
+    settingsStorage.getPreferences.mockResolvedValue({
+      ...DEFAULT_APPLICATION_PREFERENCES,
+      brokerCredentialStorageConsent: true,
+      aiProviderProfiles: []
+    });
     const fixture = TestBed.createComponent(DashboardComponent);
     fixture.detectChanges();
+    await fixture.whenStable();
     const store = TestBed.inject(Store);
     store.dispatch(loadBrokersSuccess({
       brokers: [{
@@ -151,7 +176,7 @@ describe('DashboardComponent', () => {
         connectionMessage: 'No broker credentials are stored.',
         configurationSaved: false,
         credentialStorageAvailable: true,
-        authorizationAvailable: false
+        authorizationAvailable: true
       }]
     }));
     fixture.detectChanges();
@@ -162,11 +187,12 @@ describe('DashboardComponent', () => {
     const brokerSelect = page.querySelector('select') as HTMLSelectElement;
     expect(brokerSelect.value).toBe('UPSTOX');
     expect(page.textContent).toContain('No broker credentials are stored.');
-    expect(page.textContent).toContain('Start Upstox authorization from the Brokers page');
+    expect(page.textContent).toContain('Enter the required Upstox credentials below');
     expect(page.querySelectorAll('.broker-credential-field')).toHaveLength(2);
-    expect(Array.from(page.querySelectorAll<HTMLInputElement>('.broker-credential-field input'))
-      .every(input => input.disabled && input.value === '')).toBe(true);
-    expect(page.textContent).toContain('Create an API app and copy its API key.');
+    expect(page.querySelector('input#portfolio-upstox-api_key')?.getAttribute('type')).toBe('password');
+    expect(page.querySelector('input#portfolio-upstox-api_secret')?.getAttribute('type')).toBe('password');
+    expect(fixture.componentInstance.brokerStorageConsent()).toBe(true);
+    expect(page.textContent).toContain('Encrypted local credential storage is available.');
     expect(page.querySelector('a[href="https://upstox.com/developer/api-documentation/authentication/"]'))
       .not.toBeNull();
 
@@ -180,7 +206,7 @@ describe('DashboardComponent', () => {
     expect(page.querySelector('.holdings-tabs')).toBeNull();
   });
 
-  it('keeps Angel One credential sign-in disabled and uses the reference button label', () => {
+  it('renders Angel One credential fields but keeps unsupported credential sign-in disabled', () => {
     const fixture = TestBed.createComponent(DashboardComponent);
     fixture.detectChanges();
     const store = TestBed.inject(Store);
@@ -201,17 +227,297 @@ describe('DashboardComponent', () => {
 
     const page = fixture.nativeElement as HTMLElement;
     expect(page.textContent).toContain('Angel One is not configured.');
-    expect(page.textContent).toContain('Angel One credential and TOTP sign-in are disabled');
     expect(page.querySelectorAll('.broker-credential-field')).toHaveLength(4);
-    expect(page.textContent).toContain('Use the authenticator secret from your Angel One TOTP setup, not a current 6-digit code.');
-    expect(page.querySelector('a[href="https://www.angelone.in/support"]')).not.toBeNull();
-    expect(Array.from(page.querySelectorAll<HTMLInputElement>('.broker-credential-field input'))
-      .every(input => input.disabled && input.value === '')).toBe(true);
+    expect(page.querySelector('#portfolio-angel_one-client_id')?.getAttribute('type')).toBe('text');
+    expect(page.querySelector('#portfolio-angel_one-password')?.getAttribute('type')).toBe('password');
+    expect(page.querySelector('#portfolio-angel_one-totp_secret')?.getAttribute('type')).toBe('password');
+    expect(page.querySelector('a[href="https://smartapi.angelone.in/"]')).not.toBeNull();
 
     const connectButton = Array.from(page.querySelectorAll('button'))
       .find(button => button.textContent?.includes('Connect with Angel One'));
     expect(connectButton?.textContent?.trim()).toBe('Connect with Angel One →');
     expect(connectButton?.disabled).toBe(true);
+  });
+
+  it('reuses saved credentials for an expired broker without rendering inline fields', async () => {
+    settingsStorage.getPreferences.mockResolvedValue({
+      ...DEFAULT_APPLICATION_PREFERENCES,
+      brokerCredentialStorageConsent: true,
+      aiProviderProfiles: []
+    });
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    TestBed.inject(Store).dispatch(loadBrokersSuccess({
+      brokers: [{
+        ...syntheticBroker('EXPIRED'),
+        configurationSaved: true,
+        authorizationAvailable: true
+      }]
+    }));
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    expect(page.querySelector('.broker-credential-setup')).toBeNull();
+    const reconnectButton = Array.from(page.querySelectorAll('button'))
+      .find(button => button.textContent?.includes('Reconnect with Upstox'));
+    expect(reconnectButton).toBeDefined();
+    expect((reconnectButton as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('sends inline credentials only to the secure API after verifying saved consent', async () => {
+    settingsStorage.getPreferences.mockResolvedValue({
+      ...DEFAULT_APPLICATION_PREFERENCES,
+      brokerCredentialStorageConsent: true,
+      aiProviderProfiles: []
+    });
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    TestBed.inject(Store).dispatch(loadBrokersSuccess({
+      brokers: [{
+        ...syntheticBroker('DISCONNECTED'),
+        configurationSaved: false,
+        authorizationAvailable: true
+      }]
+    }));
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    const syntheticCredentials = {
+      api_key: 'SYNTHETIC-UPSTOX-KEY',
+      api_secret: 'SYNTHETIC-UPSTOX-SECRET'
+    };
+    for (const [field, value] of Object.entries(syntheticCredentials)) {
+      const input = page.querySelector(
+        `#portfolio-upstox-${field}`
+      ) as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    fixture.detectChanges();
+
+    const form = page.querySelector('.broker-credential-setup form') as HTMLFormElement;
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(brokersApi.saveConfiguration).toHaveBeenCalledOnce();
+    expect(brokersApi.saveConfiguration).toHaveBeenCalledWith(
+      'UPSTOX',
+      syntheticCredentials,
+      true
+    );
+    expect((page.querySelector('#portfolio-upstox-api_key') as HTMLInputElement).value)
+      .toBe('');
+    expect((page.querySelector('#portfolio-upstox-api_secret') as HTMLInputElement).value)
+      .toBe('');
+    expect(page.textContent).toContain(
+      'Upstox credentials were saved to the encrypted local vault.'
+    );
+    expect(localStorage.getItem('SYNTHETIC-UPSTOX-KEY')).toBeNull();
+    expect(sessionStorage.getItem('SYNTHETIC-UPSTOX-SECRET')).toBeNull();
+  });
+
+  it('surfaces vault save failures without echoing credential values', async () => {
+    settingsStorage.getPreferences.mockResolvedValue({
+      ...DEFAULT_APPLICATION_PREFERENCES,
+      brokerCredentialStorageConsent: true,
+      aiProviderProfiles: []
+    });
+    brokersApi.saveConfiguration.mockReturnValue(
+      throwError(() => new Error('Synthetic vault failure'))
+    );
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    TestBed.inject(Store).dispatch(loadBrokersSuccess({
+      brokers: [{
+        ...syntheticBroker('DISCONNECTED'),
+        configurationSaved: false
+      }]
+    }));
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    for (const [field, value] of Object.entries({
+      api_key: 'SYNTHETIC-FAILURE-KEY',
+      api_secret: 'SYNTHETIC-FAILURE-SECRET'
+    })) {
+      const input = page.querySelector(
+        `#portfolio-upstox-${field}`
+      ) as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    fixture.detectChanges();
+    (page.querySelector('.broker-credential-setup form') as HTMLFormElement)
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(page.textContent).toContain(
+      'Broker credentials could not be saved to the encrypted vault.'
+    );
+    expect(page.textContent).not.toContain('SYNTHETIC-FAILURE-KEY');
+    expect(page.textContent).not.toContain('SYNTHETIC-FAILURE-SECRET');
+    expect(page.textContent).not.toContain('Synthetic vault failure');
+  });
+
+  it('does not send credentials when explicit consent is missing', async () => {
+    settingsStorage.getPreferences.mockResolvedValue({
+      ...DEFAULT_APPLICATION_PREFERENCES,
+      brokerCredentialStorageConsent: false,
+      aiProviderProfiles: []
+    });
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    TestBed.inject(Store).dispatch(loadBrokersSuccess({
+      brokers: [{
+        ...syntheticBroker('DISCONNECTED'),
+        configurationSaved: false
+      }]
+    }));
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    for (const field of ['api_key', 'api_secret']) {
+      const input = page.querySelector(
+        `#portfolio-upstox-${field}`
+      ) as HTMLInputElement;
+      input.value = `SYNTHETIC-${field}`;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    fixture.detectChanges();
+    const saveButton = Array.from(page.querySelectorAll('button'))
+      .find(button => button.textContent?.includes('Save in encrypted vault'));
+    expect(saveButton?.disabled).toBe(true);
+
+    (page.querySelector('.broker-credential-setup form') as HTMLFormElement)
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    fixture.detectChanges();
+
+    expect(brokersApi.saveConfiguration).not.toHaveBeenCalled();
+    expect(page.textContent).toContain('Grant and save explicit broker credential-storage consent');
+  });
+
+  it('rejects blank, control-character, and overlong inline broker credentials', async () => {
+    settingsStorage.getPreferences.mockResolvedValue({
+      ...DEFAULT_APPLICATION_PREFERENCES,
+      brokerCredentialStorageConsent: true,
+      aiProviderProfiles: []
+    });
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    TestBed.inject(Store).dispatch(loadBrokersSuccess({
+      brokers: [{
+        ...syntheticBroker('DISCONNECTED'),
+        configurationSaved: false
+      }]
+    }));
+
+    const form = fixture.componentInstance.brokerCredentialForms.UPSTOX;
+    form.controls['api_key'].setValue('SYNTHETIC-KEY');
+    form.controls['api_secret'].setValue('SYNTHETIC-SECRET');
+    expect(form.valid).toBe(true);
+
+    form.controls['api_key'].setValue('   ');
+    expect(form.controls['api_key'].valid).toBe(false);
+    form.controls['api_key'].setValue('SYNTHETIC\u0000KEY');
+    expect(form.controls['api_key'].valid).toBe(false);
+    form.controls['api_key'].setValue('x'.repeat(16_385));
+    expect(form.controls['api_key'].valid).toBe(false);
+    expect(brokersApi.saveConfiguration).not.toHaveBeenCalled();
+  });
+
+  it('clears unsaved credential fields when the authenticated storage scope changes', async () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    TestBed.inject(Store).dispatch(loadBrokersSuccess({
+      brokers: [{
+        ...syntheticBroker('DISCONNECTED'),
+        configurationSaved: false
+      }]
+    }));
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    const input = page.querySelector(
+      '#portfolio-upstox-api_key'
+    ) as HTMLInputElement;
+    input.value = 'SYNTHETIC-SCOPE-CHANGE-KEY';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    fixture.detectChanges();
+
+    authenticationState.set({
+      authenticated: true,
+      displayName: 'Shared user',
+      mode: 'oidc',
+      storageScope: { kind: 'account', id: 'synthetic-account' },
+      status: 'authenticated',
+      error: null
+    });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(input.value).toBe('');
+    expect(brokersApi.saveConfiguration).not.toHaveBeenCalled();
+  });
+
+  it('starts the existing OAuth action from Portfolio only with stored consent', async () => {
+    settingsStorage.getPreferences.mockResolvedValue({
+      ...DEFAULT_APPLICATION_PREFERENCES,
+      brokerCredentialStorageConsent: true,
+      aiProviderProfiles: []
+    });
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    TestBed.inject(Store).dispatch(loadBrokersSuccess({
+      brokers: [{
+        ...syntheticBroker('DISCONNECTED'),
+        configurationSaved: true,
+        authorizationAvailable: true
+      }]
+    }));
+    await fixture.whenStable();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    fixture.detectChanges();
+
+    const button = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('button')
+    ).find(candidate => candidate.textContent?.includes('Connect with Upstox')) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    button.click();
+    await fixture.whenStable();
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(TestBed.inject(Store).selectSignal(selectBrokersLoading)()).toBe(true);
+  });
+
+  it('does not expose broker authorization when consent has not been granted', async () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    TestBed.inject(Store).dispatch(loadBrokersSuccess({
+      brokers: [{
+        ...syntheticBroker('DISCONNECTED'),
+        configurationSaved: true,
+        authorizationAvailable: true
+      }]
+    }));
+    await fixture.whenStable();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    fixture.detectChanges();
+
+    const button = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('button')
+    ).find(candidate => candidate.textContent?.includes('Connect with Upstox'));
+    expect(button?.disabled).toBe(true);
+    expect(fixture.nativeElement.textContent).toContain(
+      'Grant explicit consent to encrypted broker credential storage in User Settings'
+    );
   });
 
   it('renders the connected-empty fixture with metrics and manual read-only controls', () => {

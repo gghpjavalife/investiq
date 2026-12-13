@@ -189,6 +189,7 @@ class InvestiqBackendApplicationTests {
                 .param("state", "unmatched-state")
                 .param("code", "fixture-authorization-code"))
             .andExpect(status().isSeeOther())
+            .andExpect(header().string("Location", containsString("/dashboard?broker=UPSTOX")))
             .andExpect(header().string("Location", containsString("brokerConnection=error")));
 
         mockMvc.perform(localUserRequest(post("/api/v1/brokers/UPSTOX/sync")))

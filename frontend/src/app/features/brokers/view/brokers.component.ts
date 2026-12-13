@@ -3,7 +3,11 @@ import { ActivatedRoute, RouterLink } from '@angular/router';
 import { MatButtonModule } from '@angular/material/button';
 import { MatCardModule } from '@angular/material/card';
 import { Store } from '@ngrx/store';
-import { BrokerDescriptor, BrokerId } from '../model/broker.models';
+import {
+  BrokerDescriptor,
+  BrokerId,
+  canInitiateBrokerConnection
+} from '../model/broker.models';
 import {
   disconnectBroker,
   initiateBrokerConnection,
@@ -99,11 +103,7 @@ export class BrokersComponent implements OnInit {
   }
 
   canStartConnection(broker: BrokerDescriptor): boolean {
-    return this.storageConsent()
-      && broker.authorizationAvailable
-      && broker.connectionStatus !== 'CONNECTED'
-      && broker.authMethod !== 'ANGEL_ONE_CREDENTIAL_TOTP'
-      && broker.authMethod !== 'CUSTOM_OPERATOR_CONFIG';
+    return canInitiateBrokerConnection(broker, this.storageConsent());
   }
 
   canDisconnect(broker: BrokerDescriptor): boolean {

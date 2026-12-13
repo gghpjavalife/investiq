@@ -156,20 +156,31 @@ the repository.
 
 The H2 development database is isolated in memory and is not Turso.
 
-The optional local broker credential vault is disabled by default. To enable
-it, set `INVESTIQ_BROKER_VAULT_ENABLED=true` and provide
-`INVESTIQ_BROKER_VAULT_KEY_BASE64` as a Base64-encoded 32-byte key from an
-external secret manager or OS-protected environment. A missing or malformed
-key fails application startup when the vault is enabled; no key is generated
-or stored automatically. `INVESTIQ_BROKER_VAULT_DATABASE_PATH` optionally
-selects its dedicated SQLite file; the default is
-`${user.home}/.investiq/broker-vault.sqlite3`. For local provisioning, generate
-the key with a cryptographically secure generator (for example,
-`openssl rand -base64 32`) and put it directly in an OS-protected environment
-or secret manager; never save it in the repository or logs. This vault is
-local-profile-only. The key is never stored in the database, and replacing it
-makes existing records undecryptable; key backup and rotation must be planned
-externally.
+The encrypted broker credential vault is enabled by `application-local.yml`
+only when the `local` profile is active. Other profiles do not load this
+setting, and the vault configuration rejects attempts to enable the SQLite
+implementation outside local mode. Unless
+`INVESTIQ_BROKER_VAULT_KEY_BASE64` supplies an existing external key, local
+startup generates a cryptographically secure 32-byte AES key once and stores
+its raw bytes outside the repository at
+`${user.home}/.investiq/vault-key/broker-vault.key`. The key directory and file
+are restricted to the current OS user with owner-only POSIX permissions or a
+Windows ACL; startup fails closed if the file system cannot enforce those
+permissions or the path is owned by another user. The generated key is reused
+across restarts and is never logged or returned through an API.
+
+The dedicated SQLite file remains at
+`${user.home}/.investiq/broker-vault.sqlite3` unless
+`INVESTIQ_BROKER_VAULT_DATABASE_PATH` selects another path. If both the key
+file and external key are missing while a database file exists, startup
+refuses to generate a replacement, preserving existing vault data. Existing
+`INVESTIQ_BROKER_VAULT_KEY_BASE64` deployments remain supported; when both an
+external key and key file exist, they must match. A wrong key is detected
+during startup when encrypted records exist, and credentials are not made
+available. With an empty vault there is no ciphertext against which to
+distinguish a syntactically valid but unintended 32-byte key. Replacing or
+losing the key makes existing records undecryptable; key backup and rotation
+must be planned externally. The key is not stored in the database.
 
 ## Broker integration
 
@@ -192,9 +203,10 @@ and broker operations remain unavailable until the vault and the provider
 configuration are enabled; shared-mode credential storage is not enabled.
 
 SQLite application/schema identifiers prevent initialization inside a
-non-empty database belonging to another application. POSIX file permissions
-are restricted to the owner where supported. Other operating systems inherit
-the configured directory's ACL, which must be restricted to the local user.
+non-empty database belonging to another application. The database receives
+owner-only POSIX permissions where supported; on Windows its access continues
+to inherit the configured database directory's ACL. The separate key
+directory and key file receive explicit current-user-only permissions/ACLs.
 Python GGHP databases and credentials are not read or migrated. SQLite/JPA
 behavior was verified separately by the isolated persistence POC; this vault
 uses the same SQLite JDBC driver through a dedicated JDBC store, not JPA, and

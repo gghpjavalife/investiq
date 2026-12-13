@@ -82,7 +82,7 @@ describe('BrokersComponent', () => {
       capabilities: ['ACCOUNT' as const],
       connectionStatus: 'DISCONNECTED' as const,
       connectionMessage: 'No credentials are stored.',
-      configurationSaved: false,
+      configurationSaved: true,
       credentialStorageAvailable: true,
       authorizationAvailable: true
     };

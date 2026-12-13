@@ -144,10 +144,27 @@
   font-family: inherit;
 }
 
-.settings-link {
+.settings-link.mat-mdc-button {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
+  min-height: 2.45rem;
+  padding: 0 0.8rem;
+  border: 1px solid rgb(192 148 62 / 72%);
+  border-radius: 9px;
+  background-color: rgb(192 148 62 / 10%);
+  color: #f2c94c;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+
+.settings-link.mat-mdc-button:hover {
+  border-color: rgb(192 148 62 / 92%);
+  background-color: rgb(192 148 62 / 18%);
+}
+
+.settings-link.mat-mdc-button:focus-visible {
+  outline: 2px solid rgb(192 148 62 / 90%);
+  outline-offset: 2px;
 }
 
 .settings-link svg {

@@ -23,8 +23,14 @@ import { LoadingComponent } from '../../../shared/loading/loading.component';
 import { AUTHENTICATION, AuthenticationState } from '../../../core/auth/authentication';
 import { BrokersApiService } from '../../brokers/service/brokers-api.service';
 import {
+  BROKER_CONFIGURATION_DEFINITIONS,
+  BROKER_CREDENTIAL_MAX_LENGTH,
+  BROKER_CREDENTIAL_NON_WHITESPACE_PATTERN,
+  BROKER_CREDENTIAL_SAFE_TEXT_PATTERN,
   BrokerConfigurationStatus,
-  BrokerId
+  BrokerId,
+  BrokerConfigurationDefinition,
+  ConfigurableBrokerId
 } from '../../brokers/model/broker.models';
 import { loadBrokers } from '../../brokers/store/brokers.actions';
 import {
@@ -44,22 +50,7 @@ import {
 import { IntelligenceApiService } from '../../intelligence/service/intelligence-api.service';
 import { AiCredentialStatus } from '../../intelligence/model/intelligence.models';
 
-type ConfigurableBrokerId = Exclude<BrokerId, 'CUSTOM'>;
 type CredentialControls = Record<string, FormControl<string>>;
-
-interface BrokerCredentialField {
-  readonly name: string;
-  readonly label: string;
-  readonly help: string;
-  readonly secret: boolean;
-}
-
-interface BrokerConfigurationDefinition {
-  readonly id: ConfigurableBrokerId;
-  readonly name: string;
-  readonly guide: string;
-  readonly fields: readonly BrokerCredentialField[];
-}
 
 interface AiProviderDefinition {
   readonly id: AiProviderId;
@@ -249,9 +240,9 @@ const AI_PROVIDER_DEFINITIONS: readonly AiProviderDefinition[] = [
 
 const credentialValidators = [
   Validators.required,
-  Validators.maxLength(16_384),
-  Validators.pattern(/\S/),
-  Validators.pattern(/^[^\u0000-\u001F\u007F]+$/)
+  Validators.maxLength(BROKER_CREDENTIAL_MAX_LENGTH),
+  Validators.pattern(BROKER_CREDENTIAL_NON_WHITESPACE_PATTERN),
+  Validators.pattern(BROKER_CREDENTIAL_SAFE_TEXT_PATTERN)
 ];
 
 @Component({
@@ -313,100 +304,10 @@ export class SettingsComponent {
     )
   });
   readonly configurationDefinitions: readonly BrokerConfigurationDefinition[] = [
-    {
-      id: 'UPSTOX',
-      name: 'Upstox',
-      guide: 'https://upstox.com/developer/api-documentation/authentication/',
-      fields: [
-        {
-          name: 'api_key',
-          label: 'API key',
-          help: 'Identifies your Upstox developer app during OAuth sign-in.',
-          secret: true
-        },
-        {
-          name: 'api_secret',
-          label: 'API secret',
-          help: 'Proves your app identity during authorization-code exchange.',
-          secret: true
-        }
-      ]
-    },
-    {
-      id: 'ZERODHA',
-      name: 'Zerodha',
-      guide: 'https://kite.trade/docs/connect/v3/user/',
-      fields: [
-        {
-          name: 'api_key',
-          label: 'API key',
-          help: 'Identifies your Kite Connect app on the Zerodha login page.',
-          secret: true
-        },
-        {
-          name: 'api_secret',
-          label: 'API secret',
-          help: 'Verifies your app when Zerodha exchanges the request token.',
-          secret: true
-        }
-      ]
-    },
-    {
-      id: 'ANGEL_ONE',
-      name: 'Angel One',
-      guide: 'https://smartapi.angelone.in/',
-      fields: [
-        {
-          name: 'api_key',
-          label: 'API key',
-          help: 'Identifies the SmartAPI application used to request broker data.',
-          secret: true
-        },
-        {
-          name: 'client_id',
-          label: 'Client ID',
-          help: 'Your Angel One trading account client ID.',
-          secret: false
-        },
-        {
-          name: 'password',
-          label: 'Password',
-          help: 'Your Angel One account password.',
-          secret: true
-        },
-        {
-          name: 'totp_secret',
-          label: 'TOTP secret',
-          help: 'Used to generate the time-based one-time password during sign-in.',
-          secret: true
-        }
-      ]
-    },
-    {
-      id: 'DHAN',
-      name: 'Dhan',
-      guide: 'https://dhanhq.co/docs/v2/authentication/',
-      fields: [
-        {
-          name: 'client_id',
-          label: 'Client ID',
-          help: 'Your Dhan trading account client ID.',
-          secret: false
-        },
-        {
-          name: 'api_key',
-          label: 'API key',
-          help: 'Identifies the Dhan API application linked to your account.',
-          secret: true
-        },
-        {
-          name: 'api_secret',
-          label: 'API secret',
-          help: 'The secret paired with your Dhan API key to create an authorization session.',
-          secret: true
-        }
-      ]
-    }
+    BROKER_CONFIGURATION_DEFINITIONS.UPSTOX,
+    BROKER_CONFIGURATION_DEFINITIONS.ZERODHA,
+    BROKER_CONFIGURATION_DEFINITIONS.ANGEL_ONE,
+    BROKER_CONFIGURATION_DEFINITIONS.DHAN
   ];
   readonly credentialForms: Record<
     ConfigurableBrokerId,

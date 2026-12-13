@@ -1,6 +1,8 @@
 import { defineConfig } from '@playwright/test';
 
-const frontendUrl = 'http://127.0.0.1:4200';
+const frontendPort = process.env.INVESTIQ_E2E_FRONTEND_PORT ?? '4300';
+const bffPort = process.env.INVESTIQ_E2E_BFF_PORT ?? '8180';
+const frontendUrl = `http://127.0.0.1:${frontendPort}`;
 
 export default defineConfig({
   testDir: './e2e',
@@ -32,17 +34,19 @@ export default defineConfig({
   webServer: [
     {
       command: 'node e2e/start-test-servers.mjs',
-      url: 'http://127.0.0.1:8080/api/v1/auth/session',
+      url: `http://127.0.0.1:${bffPort}/api/v1/auth/session`,
       reuseExistingServer: false,
       timeout: 180_000
     },
     {
-      command: 'npm run start -- --host 127.0.0.1 --port 4200',
+      command: `npm run start -- --host 127.0.0.1 --port ${frontendPort}`,
       url: frontendUrl,
       reuseExistingServer: false,
       timeout: 120_000,
       env: {
-        NG_CLI_ANALYTICS: 'false'
+        NG_CLI_ANALYTICS: 'false',
+        INVESTIQ_E2E_FRONTEND_PORT: frontendPort,
+        INVESTIQ_E2E_BFF_PORT: bffPort
       }
     }
   ]

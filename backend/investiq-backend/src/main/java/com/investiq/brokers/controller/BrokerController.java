@@ -49,7 +49,7 @@ public class BrokerController {
         BrokerConfigurationService configuration,
         BrokerIntegrationService integration,
         AuthenticatedOwnerResolver owners,
-        @Value("${investiq.brokers.oauth.frontend-return-uri:http://localhost:4200/brokers}")
+        @Value("${investiq.brokers.oauth.frontend-return-uri:http://localhost:4200/dashboard}")
         String frontendReturnUri
     ) {
         this.adapters = adapters;

@@ -1,16 +1,24 @@
 import { CurrencyPipe } from '@angular/common';
-import { Component, OnInit, computed, inject, signal } from '@angular/core';
-import { FormControl, ReactiveFormsModule, Validators } from '@angular/forms';
-import { RouterLink } from '@angular/router';
+import { Component, OnInit, computed, effect, inject, signal } from '@angular/core';
+import {
+  FormControl,
+  FormRecord,
+  ReactiveFormsModule,
+  Validators
+} from '@angular/forms';
+import { ActivatedRoute, RouterLink } from '@angular/router';
 import { MatButtonModule } from '@angular/material/button';
 import { Store } from '@ngrx/store';
 import { firstValueFrom } from 'rxjs';
+import { BrokersApiService } from '../../brokers/service/brokers-api.service';
 import {
   disconnectBroker,
+  initiateBrokerConnection,
   loadBrokers,
   syncBroker
 } from '../../brokers/store/brokers.actions';
 import {
+  selectBrokerInitiations,
   selectBrokers,
   selectBrokersError,
   selectBrokersLoading,
@@ -18,8 +26,15 @@ import {
   selectBrokerSyncResults
 } from '../../brokers/store/brokers.selectors';
 import {
+  BROKER_CONFIGURATION_DEFINITIONS,
+  BROKER_CREDENTIAL_MAX_LENGTH,
+  BROKER_CREDENTIAL_NON_WHITESPACE_PATTERN,
+  BROKER_CREDENTIAL_SAFE_TEXT_PATTERN,
+  canInitiateBrokerConnection,
+  type BrokerConfigurationDefinition,
   type BrokerDescriptor,
-  type BrokerId
+  type BrokerId,
+  type ConfigurableBrokerId
 } from '../../brokers/model/broker.models';
 import { type CalculatedHolding } from '../../portfolio/model/portfolio.models';
 import { ResearchWorkspaceService } from '../../watchlists-cart/service/research-workspace.service';
@@ -35,7 +50,10 @@ import { LoadingComponent } from '../../../shared/loading/loading.component';
 import { ErrorMessageComponent } from '../../../shared/error-message/error-message.component';
 import { AUTHENTICATION } from '../../../core/auth/authentication';
 import { SettingsStorageService } from '../../settings/service/settings-storage.service';
-import { AiProviderProfilePreference } from '../../settings/model/application-preferences.models';
+import {
+  type AiProviderProfilePreference,
+  type ApplicationPreferences
+} from '../../settings/model/application-preferences.models';
 import { IntelligenceApiService } from '../../intelligence/service/intelligence-api.service';
 import {
   PortfolioThesisResponse
@@ -106,15 +124,6 @@ interface ColumnFilter {
   text: string;
   min: string;
   max: string;
-}
-
-interface BrokerCredentialField {
-  label: string;
-  inputType: 'text' | 'password';
-  guidance: string;
-  howToGet: string;
-  guideLabel: string;
-  guideUrl: string;
 }
 
 interface PortfolioThesisExecutionContext {
@@ -228,8 +237,11 @@ export class DashboardComponent implements OnInit {
   private readonly authentication = inject(AUTHENTICATION);
   private readonly settingsStorage = inject(SettingsStorageService);
   private readonly intelligenceApi = inject(IntelligenceApiService);
+  private readonly brokersApi = inject(BrokersApiService);
+  private readonly route = inject(ActivatedRoute);
 
   readonly brokers = this.store.selectSignal(selectBrokers);
+  readonly brokerInitiations = this.store.selectSignal(selectBrokerInitiations);
   readonly brokersLoading = this.store.selectSignal(selectBrokersLoading);
   readonly brokersError = this.store.selectSignal(selectBrokersError);
   readonly brokerSyncResults = this.store.selectSignal(selectBrokerSyncResults);
@@ -239,6 +251,27 @@ export class DashboardComponent implements OnInit {
   readonly loading = this.store.selectSignal(selectPortfolioLoading);
   readonly error = this.store.selectSignal(selectPortfolioError);
   readonly selectedBrokerId = signal<BrokerId | null>(null);
+  readonly brokerStorageConsent = signal(false);
+  readonly brokerConsentLoading = signal(false);
+  readonly brokerConsentError = signal<string | null>(null);
+  readonly brokerAuthorizationChecking = signal(false);
+  readonly brokerCallbackMessage = signal<string | null>(null);
+  readonly brokerCredentialSaving = signal<ConfigurableBrokerId | null>(null);
+  readonly brokerCredentialError = signal<string | null>(null);
+  readonly brokerCredentialMessage = signal<string | null>(null);
+  readonly brokerCredentialMaximumLength = BROKER_CREDENTIAL_MAX_LENGTH;
+  readonly visibleBrokerCredentialFields = signal<ReadonlySet<string>>(new Set());
+  readonly brokerCredentialForms: Record<
+    ConfigurableBrokerId,
+    FormRecord<FormControl<string>>
+  > = {
+    UPSTOX: this.createBrokerCredentialForm(BROKER_CONFIGURATION_DEFINITIONS.UPSTOX),
+    ZERODHA: this.createBrokerCredentialForm(BROKER_CONFIGURATION_DEFINITIONS.ZERODHA),
+    ANGEL_ONE: this.createBrokerCredentialForm(BROKER_CONFIGURATION_DEFINITIONS.ANGEL_ONE),
+    DHAN: this.createBrokerCredentialForm(BROKER_CONFIGURATION_DEFINITIONS.DHAN)
+  };
+  private activeBrokerConsentScope: string | null = null;
+  private brokerConsentGeneration = 0;
   readonly selectedHoldingsTab = signal<HoldingsTab>('Equities');
   readonly holdingsTabs: readonly HoldingsTab[] = [
     'Equities',
@@ -251,6 +284,14 @@ export class DashboardComponent implements OnInit {
     return brokers.find(broker => broker.id === this.selectedBrokerId())
       ?? brokers[0]
       ?? null;
+  });
+  readonly canConnectSelectedBroker = computed(() => {
+    const broker = this.selectedBroker();
+    return broker !== null
+      && !this.brokerConsentLoading()
+      && !this.brokerAuthorizationChecking()
+      && !this.brokersLoading()
+      && canInitiateBrokerConnection(broker, this.brokerStorageConsent());
   });
   readonly presentationState = computed<PortfolioPresentationState>(() => {
     const broker = this.selectedBroker();
@@ -407,7 +448,45 @@ export class DashboardComponent implements OnInit {
     signal<PortfolioThesisExecutionContext | null>(null);
   private portfolioThesisCartPreviewGeneration = 0;
 
+  constructor() {
+    effect(() => {
+      const scopeKey = this.authenticatedStorageScopeKey();
+      if (scopeKey === this.activeBrokerConsentScope) {
+        return;
+      }
+      this.activeBrokerConsentScope = scopeKey;
+      const generation = ++this.brokerConsentGeneration;
+      this.brokerStorageConsent.set(false);
+      this.brokerConsentError.set(null);
+      this.brokerConsentLoading.set(scopeKey !== null);
+      this.clearBrokerCredentialForms();
+      this.brokerCredentialSaving.set(null);
+      this.brokerCredentialError.set(null);
+      this.brokerCredentialMessage.set(null);
+      if (scopeKey !== null) {
+        void this.loadBrokerConsent(scopeKey, generation);
+      }
+    });
+  }
+
   ngOnInit(): void {
+    const callbackStatus = this.route.snapshot.queryParamMap.get('brokerConnection');
+    const callbackBroker = this.route.snapshot.queryParamMap.get('broker');
+    if (
+      callbackBroker
+      && ['UPSTOX', 'ZERODHA', 'ANGEL_ONE', 'DHAN', 'CUSTOM'].includes(callbackBroker)
+    ) {
+      this.selectedBrokerId.set(callbackBroker as BrokerId);
+    }
+    if (callbackStatus === 'connected') {
+      this.brokerCallbackMessage.set(
+        'Broker authorization completed. Checking the current connection status with the backend.'
+      );
+    } else if (callbackStatus === 'error') {
+      this.brokerCallbackMessage.set(
+        'Broker authorization did not complete. Review the backend status and diagnostics below.'
+      );
+    }
     this.store.dispatch(loadPortfolio());
     this.store.dispatch(loadBrokers());
   }
@@ -420,7 +499,155 @@ export class DashboardComponent implements OnInit {
     const selected = this.brokers().find(
       broker => broker.id === target.value
     );
+    if (selected?.id !== this.selectedBrokerId()) {
+      this.clearBrokerCredentialForms();
+      this.brokerCredentialError.set(null);
+      this.brokerCredentialMessage.set(null);
+    }
     this.selectedBrokerId.set(selected?.id ?? null);
+  }
+
+  async saveSelectedBrokerConfiguration(broker: BrokerDescriptor): Promise<void> {
+    if (broker.id === 'CUSTOM' || broker.configurationSaved) {
+      return;
+    }
+
+    const scopeKey = this.authenticatedStorageScopeKey();
+    const generation = this.brokerConsentGeneration;
+    const form = this.brokerCredentialForms[broker.id];
+    this.brokerCredentialError.set(null);
+    this.brokerCredentialMessage.set(null);
+
+    if (scopeKey !== 'local') {
+      this.brokerCredentialError.set(
+        'Broker credentials can only be saved in the loopback-only local application.'
+      );
+      return;
+    }
+    if (!this.brokerStorageConsent() || this.brokerConsentLoading()) {
+      this.brokerCredentialError.set(
+        'Grant and save explicit broker credential-storage consent in User Settings before saving credentials.'
+      );
+      return;
+    }
+    if (!broker.credentialStorageAvailable) {
+      this.brokerCredentialError.set(
+        'Encrypted credential storage is unavailable. Credentials were not sent.'
+      );
+      return;
+    }
+
+    form.markAllAsTouched();
+    if (form.invalid) {
+      this.brokerCredentialError.set(
+        'Enter each required broker credential. Values cannot be blank or contain control characters.'
+      );
+      return;
+    }
+
+    this.brokerCredentialSaving.set(broker.id);
+    try {
+      let preferences: ApplicationPreferences;
+      try {
+        preferences = await this.settingsStorage.getPreferences();
+      } catch {
+        if (this.isCurrentBrokerConsentScope(scopeKey, generation)) {
+          this.brokerCredentialError.set(
+            'Could not verify broker consent in User Settings. Credentials were not sent.'
+          );
+        }
+        return;
+      }
+
+      if (!this.isCurrentBrokerConsentScope(scopeKey, generation)) {
+        return;
+      }
+      if (!preferences.brokerCredentialStorageConsent) {
+        this.brokerStorageConsent.set(false);
+        this.brokerCredentialError.set(
+          'Explicit broker credential-storage consent is required in User Settings. Credentials were not sent.'
+        );
+        return;
+      }
+      if (this.selectedBroker()?.id !== broker.id || form.invalid) {
+        this.brokerCredentialError.set(
+          'Broker selection or credential fields changed. Credentials were not sent.'
+        );
+        return;
+      }
+
+      try {
+        await firstValueFrom(
+          this.brokersApi.saveConfiguration(
+            broker.id,
+            form.getRawValue(),
+            true
+          )
+        );
+      } catch {
+        if (this.isCurrentBrokerConsentScope(scopeKey, generation)) {
+          this.brokerCredentialError.set(
+            'Broker credentials could not be saved to the encrypted vault.'
+          );
+        }
+        return;
+      }
+
+      if (!this.isCurrentBrokerConsentScope(scopeKey, generation)) {
+        return;
+      }
+      this.clearBrokerCredentialForms();
+      this.brokerCredentialMessage.set(
+        `${broker.displayName} credentials were saved to the encrypted local vault.`
+      );
+      this.store.dispatch(loadBrokers());
+    } finally {
+      if (this.isCurrentBrokerConsentScope(scopeKey, generation)) {
+        this.brokerCredentialSaving.set(null);
+      }
+    }
+  }
+
+  async connectSelectedBroker(): Promise<void> {
+    const broker = this.selectedBroker();
+    const scopeKey = this.authenticatedStorageScopeKey();
+    const generation = this.brokerConsentGeneration;
+    if (
+      broker === null
+      || scopeKey === null
+      || this.brokerAuthorizationChecking()
+      || !canInitiateBrokerConnection(broker, this.brokerStorageConsent())
+    ) {
+      return;
+    }
+
+    this.brokerAuthorizationChecking.set(true);
+    this.brokerConsentError.set(null);
+    try {
+      const preferences = await this.settingsStorage.getPreferences();
+      if (!this.isCurrentBrokerConsentScope(scopeKey, generation)) {
+        return;
+      }
+      if (!preferences.brokerCredentialStorageConsent) {
+        this.brokerStorageConsent.set(false);
+        this.brokerConsentError.set(
+          'Explicit broker credential-storage consent is required in User Settings.'
+        );
+        return;
+      }
+      this.store.dispatch(initiateBrokerConnection({
+        broker: broker.id,
+        consentToStoreCredentials: true
+      }));
+    } catch {
+      if (this.isCurrentBrokerConsentScope(scopeKey, generation)) {
+        this.brokerConsentError.set(
+          'Could not verify broker consent in User Settings. No authorization was started.'
+        );
+      }
+    } finally {
+      this.brokerAuthorizationChecking.set(false);
+    }
   }
 
   refreshBroker(): void {
@@ -1227,6 +1454,72 @@ export class DashboardComponent implements OnInit {
       : null;
   }
 
+  private authenticatedStorageScopeKey(): string | null {
+    const state = this.authentication.state();
+    if (
+      state.status !== 'authenticated'
+      || !state.authenticated
+      || state.storageScope === null
+    ) {
+      return null;
+    }
+    return state.storageScope.kind === 'local'
+      ? 'local'
+      : state.storageScope.id;
+  }
+
+  private async loadBrokerConsent(
+    scopeKey: string,
+    generation: number
+  ): Promise<void> {
+    try {
+      const preferences = await this.settingsStorage.getPreferences();
+      if (this.isCurrentBrokerConsentScope(scopeKey, generation)) {
+        this.brokerStorageConsent.set(preferences.brokerCredentialStorageConsent);
+        this.brokerConsentLoading.set(false);
+      }
+    } catch {
+      if (this.isCurrentBrokerConsentScope(scopeKey, generation)) {
+        this.brokerConsentError.set('Could not load broker consent from User Settings.');
+        this.brokerConsentLoading.set(false);
+      }
+    }
+  }
+
+  private isCurrentBrokerConsentScope(
+    scopeKey: string,
+    generation: number
+  ): boolean {
+    return this.brokerConsentGeneration === generation
+      && this.activeBrokerConsentScope === scopeKey
+      && this.authenticatedStorageScopeKey() === scopeKey;
+  }
+
+  private createBrokerCredentialForm(
+    definition: BrokerConfigurationDefinition
+  ): FormRecord<FormControl<string>> {
+    const controls: Record<string, FormControl<string>> = {};
+    for (const field of definition.fields) {
+      controls[field.name] = new FormControl('', {
+        nonNullable: true,
+        validators: [
+          Validators.required,
+          Validators.maxLength(BROKER_CREDENTIAL_MAX_LENGTH),
+          Validators.pattern(BROKER_CREDENTIAL_NON_WHITESPACE_PATTERN),
+          Validators.pattern(BROKER_CREDENTIAL_SAFE_TEXT_PATTERN)
+        ]
+      });
+    }
+    return new FormRecord(controls);
+  }
+
+  private clearBrokerCredentialForms(): void {
+    for (const form of Object.values(this.brokerCredentialForms)) {
+      form.reset();
+    }
+    this.visibleBrokerCredentialFields.set(new Set());
+  }
+
   private createAiConfigurationId(): string | null {
     return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID()
@@ -1244,126 +1537,50 @@ export class DashboardComponent implements OnInit {
   }
 
   shouldShowBrokerCredentialFields(broker: BrokerDescriptor): boolean {
-    return [
-      'DISCONNECTED',
-      'NOT_CONFIGURED',
-      'ERROR',
-      'EXPIRED'
-    ].includes(broker.connectionStatus);
+    return this.brokerCredentialSetup(broker) !== null;
   }
 
-  brokerCredentialFields(broker: BrokerDescriptor): BrokerCredentialField[] {
-    switch (broker.authMethod) {
-      case 'UPSTOX_OAUTH2':
-        return [
-          {
-            label: 'API key',
-            inputType: 'text',
-            guidance: 'Identifies your Upstox developer app during OAuth sign-in.',
-            howToGet: 'Create an API app and copy its API key.',
-            guideLabel: 'Upstox authentication guide',
-            guideUrl: 'https://upstox.com/developer/api-documentation/authentication/'
-          },
-          {
-            label: 'API secret',
-            inputType: 'password',
-            guidance: "Proves your app's identity when the authorization code is exchanged.",
-            howToGet: 'Copy the API secret from the same API app; keep it private.',
-            guideLabel: 'Upstox authentication guide',
-            guideUrl: 'https://upstox.com/developer/api-documentation/authentication/'
-          }
-        ];
-      case 'ZERODHA_REQUEST_TOKEN':
-        return [
-          {
-            label: 'API key',
-            inputType: 'text',
-            guidance: 'Identifies your Kite Connect app on the Zerodha login page.',
-            howToGet: 'Create a Kite Connect app and copy its API key.',
-            guideLabel: 'Kite Connect login guide',
-            guideUrl: 'https://kite.trade/docs/connect/v3/user/'
-          },
-          {
-            label: 'API secret',
-            inputType: 'password',
-            guidance: 'Verifies your app while Zerodha exchanges the one-time request token.',
-            howToGet: 'Copy the API secret from the same Kite Connect app; keep it private.',
-            guideLabel: 'Kite Connect login guide',
-            guideUrl: 'https://kite.trade/docs/connect/v3/user/'
-          }
-        ];
-      case 'DHAN_CONSENT':
-        return [
-          {
-            label: 'Client ID',
-            inputType: 'text',
-            guidance: 'Identifies the Dhan account that will authorize this API app.',
-            howToGet: 'Find your client ID in your Dhan profile; use the same account as the API app.',
-            guideLabel: 'Dhan authentication guide',
-            guideUrl: 'https://dhanhq.co/docs/v2/authentication/'
-          },
-          {
-            label: 'API key',
-            inputType: 'text',
-            guidance: 'Identifies the account-specific Dhan API app during consent creation.',
-            howToGet: 'In Dhan Web, open My Profile → Access DhanHQ APIs → API key.',
-            guideLabel: 'Dhan authentication guide',
-            guideUrl: 'https://dhanhq.co/docs/v2/authentication/'
-          },
-          {
-            label: 'API secret',
-            inputType: 'password',
-            guidance: "Proves the Dhan API app's identity when consent is exchanged for a token.",
-            howToGet: 'Copy the API secret generated with that API key; keep it private.',
-            guideLabel: 'Dhan authentication guide',
-            guideUrl: 'https://dhanhq.co/docs/v2/authentication/'
-          }
-        ];
-      case 'ANGEL_ONE_CREDENTIAL_TOTP':
-        return [
-          {
-            label: 'API key',
-            inputType: 'text',
-            guidance: 'Identifies the SmartAPI application used to request broker data.',
-            howToGet: 'Create or view an API key in your SmartAPI account.',
-            guideLabel: 'Angel One SmartAPI',
-            guideUrl: 'https://smartapi.angelone.in/'
-          },
-          {
-            label: 'Client ID',
-            inputType: 'text',
-            guidance: 'Identifies your Angel One trading account for sign-in.',
-            howToGet: 'Use the client ID shown in your Angel One account profile.',
-            guideLabel: 'Angel One account',
-            guideUrl: 'https://www.angelone.in/'
-          },
-          {
-            label: 'Password',
-            inputType: 'password',
-            guidance: 'Authenticates your Angel One account for this broker session.',
-            howToGet: 'Enter your Angel One account password; it is cleared after sign-in.',
-            guideLabel: 'Angel One account',
-            guideUrl: 'https://www.angelone.in/'
-          },
-          {
-            label: 'TOTP secret',
-            inputType: 'password',
-            guidance: 'Generates the time-based one-time code required for SmartAPI sign-in.',
-            howToGet: 'Use the authenticator secret from your Angel One TOTP setup, not a current 6-digit code.',
-            guideLabel: 'Angel One support',
-            guideUrl: 'https://www.angelone.in/support'
-          }
-        ];
-      case 'CUSTOM_OPERATOR_CONFIG':
-        return [{
-          label: 'Custom broker bearer token',
-          inputType: 'password',
-          guidance: 'Custom broker tokens are not accepted by this page.',
-          howToGet: 'Token entry and custom broker connections are unavailable here.',
-          guideLabel: '',
-          guideUrl: ''
-        }];
+  brokerCredentialSetup(broker: BrokerDescriptor): {
+    definition: BrokerConfigurationDefinition;
+    form: FormRecord<FormControl<string>>;
+  } | null {
+    if (broker.id === 'CUSTOM' || broker.configurationSaved) {
+      return null;
     }
+
+    return {
+      definition: BROKER_CONFIGURATION_DEFINITIONS[broker.id],
+      form: this.brokerCredentialForms[broker.id]
+    };
+  }
+
+  canSaveBrokerCredentials(broker: BrokerDescriptor): boolean {
+    if (broker.id === 'CUSTOM' || broker.configurationSaved) {
+      return false;
+    }
+    return this.authenticatedStorageScopeKey() === 'local'
+      && this.brokerStorageConsent()
+      && !this.brokerConsentLoading()
+      && broker.credentialStorageAvailable
+      && this.brokerCredentialForms[broker.id].valid
+      && this.brokerCredentialSaving() === null;
+  }
+
+  isBrokerCredentialVisible(brokerId: BrokerId, fieldName: string): boolean {
+    return this.visibleBrokerCredentialFields().has(
+      `${brokerId}.${fieldName}`
+    );
+  }
+
+  toggleBrokerCredentialVisibility(brokerId: BrokerId, fieldName: string): void {
+    const key = `${brokerId}.${fieldName}`;
+    const visibleFields = new Set(this.visibleBrokerCredentialFields());
+    if (visibleFields.has(key)) {
+      visibleFields.delete(key);
+    } else {
+      visibleFields.add(key);
+    }
+    this.visibleBrokerCredentialFields.set(visibleFields);
   }
 
   onTabKeydown(event: KeyboardEvent): void {
@@ -1420,15 +1637,33 @@ export class DashboardComponent implements OnInit {
   }
 
   brokerConnectionGuidance(broker: BrokerDescriptor): string {
+    if (!broker.configurationSaved) {
+      if (!broker.credentialStorageAvailable) {
+        return 'Encrypted broker credential storage is unavailable. Credentials cannot be saved or sent.';
+      }
+      if (!this.brokerStorageConsent()) {
+        return `Grant explicit encrypted-storage consent in User Settings, then enter ${broker.displayName} credentials below.`;
+      }
+      return `Enter the required ${broker.displayName} credentials below and save them in the encrypted local vault before connecting.`;
+    }
+    if (!broker.authorizationAvailable) {
+      return `The backend OAuth configuration for ${broker.displayName} is incomplete. Check the registered callback URL in User Settings.`;
+    }
+    if (!this.brokerStorageConsent()) {
+      return 'Grant explicit consent to encrypted broker credential storage in User Settings before connecting.';
+    }
+    if (broker.connectionStatus === 'EXPIRED' || broker.connectionStatus === 'ERROR') {
+      return `${broker.displayName} needs to be reauthorized. Continue through the broker's secure sign-in page.`;
+    }
     switch (broker.authMethod) {
       case 'UPSTOX_OAUTH2':
-        return 'Start Upstox authorization from the Brokers page. This dashboard does not initiate provider redirects.';
+        return 'Continue to Upstox secure sign-in. Broker credentials and tokens are handled by the backend.';
       case 'ZERODHA_REQUEST_TOKEN':
-        return 'Start Zerodha authorization from the Brokers page. This dashboard does not initiate provider redirects.';
+        return 'Continue to Zerodha secure sign-in. Broker credentials and tokens are handled by the backend.';
       case 'DHAN_CONSENT':
-        return 'Start Dhan consent authorization from the Brokers page. This dashboard does not initiate provider redirects.';
+        return 'Continue to Dhan secure consent. Broker credentials and tokens are handled by the backend.';
       case 'ANGEL_ONE_CREDENTIAL_TOTP':
-        return 'Angel One credential and TOTP sign-in are disabled in this environment. This page will not collect credentials.';
+        return 'Angel One credential and TOTP sign-in are not supported by this OAuth connection action.';
       case 'CUSTOM_OPERATOR_CONFIG':
         return 'Custom broker connections are disabled in this environment. This page does not accept operator credentials.';
     }
@@ -1436,7 +1671,8 @@ export class DashboardComponent implements OnInit {
 
   brokerConnectButtonLabel(broker: BrokerDescriptor): string {
     const arrow = broker.id === 'ANGEL_ONE' || broker.id === 'DHAN' ? ' →' : '';
-    return `Connect with ${broker.displayName}${arrow}`;
+    const action = broker.connectionStatus === 'EXPIRED' ? 'Reconnect' : 'Connect';
+    return `${action} with ${broker.displayName}${arrow}`;
   }
 
   private updateColumnFilter(

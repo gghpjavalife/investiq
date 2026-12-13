@@ -40,6 +40,7 @@ final class LocalEncryptedBrokerCredentialVault implements BrokerCredentialVault
         DataSource dataSource = createDataSource(absolutePath);
         this.jdbc = new JdbcTemplate(dataSource);
         initializeSchema(dataSource);
+        verifyStoredCredentialRecords();
     }
 
     @Override
@@ -280,6 +281,30 @@ final class LocalEncryptedBrokerCredentialVault implements BrokerCredentialVault
                 "The isolated local credential vault database could not be initialized."
             );
         }
+    }
+
+    private void verifyStoredCredentialRecords() {
+        jdbc.query(
+            """
+                SELECT owner_id, broker_id, nonce, ciphertext, expires_at
+                FROM broker_credentials
+                """,
+            result -> {
+                long expiryMillis = result.getLong("expires_at");
+                if (result.wasNull()) {
+                    expiryMillis = -1L;
+                }
+                try (BrokerSecret ignored = cipher.decrypt(
+                    result.getString("owner_id"),
+                    result.getString("broker_id"),
+                    result.getBytes("nonce"),
+                    result.getBytes("ciphertext"),
+                    expiryMillis
+                )) {
+                    // Authentication at startup prevents an incorrect key from appearing usable.
+                }
+            }
+        );
     }
 
     private int pragmaInt(Statement statement, String pragma) throws SQLException {

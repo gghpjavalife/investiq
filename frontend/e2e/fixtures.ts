@@ -6,8 +6,11 @@ import {
   test as base
 } from '@playwright/test';
 
-const backendUrl = 'http://127.0.0.1:8080';
-const frontendOrigin = 'http://127.0.0.1:4200';
+const backendPort = process.env.INVESTIQ_E2E_BFF_PORT ?? '8180';
+const frontendPort = process.env.INVESTIQ_E2E_FRONTEND_PORT ?? '4300';
+const appApiOrigin = 'http://127.0.0.1:8080';
+const backendUrl = `http://127.0.0.1:${backendPort}`;
+const frontendOrigin = `http://127.0.0.1:${frontendPort}`;
 
 export const test = base.extend<{ browserRequestUrls: string[] }>({
   browserRequestUrls: async ({ page }, use) => {
@@ -37,6 +40,12 @@ export const test = base.extend<{ browserRequestUrls: string[] }>({
       const url = new URL(route.request().url());
       if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1') {
         await route.abort();
+        return;
+      }
+      if (url.origin === appApiOrigin) {
+        const target = new URL(url);
+        target.port = backendPort;
+        await route.continue({ url: target.toString() });
         return;
       }
       await route.fallback();
@@ -195,3 +204,18 @@ export async function assertNoBrowserTokenExposure(
 
 export const backendBaseUrl = backendUrl;
 export const appOrigin = frontendOrigin;
+
+export async function routeApplicationApiToLocalBackend(page: Page): Promise<void> {
+  const localBackendPort =
+    process.env.INVESTIQ_E2E_LOCAL_BACKEND_PORT ?? '8181';
+  await page.route(
+    url => url.hostname === '127.0.0.1'
+      && url.port === '8080'
+      && url.pathname.startsWith('/api/'),
+    async route => {
+      const target = new URL(route.request().url());
+      target.port = localBackendPort;
+      await route.continue({ url: target.toString() });
+    }
+  );
+}

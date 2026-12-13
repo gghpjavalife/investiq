@@ -66,6 +66,77 @@ app-dashboard .portfolio-metric mat-card-content {
   font-weight: 750;
 }
 
+app-dashboard .broker-credential-setup {
+  display: grid;
+  gap: 0.65rem;
+  margin: 0.9rem 0;
+  padding: 0.85rem;
+  border: 1px solid rgb(201 162 39 / 38%);
+  border-radius: 0.55rem;
+  background: rgb(16 24 39 / 72%);
+}
+
+app-dashboard .broker-credential-setup h2 {
+  margin: 0;
+  color: #f2c94c;
+  font-size: 0.95rem;
+}
+
+app-dashboard .broker-credential-setup p {
+  margin: 0;
+  color: #b5bfce;
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+app-dashboard .broker-credential-setup a {
+  width: fit-content;
+  color: #f2c94c;
+  font-size: 0.78rem;
+}
+
+app-dashboard .broker-credential-setup form {
+  display: grid;
+  gap: 0.7rem;
+}
+
+app-dashboard .broker-credential-input {
+  display: flex;
+  min-width: 0;
+  gap: 0.45rem;
+}
+
+app-dashboard .broker-credential-setup .broker-credential-field input {
+  flex: 1;
+  min-width: 0;
+}
+
+app-dashboard .broker-credential-field small {
+  color: #b5bfce;
+  font-size: 0.72rem;
+  font-weight: 400;
+  line-height: 1.4;
+}
+
+app-dashboard .broker-credential-field .broker-field-error {
+  color: #fca5a5;
+}
+
+app-dashboard .credential-visibility-toggle {
+  min-width: 3.25rem;
+  border: 1px solid rgb(201 162 39 / 38%);
+  border-radius: 0.45rem;
+  background: #101827;
+  color: #f2c94c;
+  cursor: pointer;
+  font: inherit;
+}
+
+app-dashboard .credential-visibility-toggle:focus-visible {
+  outline: 2px solid #e6b800;
+  outline-offset: 2px;
+}
+
 @keyframes gghp-gold-pulse {
   0%, 100% {
     box-shadow: 0 0 0 0 rgb(230 184 0 / 50%);

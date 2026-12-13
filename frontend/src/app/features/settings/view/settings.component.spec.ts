@@ -206,6 +206,27 @@ describe('SettingsComponent', () => {
     expect(fixture.nativeElement.querySelector('#ai-panel')).not.toBeNull();
   });
 
+  it('renders all four supported broker configurations including Dhan', async () => {
+    const fixture = TestBed.createComponent(SettingsComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    fixture.detectChanges();
+
+    (fixture.nativeElement.querySelector('#brokers-tab') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    const brokerNames = Array.from(
+      page.querySelectorAll('.broker-expander summary')
+    ).map(summary => summary.textContent?.trim());
+    expect(brokerNames).toHaveLength(4);
+    expect(brokerNames.join(' ')).toContain('Upstox credentials');
+    expect(brokerNames.join(' ')).toContain('Zerodha credentials');
+    expect(brokerNames.join(' ')).toContain('Angel One credentials');
+    expect(brokerNames.join(' ')).toContain('Dhan credentials');
+  });
+
   it('validates optional contact fields and saves approved profiles only through the vault API', async () => {
     storage.savePreferences.mockResolvedValue('application-preferences');
     profileApi.save.mockReturnValue(of({

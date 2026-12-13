@@ -2,24 +2,17 @@ import {
   backendBaseUrl,
   expect,
   readBrowserStorage,
+  routeApplicationApiToLocalBackend,
   test
 } from './fixtures';
 
-const localBackendUrl = 'http://127.0.0.1:8081';
+const localBackendPort = process.env.INVESTIQ_E2E_LOCAL_BACKEND_PORT ?? '8181';
+const localBackendUrl = `http://127.0.0.1:${localBackendPort}`;
 
 test('keeps local no-login access loopback-bound and isolated from shared mode', async ({
   page
 }) => {
-  await page.route(
-    url => url.hostname === '127.0.0.1'
-      && url.port === '8080'
-      && url.pathname.startsWith('/api/'),
-    async route => {
-      const target = new URL(route.request().url());
-      target.port = '8081';
-      await route.continue({ url: target.toString() });
-    }
-  );
+  await routeApplicationApiToLocalBackend(page);
 
   await page.goto('/');
   await expect(page.locator('.auth-status')).toHaveText('Local access active');
@@ -53,7 +46,8 @@ test('keeps local no-login access loopback-bound and isolated from shared mode',
     {
       headers: {
         Host: 'untrusted.example',
-        Origin: 'http://127.0.0.1:4200'
+        Origin: process.env.INVESTIQ_E2E_FRONTEND_ORIGIN
+          ?? `http://127.0.0.1:${process.env.INVESTIQ_E2E_FRONTEND_PORT ?? '4300'}`
       }
     }
   );
@@ -66,11 +60,12 @@ test('keeps local no-login access loopback-bound and isolated from shared mode',
 
   await page.goto('/settings');
   await page.getByRole('checkbox', {
-    name: 'Email alerts (preference only; delivery disabled)'
+    name: 'I explicitly consent to save my private/confidential fields encrypted for future sessions.'
   }).click();
-  await page.getByRole('button', { name: 'Save preferences' }).click();
-  await expect(page.getByText('Preferences saved in this browser.')).toBeVisible();
+  await page.getByRole('button', { name: 'Save user settings' }).click();
+  await expect(page.getByRole('button', { name: 'OK' })).toBeVisible();
+  await page.getByRole('button', { name: 'OK' }).click();
   const storage = await readBrowserStorage(page);
   expect(storage.databaseNames).toEqual(['investiq-local']);
-  expect(storage.databaseValues).toContain('"emailAlertsEnabled":true');
+  expect(storage.databaseValues).toContain('"brokerCredentialStorageConsent":true');
 });

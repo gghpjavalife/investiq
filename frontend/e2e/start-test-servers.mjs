@@ -1,5 +1,8 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -8,6 +11,13 @@ const repositoryRoot = path.resolve(frontendDirectory, '../..');
 const backendDirectory = path.join(repositoryRoot, 'backend', 'investiq-backend');
 const targetDirectory = path.join(backendDirectory, 'target');
 const classpathFile = path.join(targetDirectory, 'test-classpath.txt');
+const frontendPort = process.env.INVESTIQ_E2E_FRONTEND_PORT ?? '4300';
+const bffPort = process.env.INVESTIQ_E2E_BFF_PORT ?? '8180';
+const localBackendPort = process.env.INVESTIQ_E2E_LOCAL_BACKEND_PORT ?? '8181';
+const providerPort = process.env.INVESTIQ_E2E_PROVIDER_PORT ?? '8182';
+const frontendOrigin = `http://127.0.0.1:${frontendPort}`;
+const localBackendOrigin = `http://127.0.0.1:${localBackendPort}`;
+const providerOrigin = `http://127.0.0.1:${providerPort}`;
 const mavenCandidates = [
   process.env.MAVEN_CMD,
   'C:\\Tools\\apache-maven-3.9.11\\bin\\mvn.cmd',
@@ -51,26 +61,155 @@ const classpath = [
   dependencyClasspath
 ].join(path.delimiter);
 const javaCommand = process.env.JAVA_CMD ?? 'java';
+const isolatedStateDirectory = mkdtempSync(path.join(tmpdir(), 'investiq-e2e-'));
+const vaultDatabasePath = path.join(isolatedStateDirectory, 'broker-vault.sqlite3');
+const vaultKeyFilePath = path.join(
+  isolatedStateDirectory,
+  'vault-key',
+  'broker-vault.key'
+);
+const vaultKey = randomBytes(32).toString('base64');
+const testEnvironment = { ...process.env };
+for (const name of [
+  'INVESTIQ_BROKER_VAULT_ENABLED',
+  'INVESTIQ_BROKER_VAULT_DATABASE_PATH',
+  'INVESTIQ_BROKER_VAULT_KEY_BASE64',
+  'INVESTIQ_BROKER_OAUTH_FRONTEND_RETURN_URI',
+  'INVESTIQ_UPSTOX_CLIENT_ID',
+  'INVESTIQ_UPSTOX_CLIENT_SECRET',
+  'INVESTIQ_UPSTOX_REDIRECT_URI',
+  'INVESTIQ_ZERODHA_CLIENT_ID',
+  'INVESTIQ_ZERODHA_CLIENT_SECRET',
+  'INVESTIQ_ZERODHA_REDIRECT_URI',
+  'INVESTIQ_DHAN_CLIENT_ID',
+  'INVESTIQ_DHAN_APP_ID',
+  'INVESTIQ_DHAN_APP_SECRET',
+  'INVESTIQ_DHAN_REDIRECT_URI',
+  'GEMINI_API_KEY',
+  'OPENAI_API_KEY',
+  'ANTHROPIC_API_KEY'
+]) {
+  delete testEnvironment[name];
+}
+const mockProvider = createServer(async (request, response) => {
+  const url = new URL(request.url ?? '/', providerOrigin);
+  response.setHeader('Cache-Control', 'no-store');
+  if (request.method === 'GET' && url.pathname === '/authorize') {
+    const redirectUri = url.searchParams.get('redirect_uri');
+    const state = url.searchParams.get('state');
+    if (!redirectUri || !state) {
+      response.writeHead(400).end('Missing test authorization parameters.');
+      return;
+    }
+    const callback = new URL(redirectUri);
+    callback.searchParams.set('code', 'e2e-synthetic-authorization-code');
+    callback.searchParams.set('state', state);
+    response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(
+      `<main><h1>Test-only broker authorization</h1>
+      <p>No live broker sign-in or account was used.</p>
+      <a href="${callback.toString().replaceAll('&', '&amp;')}">
+        Authorize the synthetic test account
+      </a></main>`
+    );
+    return;
+  }
+  if (request.method === 'POST' && url.pathname === '/token') {
+    let body = '';
+    for await (const chunk of request) {
+      body += chunk.toString();
+    }
+    const form = new URLSearchParams(body);
+    if (
+      form.get('code') !== 'e2e-synthetic-authorization-code'
+      || form.get('client_id') !== 'e2e-synthetic-client'
+      || form.get('client_secret') !== 'e2e-synthetic-secret'
+    ) {
+      response.writeHead(400).end();
+      return;
+    }
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+      access_token: 'e2e-synthetic-access-token',
+      refresh_token: 'e2e-synthetic-refresh-token',
+      expires_in: 3600
+    }));
+    return;
+  }
+  if (request.method === 'GET' && url.pathname === '/v2/user/get-funds-and-margin') {
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end(
+      JSON.stringify({ data: { equity: { available_margin: 1250 } } })
+    );
+    return;
+  }
+  if (request.method === 'GET' && url.pathname === '/v2/portfolio/short-term-positions') {
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end(
+      JSON.stringify({ data: [] })
+    );
+    return;
+  }
+  if (request.method === 'GET' && url.pathname === '/v2/portfolio/long-term-holdings') {
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+      data: [{
+        trading_symbol: 'E2E',
+        instrument_token: 'NSE_EQ|INE000A01000',
+        quantity: 2,
+        average_price: 100,
+        last_price: 100
+      }]
+    }));
+    return;
+  }
+  if (request.method === 'GET' && url.pathname === '/v2/market-quote/ltp') {
+    const key = url.searchParams.get('instrument_key') ?? '';
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end(
+      JSON.stringify({ data: { [key]: { last_price: 110 } } })
+    );
+    return;
+  }
+  response.writeHead(404).end();
+});
+await new Promise((resolve, reject) => {
+  mockProvider.once('error', reject);
+  mockProvider.listen(Number(providerPort), '127.0.0.1', resolve);
+});
+console.log(`Loopback mock broker provider: ${providerOrigin}`);
+const localBackendEnvironment = {
+  ...testEnvironment,
+  INVESTIQ_BROKER_VAULT_ENABLED: 'true',
+  INVESTIQ_BROKER_VAULT_DATABASE_PATH: vaultDatabasePath,
+  INVESTIQ_BROKER_VAULT_KEY_BASE64: vaultKey
+};
 const children = [
   spawn(javaCommand, [
+    `-Dinvestiq.e2e.bff-port=${bffPort}`,
+    `-Dinvestiq.e2e.frontend-port=${frontendPort}`,
     '-cp',
     classpath,
     'com.investiq.security.MockBffTestApplication'
   ], {
     cwd: backendDirectory,
-    stdio: 'inherit'
+    stdio: 'inherit',
+    env: testEnvironment
   }),
   spawn(javaCommand, [
+    `-Dinvestiq.brokers.vault.key-file=${vaultKeyFilePath}`,
     '-cp',
     classpath,
     'com.investiq.InvestiqBackendApplication',
     '--spring.profiles.active=local',
     '--server.address=127.0.0.1',
-    '--server.port=8081',
-    '--investiq.scheduling.enabled=false'
+    `--server.port=${localBackendPort}`,
+    '--investiq.scheduling.enabled=false',
+    `--investiq.security.allowed-origins[0]=${frontendOrigin}`,
+    `--investiq.security.allowed-origins[1]=http://localhost:${frontendPort}`,
+    `--investiq.brokers.oauth.frontend-return-uri=${frontendOrigin}/dashboard`,
+    `--investiq.brokers.oauth.upstox.redirect-uri=${localBackendOrigin}/api/v1/brokers/UPSTOX/oauth/callback`,
+    `--investiq.brokers.oauth.upstox.authorization-uri=${providerOrigin}/authorize`,
+    `--investiq.brokers.oauth.upstox.token-uri=${providerOrigin}/token`,
+    `--investiq.brokers.oauth.upstox.api-base-uri=${providerOrigin}/v2`
   ], {
     cwd: backendDirectory,
-    stdio: 'inherit'
+    stdio: 'inherit',
+    env: localBackendEnvironment
   })
 ];
 
@@ -89,6 +228,8 @@ function stopChildren(exitCode = 0) {
     }
   }
   if (pendingChildren <= 0) {
+    mockProvider.close();
+    rmSync(isolatedStateDirectory, { recursive: true, force: true });
     process.exit();
   }
 }
@@ -100,6 +241,8 @@ for (const child of children) {
     if (!stopping) {
       stopChildren(code ?? 1);
     } else if (pendingChildren <= 0) {
+      mockProvider.close();
+      rmSync(isolatedStateDirectory, { recursive: true, force: true });
       process.exit();
     }
   });
@@ -108,12 +251,12 @@ for (const child of children) {
 process.on('SIGINT', () => stopChildren(0));
 process.on('SIGTERM', () => stopChildren(0));
 
-async function waitForServer(url, expectedStatus) {
+async function waitForServer(url, expectedStatus, headers = {}) {
   const deadline = Date.now() + 90_000;
   let lastError;
   while (Date.now() < deadline) {
     try {
-      const response = await fetch(url);
+      const response = await fetch(url, { headers });
       if (response.status === expectedStatus) {
         return;
       }
@@ -128,8 +271,16 @@ async function waitForServer(url, expectedStatus) {
 
 try {
   await Promise.all([
-    waitForServer('http://127.0.0.1:8080/api/v1/auth/session', 200),
-    waitForServer('http://127.0.0.1:8081/api/v1/auth/session', 401)
+    waitForServer(
+      `http://127.0.0.1:${bffPort}/api/v1/auth/session`,
+      200,
+      { Origin: frontendOrigin }
+    ),
+    waitForServer(
+      `${localBackendOrigin}/api/v1/auth/session`,
+      200,
+      { Origin: frontendOrigin }
+    )
   ]);
 } catch (error) {
   console.error(error);

@@ -1,4 +1,8 @@
 <main class="dashboard" [attr.data-presentation-state]="presentationState()">
+  @if (brokerCallbackMessage(); as callbackMessage) {
+    <p class="credential-status" role="status">{{ callbackMessage }}</p>
+  }
+
   @if (presentationState() === 'loading') {
     <app-loading [visible]="true" />
   }
@@ -7,8 +11,8 @@
     <section class="account-context disconnected-state" aria-label="Broker connection">
       <p class="portfolio-guidance">
         Connect a broker to load your portfolio, cash balance, and supported holdings.
-        Open the Brokers page to authorize a supported provider. This page never
-        accepts credentials or starts provider authorization.
+        Select a broker below. Missing credentials can be configured here or in
+        <a routerLink="/settings">User Settings</a>.
       </p>
 
       <app-loading [visible]="brokersLoading()" />
@@ -16,7 +20,7 @@
 
       @if (!brokersLoading() && !brokersError() && brokers().length === 0) {
         <p class="broker-empty" role="status">
-          No supported broker configuration is available. Open the Brokers page
+          No supported broker configuration is available. Open User Settings
           to review the available connections.
         </p>
       }
@@ -63,54 +67,112 @@
           <p class="credential-status" role="status">
             {{ broker.configurationSaved
               ? 'Broker configuration is saved in the encrypted local vault.'
-              : 'No broker-specific configuration is saved in User Settings.' }}
+              : 'No broker-specific configuration is saved yet.' }}
             <a routerLink="/settings">Manage broker configuration</a>
           </p>
 
-          @if (shouldShowBrokerCredentialFields(broker)) {
-            <div class="broker-credential-form" aria-label="Broker credential requirements">
-              @for (field of brokerCredentialFields(broker); track field.label; let fieldIndex = $index) {
-                <div class="broker-credential-field">
-                  <label [for]="'portfolio-credential-' + broker.id + '-' + fieldIndex">
-                    {{ field.label }}
-                  </label>
-                  <input
-                    [id]="'portfolio-credential-' + broker.id + '-' + fieldIndex"
-                    [type]="field.inputType"
-                    disabled
-                    placeholder="Unavailable in this environment"
-                  />
-                  <details class="credential-field-help">
-                    <summary>Why this field is needed and how to get it</summary>
-                    <p><strong>Why you need this</strong> {{ field.guidance }}</p>
-                    <p><strong>How to get it</strong> {{ field.howToGet }}</p>
-                    @if (field.guideUrl) {
-                      <a [href]="field.guideUrl" target="_blank" rel="noopener noreferrer">
-                        {{ field.guideLabel }} ↗
-                      </a>
+          @if (brokerCredentialSetup(broker); as setup) {
+            <section class="broker-credential-setup" [attr.aria-label]="broker.displayName + ' credentials'">
+              <h2>Configure {{ broker.displayName }}</h2>
+              <p>
+                Credentials are sent only to the local backend and stored encrypted
+                after you grant consent in User Settings.
+              </p>
+              <p class="credential-vault-status" role="status">
+                {{ broker.credentialStorageAvailable
+                  ? 'Encrypted local credential storage is available.'
+                  : 'Encrypted local credential storage is unavailable. Credentials cannot be saved.' }}
+              </p>
+              <a [href]="setup.definition.guide" target="_blank" rel="noopener noreferrer">
+                {{ broker.displayName }} authentication guide ↗
+              </a>
+
+              <form
+                [formGroup]="setup.form"
+                (ngSubmit)="saveSelectedBrokerConfiguration(broker)"
+                novalidate
+              >
+                @for (field of setup.definition.fields; track field.name) {
+                  <div class="broker-credential-field">
+                    <label [for]="'portfolio-' + broker.id.toLowerCase() + '-' + field.name">
+                      {{ field.label }}
+                    </label>
+                    <div class="broker-credential-input">
+                      <input
+                        [id]="'portfolio-' + broker.id.toLowerCase() + '-' + field.name"
+                        [type]="field.secret && !isBrokerCredentialVisible(broker.id, field.name)
+                          ? 'password'
+                          : 'text'"
+                        [formControlName]="field.name"
+                        [attr.maxlength]="brokerCredentialMaximumLength"
+                        [attr.autocomplete]="field.secret ? 'new-password' : 'off'"
+                        [attr.aria-describedby]="'portfolio-help-' + broker.id.toLowerCase() + '-' + field.name"
+                        required
+                      />
+                      @if (field.secret) {
+                        <button
+                          class="credential-visibility-toggle"
+                          type="button"
+                          [attr.aria-label]="(isBrokerCredentialVisible(broker.id, field.name) ? 'Hide ' : 'Show ')
+                            + broker.displayName + ' ' + field.label"
+                          (click)="toggleBrokerCredentialVisibility(broker.id, field.name)"
+                        >
+                          {{ isBrokerCredentialVisible(broker.id, field.name) ? 'Hide' : 'Show' }}
+                        </button>
+                      }
+                    </div>
+                    <small [id]="'portfolio-help-' + broker.id.toLowerCase() + '-' + field.name">
+                      {{ field.help }}
+                    </small>
+                    @if (setup.form.get(field.name)?.touched
+                      && setup.form.get(field.name)?.invalid) {
+                      <small class="broker-field-error" role="alert">
+                        Enter a non-empty value up to {{ brokerCredentialMaximumLength }} characters
+                        without control characters.
+                      </small>
                     }
-                  </details>
-                </div>
-              }
-            </div>
-            <p class="credential-safety-note" role="note">
-              Credential entry is disabled on this page. Use the Brokers page for
-              supported OAuth connections; these blank controls do not accept or retain values.
-            </p>
+                  </div>
+                }
+
+                <button
+                  mat-flat-button
+                  color="primary"
+                  type="submit"
+                  [disabled]="!canSaveBrokerCredentials(broker)"
+                >
+                  {{ brokerCredentialSaving() === broker.id ? 'Saving...' : 'Save in encrypted vault' }}
+                </button>
+              </form>
+            </section>
+          }
+          @if (brokerCredentialError(); as credentialError) {
+            <p class="broker-consent-error" role="alert">{{ credentialError }}</p>
+          }
+          @if (brokerCredentialMessage(); as credentialMessage) {
+            <p class="credential-status" role="status">{{ credentialMessage }}</p>
           }
 
           <button
             mat-flat-button
             color="primary"
+            class="broker-connect-button"
             type="button"
-            disabled
-            aria-describedby="broker-auth-guidance"
+            [disabled]="!canConnectSelectedBroker()"
+            [attr.aria-describedby]="brokerConsentError()
+              ? 'broker-auth-guidance broker-consent-error'
+              : 'broker-auth-guidance'"
+            (click)="connectSelectedBroker()"
           >
             {{ brokerConnectButtonLabel(broker) }}
           </button>
           <p id="broker-auth-guidance" class="oauth-guidance">
             {{ brokerConnectionGuidance(broker) }}
           </p>
+          @if (brokerConsentError(); as consentError) {
+            <p id="broker-consent-error" class="broker-consent-error" role="alert">
+              {{ consentError }}
+            </p>
+          }
         </div>
       }
     </section>

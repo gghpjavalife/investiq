@@ -17,10 +17,32 @@ class BrokerCredentialVaultConfiguration {
         name = "investiq.brokers.vault.enabled",
         havingValue = "true"
     )
-    AesGcmCredentialCipher brokerCredentialCipher(
+    LocalBrokerCredentialVaultKeyStore localBrokerCredentialVaultKeyStore(
+        @Value("${investiq.brokers.vault.key-file}") Path keyFile,
+        @Value("${investiq.brokers.vault.database-path}") Path databasePath,
         @Value("${investiq.brokers.vault.key-base64:}") String keyBase64
     ) {
-        return new AesGcmCredentialCipher(keyBase64, new SecureRandom());
+        return new LocalBrokerCredentialVaultKeyStore(
+            keyFile,
+            databasePath,
+            keyBase64,
+            new SecureRandom()
+        );
+    }
+
+    @Bean
+    @Profile("local")
+    @ConditionalOnProperty(
+        name = "investiq.brokers.vault.enabled",
+        havingValue = "true"
+    )
+    AesGcmCredentialCipher brokerCredentialCipher(
+        LocalBrokerCredentialVaultKeyStore keyStore
+    ) {
+        return new AesGcmCredentialCipher(
+            keyStore.loadOrCreateKeyBase64(),
+            new SecureRandom()
+        );
     }
 
     @Bean

@@ -56,13 +56,6 @@
   outline-offset: 2px;
 }
 
-.broker-credential-form {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 0.65rem;
-  margin: 0.85rem 0 0.35rem;
-}
-
 .broker-credential-field {
   display: grid;
   min-width: 0;
@@ -78,7 +71,7 @@
   border: 1px solid rgb(201 162 39 / 38%);
   border-radius: 0.45rem;
   background: #101827;
-  color: #b5bfce;
+  color: #e6eaf2;
   font: inherit;
   opacity: 1;
 }
@@ -87,7 +80,6 @@
   cursor: not-allowed;
 }
 
-.broker-credential-field small,
 .credential-safety-note,
 .sync-status {
   color: #b5bfce;
@@ -96,24 +88,23 @@
   line-height: 1.45;
 }
 
-.credential-field-help {
-  color: #b5bfce;
-  font-size: 0.75rem;
-  font-weight: 400;
-}
-
-.credential-field-help summary {
-  width: fit-content;
-  color: #f2c94c;
-  cursor: pointer;
-}
-
-.credential-field-help a {
-  color: #f2c94c;
-}
-
 .credential-safety-note {
   margin: 0.5rem 0 0.8rem;
+}
+
+.portfolio-guidance a {
+  color: #f2c94c;
+}
+
+.broker-connect-button:not(:disabled) {
+  border: 1px solid #16a34a !important;
+  border-radius: 0.75rem !important;
+  background: linear-gradient(135deg, #22c55e, #15803d) !important;
+  color: #fff !important;
+}
+
+.broker-consent-error {
+  color: #fca5a5;
 }
 
 .broker-empty,

@@ -4,7 +4,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 @ConfigurationProperties(prefix = "investiq.brokers.oauth")
 public class BrokerOAuthProperties {
-    private String frontendReturnUri = "http://localhost:4200/brokers";
+    private String frontendReturnUri = "http://localhost:4200/dashboard";
     private final Upstox upstox = new Upstox();
     private final Zerodha zerodha = new Zerodha();
     private final Dhan dhan = new Dhan();
