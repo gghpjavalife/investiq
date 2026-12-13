@@ -88,57 +88,6 @@
   font-weight: 700;
 }
 
-.additional-navigation {
-  position: relative;
-  margin: 0 0 0.65rem auto;
-  color: #b5bfce;
-  font-size: 0.78rem;
-  text-align: right;
-}
-
-.additional-navigation summary {
-  display: inline-block;
-  cursor: pointer;
-  list-style: none;
-}
-
-.additional-navigation summary::-webkit-details-marker {
-  display: none;
-}
-
-.additional-navigation summary::after {
-  content: "⌄";
-  padding-left: 0.35rem;
-}
-
-.additional-navigation nav {
-  position: absolute;
-  z-index: 15;
-  top: calc(100% + 0.45rem);
-  right: 0;
-  display: grid;
-  min-width: 12rem;
-  padding: 0.35rem;
-  border: 1px solid rgb(201 162 39 / 55%);
-  border-radius: 0.65rem;
-  background: #101827;
-  box-shadow: 0 10px 24px rgb(0 0 0 / 35%);
-  text-align: left;
-}
-
-.additional-navigation a {
-  padding: 0.5rem 0.65rem;
-  border-radius: 0.35rem;
-  color: #e6eaf2;
-  text-decoration: none;
-}
-
-.additional-navigation a:hover,
-.additional-navigation a.active {
-  background: rgb(201 162 39 / 16%);
-  color: #f2c94c;
-}
-
 .workspace-panel {
   min-width: 0;
   padding: 1.2rem;

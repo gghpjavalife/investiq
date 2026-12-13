@@ -147,11 +147,16 @@ export function canInitiateBrokerConnection(
   broker: BrokerDescriptor,
   consentGranted: boolean
 ): boolean {
+  const canRetryConnection = [
+    'DISCONNECTED',
+    'EXPIRED',
+    'ERROR'
+  ].includes(broker.connectionStatus);
   return consentGranted
     && broker.configurationSaved
     && broker.credentialStorageAvailable
     && broker.authorizationAvailable
-    && broker.connectionStatus !== 'CONNECTED'
+    && canRetryConnection
     && broker.authMethod !== 'ANGEL_ONE_CREDENTIAL_TOTP'
     && broker.authMethod !== 'CUSTOM_OPERATOR_CONFIG';
 }
@@ -161,7 +166,15 @@ export interface BrokerConfigurationStatus {
   configured: boolean;
   credentialStorageAvailable: boolean;
   message: string;
+  callbackStatus: BrokerCallbackStatus;
+  callbackUrl: string | null;
 }
+
+export type BrokerCallbackStatus =
+  | 'AVAILABLE'
+  | 'MISSING'
+  | 'INVALID'
+  | 'NOT_APPLICABLE';
 
 export interface BrokerConnectionInitiation {
   broker: BrokerId;
@@ -184,6 +197,7 @@ export interface BrokerPortfolioSummary {
   returnPercentage: number;
   holdings: Array<{
     symbol: string;
+    exchange?: string | null;
     assetType?: 'Equity' | 'Trading' | 'Mutual fund';
     quantity: number;
     averageCost: number;
@@ -192,6 +206,34 @@ export interface BrokerPortfolioSummary {
     profitLoss: number;
     returnPercentage: number;
     allocationPercentage: number;
+    action?: string | null;
+    dailyChangePercentage?: number | null;
+    oneMonthChangePercentage?: number | null;
+    threeMonthChangePercentage?: number | null;
+    horizon?: string | null;
+    positiveChecks?: number | null;
+    gateReason?: string | null;
+    aiReview?: string | null;
+    fno?: boolean | null;
+    researchStatus?: string | null;
+    instrumentKey?: string | null;
+    researchBatchId?: string | null;
+    researchPublishedAt?: string | null;
+    researchUpdatedAt?: string | null;
+    relativeVolume?: number | null;
+    enrichment?: {
+      instrumentKey?: string | null;
+      action?: string | null;
+      dailyChangePercentage?: number | null;
+      oneMonthChangePercentage?: number | null;
+      threeMonthChangePercentage?: number | null;
+      horizon?: string | null;
+      positiveChecks?: number | null;
+      gateReason?: string | null;
+      aiReview?: string | null;
+      fno?: boolean | null;
+      researchStatus?: string | null;
+    } | null;
   }>;
 }
 
@@ -237,4 +279,6 @@ export interface BrokerSyncResponse {
   nextAutoRefreshAt: string;
   feedDiagnostics: Partial<Record<BrokerSyncFeed, BrokerSyncFeedDiagnostic>>;
   syncError?: string | null;
+  cashState?: 'VERIFIED' | 'STALE' | 'UNAVAILABLE';
+  staleCash?: number | null;
 }

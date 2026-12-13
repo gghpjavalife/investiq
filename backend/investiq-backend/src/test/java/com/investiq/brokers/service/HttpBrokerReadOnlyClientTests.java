@@ -65,19 +65,22 @@ class HttpBrokerReadOnlyClientTests {
         server.expect(requestTo("https://mock.upstox/v2/portfolio/long-term-holdings?api_version=2.0"))
             .andRespond(withSuccess(
                 """
-                    {"data":[{"trading_symbol":"ABC","instrument_token":"NSE_EQ|INE000A01000",
+                    {"data":[{"trading_symbol":"ABC","instrument_token":" nse_eq:ine000a01000 ",
                     "quantity":2,"average_price":10,"last_price":11}]}
                     """,
                 MediaType.APPLICATION_JSON
             ));
-        server.expect(requestTo(org.hamcrest.Matchers.hasToString(
-            org.hamcrest.Matchers.containsString(
-                "https://mock.upstox/v2/market-quote/ltp?instrument_key="
-            )
-        )))
+        server.expect(requestTo(
+            "https://mock.upstox/v3/market-quote/ltp?instrument_key=NSE_EQ%7CINE000A01000"
+        ))
+            .andExpect(method(HttpMethod.GET))
+            .andExpect(header("Authorization", "Bearer synthetic-access-token"))
+            .andExpect(header("Content-Type", "application/json"))
+            .andExpect(header("Accept", "application/json"))
             .andRespond(withSuccess(
                 """
-                    {"data":{"NSE_EQ|INE000A01000":{"last_price":12}}}
+                    {"data":{"NSE_EQ:ABC":{"last_price":12,
+                    "instrument_token":" nse_eq:ine000a01000 "}}}
                     """,
                 MediaType.APPLICATION_JSON
             ));
@@ -97,6 +100,8 @@ class HttpBrokerReadOnlyClientTests {
             .isEqualTo(BrokerSyncFeedStatus.SUCCESS);
         assertThat(result.feedDiagnostics().get(BrokerSyncFeed.MUTUAL_FUNDS).status())
             .isEqualTo(BrokerSyncFeedStatus.UNSUPPORTED);
+        assertThat(result.feedDiagnostics().get(BrokerSyncFeed.EQUITY).status())
+            .isEqualTo(BrokerSyncFeedStatus.SUCCESS);
         assertThat(token).containsOnly('\0');
         server.verify();
     }
@@ -213,7 +218,94 @@ class HttpBrokerReadOnlyClientTests {
             .isAfterOrEqualTo(result.feedDiagnostics().get(BrokerSyncFeed.CASH).attemptedAt());
         assertThat(result.feedDiagnostics().get(BrokerSyncFeed.EQUITY).status())
             .isEqualTo(BrokerSyncFeedStatus.SUCCESS);
+        assertThat(result.holdings()).isEqualTo(Map.of("data", List.of()));
         assertThat(result.positions()).isEqualTo(Map.of("data", List.of()));
+        assertThat(token).containsOnly('\0');
+        server.verify();
+    }
+
+    @Test
+    void upstoxHoldingsHttp400IsAnErrorAndReportsOnlySanitizedDiagnostics() {
+        properties.getUpstox().setApiBaseUri("https://mock.upstox/v2");
+        when(oauth.accessToken(owner, BrokerId.UPSTOX)).thenReturn(token);
+        server.expect(requestTo("https://mock.upstox/v2/user/get-funds-and-margin?api_version=2.0&segment=SEC"))
+            .andRespond(withSuccess("{\"data\":{\"equity\":{\"available_margin\":50}}}",
+                MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://mock.upstox/v2/portfolio/short-term-positions?api_version=2.0"))
+            .andRespond(withSuccess("{\"data\":[]}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://mock.upstox/v2/portfolio/long-term-holdings?api_version=2.0"))
+            .andExpect(method(HttpMethod.GET))
+            .andExpect(header("Content-Type", "application/json"))
+            .andRespond(withStatus(HttpStatus.BAD_REQUEST)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("{\"errors\":[{\"errorCode\":\"UDAPI100050\","
+                    + "\"message\":\"synthetic-sensitive-error-body\"}]}"));
+        server.expect(requestTo("https://mock.upstox/v2/user/profile?api_version=2.0"))
+            .andRespond(withSuccess(
+                "{\"data\":{\"user_name\":\"Synthetic user\",\"user_id\":\"synthetic-1\"}}",
+                MediaType.APPLICATION_JSON
+            ));
+
+        var result = client.fetch(owner, BrokerId.UPSTOX);
+        var diagnostic = result.feedDiagnostics().get(BrokerSyncFeed.EQUITY);
+
+        assertThat(result.holdings()).isNull();
+        assertThat(diagnostic.status()).isEqualTo(BrokerSyncFeedStatus.ERROR);
+        assertThat(diagnostic.httpStatus()).isEqualTo(400);
+        assertThat(diagnostic.message())
+            .contains("/v2/portfolio/long-term-holdings?api_version=2.0")
+            .contains("HTTP 400")
+            .contains("provider code: UDAPI100050")
+            .doesNotContain("synthetic-sensitive-error-body", "synthetic-access-token");
+        assertThat(token).containsOnly('\0');
+        server.verify();
+    }
+
+    @Test
+    void upstoxQuoteHttp400DoesNotExposeInstrumentKeysOrProviderBody() {
+        properties.getUpstox().setApiBaseUri("https://mock.upstox/v2");
+        when(oauth.accessToken(owner, BrokerId.UPSTOX)).thenReturn(token);
+        server.expect(requestTo("https://mock.upstox/v2/user/get-funds-and-margin?api_version=2.0&segment=SEC"))
+            .andRespond(withSuccess("{\"data\":{\"equity\":{\"available_margin\":50}}}",
+                MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://mock.upstox/v2/portfolio/short-term-positions?api_version=2.0"))
+            .andRespond(withSuccess("{\"data\":[]}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://mock.upstox/v2/portfolio/long-term-holdings?api_version=2.0"))
+            .andRespond(withSuccess(
+                "{\"data\":[{\"trading_symbol\":\"ABC\","
+                    + "\"instrument_token\":\"NSE_EQ|SYNTHETIC-INSTRUMENT\","
+                    + "\"quantity\":2,\"average_price\":10,\"last_price\":11}]}",
+                MediaType.APPLICATION_JSON
+            ));
+        server.expect(requestTo(org.hamcrest.Matchers.hasToString(
+            org.hamcrest.Matchers.containsString(
+                "https://mock.upstox/v3/market-quote/ltp?instrument_key="
+            )
+        )))
+            .andRespond(withStatus(HttpStatus.BAD_REQUEST)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("{\"errors\":[{\"errorCode\":\"UDAPI100051\","
+                    + "\"message\":\"synthetic-sensitive-error-body\"}]}"));
+        server.expect(requestTo("https://mock.upstox/v2/user/profile?api_version=2.0"))
+            .andRespond(withSuccess(
+                "{\"data\":{\"user_name\":\"Synthetic user\",\"user_id\":\"synthetic-1\"}}",
+                MediaType.APPLICATION_JSON
+            ));
+
+        var result = client.fetch(owner, BrokerId.UPSTOX);
+        var diagnostic = result.feedDiagnostics().get(BrokerSyncFeed.EQUITY);
+
+        assertThat(result.holdings()).isNull();
+        assertThat(diagnostic.status()).isEqualTo(BrokerSyncFeedStatus.ERROR);
+        assertThat(diagnostic.httpStatus()).isEqualTo(400);
+        assertThat(diagnostic.message())
+            .contains("/v3/market-quote/ltp", "HTTP 400", "provider code: UDAPI100051")
+            .doesNotContain("instrument_key", "SYNTHETIC-INSTRUMENT",
+                "synthetic-access-token", "synthetic-sensitive-error-body");
+        assertThat(result.feedDiagnostics().get(BrokerSyncFeed.CASH).status())
+            .isEqualTo(BrokerSyncFeedStatus.SUCCESS);
+        assertThat(result.feedDiagnostics().get(BrokerSyncFeed.TRADING).status())
+            .isEqualTo(BrokerSyncFeedStatus.SUCCESS);
         assertThat(token).containsOnly('\0');
         server.verify();
     }

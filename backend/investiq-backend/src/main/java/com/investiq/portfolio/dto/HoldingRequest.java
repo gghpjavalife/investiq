@@ -12,6 +12,8 @@ public record HoldingRequest(
     @Pattern(regexp = "Equity|Trading|Mutual fund") String assetType,
     @NotNull @Digits(integer = 18, fraction = 8) BigDecimal quantity,
     @NotNull @Digits(integer = 18, fraction = 8) BigDecimal averageCost,
-    @NotNull @Digits(integer = 18, fraction = 8) @DecimalMin("0.0") BigDecimal marketPrice
+    @NotNull @Digits(integer = 18, fraction = 8) @DecimalMin("0.0") BigDecimal marketPrice,
+    String exchange,
+    HoldingResearchRequest enrichment
 ) {
 }

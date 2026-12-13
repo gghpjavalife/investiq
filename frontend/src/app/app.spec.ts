@@ -177,7 +177,15 @@ describe('App', () => {
     expect(routeDestructions).toBe(2);
   });
 
-  it('provides the reference primary tabs and retains access to other routes', async () => {
+  it('shows only the reference shell navigation and omits the technical auth badge', async () => {
+    authenticationState.set({
+      authenticated: false,
+      displayName: null,
+      mode: 'oidc',
+      storageScope: null,
+      status: 'unauthenticated',
+      error: null
+    });
     const fixture = TestBed.createComponent(App);
     await fixture.whenStable();
     fixture.detectChanges();
@@ -196,21 +204,10 @@ describe('App', () => {
       '/watchlists-cart'
     ]);
 
-    const additionalLinks = Array.from(
-      compiled.querySelectorAll(
-        'nav[aria-label="Additional InvestIQ workspaces"] a'
-      )
-    ).map(link => link.getAttribute('href'));
-    expect(additionalLinks).toEqual([
-      '/portfolio',
-      '/trading',
-      '/risk',
-      '/brokers',
-      '/intelligence',
-      '/settings',
-      '/notifications',
-      '/market-data'
-    ]);
+    expect(compiled.querySelector('.additional-navigation')).toBeNull();
+    expect(compiled.querySelector('.auth-status')).toBeNull();
+    expect(compiled.querySelector('a.settings-link')).not.toBeNull();
+    expect(compiled.querySelector('button')?.textContent).toContain('Sign in');
   });
 
   it('shows the scoped cart count in the primary navigation', async () => {

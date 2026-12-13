@@ -5,9 +5,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.investiq.portfolio.model.HoldingResearchEnrichment;
 import com.investiq.portfolio.model.HoldingResearchIdentity;
 import com.investiq.portfolio.service.TursoResearchProperties;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.io.IOException;
+import java.net.ConnectException;
+import java.net.UnknownHostException;
 import java.net.URI;
+import java.net.http.HttpTimeoutException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -20,11 +25,20 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Repository;
 
 @Repository
 public class HttpTursoResearchRepository implements TursoResearchRepository {
+    private static final Logger LOGGER =
+        LoggerFactory.getLogger(HttpTursoResearchRepository.class);
+    private static final String ACTIVE_BATCH_QUERY = "active-batch";
+    private static final String SCANNER_FEATURES_QUERY = "scanner-features";
+    private static final String STOCK_ENRICHMENT_QUERY = "stock-enrichment";
+    private static final String AI_THESIS_QUERY = "ai-thesis";
+
     private final TursoResearchProperties properties;
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
@@ -64,8 +78,13 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
     public Map<String, HoldingResearchEnrichment> findForResearchIdentities(
         List<HoldingResearchIdentity> identities
     ) {
-        if (!isConfigured() || identities == null || identities.isEmpty()) {
+        if (identities == null || identities.isEmpty()) {
             return Map.of();
+        }
+        String configurationFailure = missingConfigurationCode();
+        if (configurationFailure != null) {
+            logFailure("MISSING_CONFIGURATION", null, ACTIVE_BATCH_QUERY, configurationFailure);
+            return failedLookups(identities);
         }
         List<HoldingResearchIdentity> normalized = identities.stream()
             .filter(value -> value != null && value.symbol() != null
@@ -85,6 +104,7 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
         }
         try {
             JsonNode meta = execute(
+                ACTIVE_BATCH_QUERY,
                 "SELECT active_batch_id, published_at_ist FROM equity_scanner_meta "
                     + "WHERE universe_key = ? LIMIT 1",
                 List.of("ALL_NSE_BSE")
@@ -92,6 +112,11 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
             String batchId = firstText(meta, "active_batch_id");
             String publishedAt = firstText(meta, "published_at_ist");
             if (batchId == null || batchId.isBlank()) {
+                LOGGER.info(
+                    "turso_research_lookup_result category=RESEARCH_RECORD_MISSING "
+                        + "httpStatus=200 queryId={} errorCode=NO_ACTIVE_BATCH",
+                    ACTIVE_BATCH_QUERY
+                );
                 return Map.of();
             }
             List<String> tickerSymbols = normalized.stream()
@@ -100,6 +125,7 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
                 .toList();
             String placeholders = String.join(",", tickerSymbols.stream().map(value -> "?").toList());
             JsonNode rows = execute(
+                SCANNER_FEATURES_QUERY,
                 "SELECT instrument_key, ticker, exchange, sector, is_fno, "
                     + "ltp, change_pct, adx_14, choppiness_14, piotroski_f, altman_z, "
                     + "promoter_pledge_pct, positive_checks, horizon_tag, "
@@ -141,19 +167,76 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
                     result.put(ticker.toUpperCase(Locale.ROOT), enrichment);
                 }
             }
+            if (result.isEmpty()) {
+                LOGGER.info(
+                    "turso_research_lookup_result category=RESEARCH_RECORD_MISSING "
+                        + "httpStatus=200 queryId={} errorCode=NO_MATCHING_RECORDS",
+                    SCANNER_FEATURES_QUERY
+                );
+            }
             return result;
+        } catch (TursoQueryFailure exception) {
+            logFailure(
+                exception.category(),
+                exception.httpStatus(),
+                exception.queryId(),
+                exception.errorCode()
+            );
+            return failedLookups(identities);
         } catch (Exception exception) {
-            return Map.of();
+            logFailure(
+                "INTERNAL_FAILURE",
+                null,
+                "research-lookup",
+                "UNEXPECTED_LOOKUP_ERROR"
+            );
+            return failedLookups(identities);
         }
     }
 
-    private boolean isConfigured() {
-        return properties.databaseUrl() != null && !properties.databaseUrl().isBlank()
-            && properties.authToken() != null && !properties.authToken().isBlank();
+    private String missingConfigurationCode() {
+        boolean missingUrl = properties.databaseUrl() == null
+            || properties.databaseUrl().isBlank();
+        boolean missingToken = properties.authToken() == null
+            || properties.authToken().isBlank();
+        if (missingUrl && missingToken) {
+            return "DATABASE_URL_AND_AUTH_TOKEN_MISSING";
+        }
+        if (missingUrl) {
+            return "DATABASE_URL_MISSING";
+        }
+        return missingToken ? "AUTH_TOKEN_MISSING" : null;
     }
 
-    private JsonNode execute(String sql, List<Object> args) throws Exception {
-        URI endpoint = tursoEndpoint(properties.databaseUrl());
+    private Map<String, HoldingResearchEnrichment> failedLookups(
+        List<HoldingResearchIdentity> identities
+    ) {
+        Map<String, HoldingResearchEnrichment> failed = new LinkedHashMap<>();
+        for (HoldingResearchIdentity identity : identities) {
+            if (identity != null && identity.symbol() != null) {
+                failed.put(
+                    identity.symbol().trim().toUpperCase(Locale.ROOT),
+                    HoldingResearchEnrichment.lookupFailed()
+                );
+            }
+        }
+        return failed;
+    }
+
+    private JsonNode execute(String queryId, String sql, List<Object> args)
+        throws TursoQueryFailure {
+        final URI endpoint;
+        try {
+            endpoint = tursoEndpoint(properties.databaseUrl());
+        } catch (IllegalArgumentException exception) {
+            throw new TursoQueryFailure(
+                "INVALID_CONFIGURATION",
+                null,
+                queryId,
+                "INVALID_DATABASE_URL",
+                exception
+            );
+        }
         List<Map<String, Object>> hranaArgs = args.stream()
             .map(this::hranaValue)
             .toList();
@@ -162,22 +245,196 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
             "requests",
             List.of(Map.of("type", "execute", "stmt", statement), Map.of("type", "close"))
         );
-        HttpRequest request = HttpRequest.newBuilder(endpoint)
-            .timeout(Duration.ofSeconds(30))
-            .header("Authorization", "Bearer " + properties.authToken())
-            .header("Content-Type", "application/json")
-            .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
-            .build();
-        HttpResponse<String> response = httpClient.send(
-            request,
-            HttpResponse.BodyHandlers.ofString()
-        );
-        if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            throw new IllegalStateException("Turso returned HTTP " + response.statusCode());
+        final String requestBody;
+        try {
+            requestBody = objectMapper.writeValueAsString(body);
+        } catch (JsonProcessingException exception) {
+            throw new TursoQueryFailure(
+                "INTERNAL_FAILURE", null, queryId, "REQUEST_SERIALIZATION_ERROR", exception
+            );
         }
-        JsonNode payload = objectMapper.readTree(response.body());
-        JsonNode first = payload.path("results").get(0).path("response").path("result");
-        return parseRows(first);
+        HttpRequest request;
+        try {
+            request = HttpRequest.newBuilder(endpoint)
+                .timeout(Duration.ofSeconds(30))
+                .header("Authorization", "Bearer " + properties.authToken())
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(requestBody))
+                .build();
+        } catch (IllegalArgumentException exception) {
+            throw new TursoQueryFailure(
+                "INVALID_CONFIGURATION", null, queryId, "INVALID_HTTP_REQUEST", exception
+            );
+        }
+
+        final HttpResponse<String> response;
+        try {
+            response = httpClient.send(
+                request,
+                HttpResponse.BodyHandlers.ofString()
+            );
+        } catch (HttpTimeoutException exception) {
+            throw new TursoQueryFailure(
+                "NETWORK_TIMEOUT", null, queryId, "HTTP_TIMEOUT", exception
+            );
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new TursoQueryFailure(
+                "NETWORK_FAILURE", null, queryId, "REQUEST_INTERRUPTED", exception
+            );
+        } catch (IOException exception) {
+            String errorCode = hasCause(exception, UnknownHostException.class)
+                ? "HOST_RESOLUTION_FAILED"
+                : hasCause(exception, ConnectException.class)
+                    ? "CONNECTION_FAILED"
+                    : "NETWORK_IO_ERROR";
+            throw new TursoQueryFailure(
+                "NETWORK_FAILURE", null, queryId, errorCode, exception
+            );
+        }
+
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            int status = response.statusCode();
+            String category = status == 401 || status == 403
+                ? "AUTHENTICATION_FAILURE"
+                : "HTTP_PROVIDER_FAILURE";
+            throw new TursoQueryFailure(
+                category, status, queryId, "HTTP_" + status, null
+            );
+        }
+
+        final JsonNode payload;
+        try {
+            payload = objectMapper.readTree(response.body());
+        } catch (JsonProcessingException exception) {
+            throw new TursoQueryFailure(
+                "RESPONSE_PROTOCOL_FAILURE",
+                response.statusCode(),
+                queryId,
+                "INVALID_JSON_RESPONSE",
+                exception
+            );
+        }
+        if (payload == null) {
+            throw new TursoQueryFailure(
+                "RESPONSE_PROTOCOL_FAILURE",
+                response.statusCode(),
+                queryId,
+                "EMPTY_JSON_RESPONSE",
+                null
+            );
+        }
+        JsonNode results = payload.path("results");
+        if (!results.isArray() || results.isEmpty()) {
+            throw new TursoQueryFailure(
+                "RESPONSE_PROTOCOL_FAILURE",
+                response.statusCode(),
+                queryId,
+                "MISSING_QUERY_RESULT",
+                null
+            );
+        }
+        JsonNode first = results.get(0);
+        if ("error".equalsIgnoreCase(first.path("type").asText())) {
+            String providerCode = sanitizeTursoErrorCode(
+                first.path("error").path("code").asText("")
+            );
+            String category = switch (providerCode) {
+                case "SQLITE_AUTH" -> "AUTHENTICATION_FAILURE";
+                case "SQLITE_ERROR", "SQLITE_SCHEMA" -> "SQL_SCHEMA_MISMATCH";
+                default -> "HTTP_PROVIDER_FAILURE";
+            };
+            throw new TursoQueryFailure(
+                category,
+                response.statusCode(),
+                queryId,
+                providerCode,
+                null
+            );
+        }
+        JsonNode result = first.path("response").path("result");
+        if (!result.path("cols").isArray() || !result.path("rows").isArray()) {
+            throw new TursoQueryFailure(
+                "RESPONSE_PROTOCOL_FAILURE",
+                response.statusCode(),
+                queryId,
+                "INVALID_QUERY_RESULT",
+                null
+            );
+        }
+        return parseRows(result);
+    }
+
+    private boolean hasCause(Throwable failure, Class<? extends Throwable> type) {
+        for (Throwable current = failure; current != null; current = current.getCause()) {
+            if (type.isInstance(current)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private String sanitizeTursoErrorCode(String code) {
+        return switch (code.trim().toUpperCase(Locale.ROOT)) {
+            case "SQLITE_AUTH" -> "SQLITE_AUTH";
+            case "SQLITE_ERROR" -> "SQLITE_ERROR";
+            case "SQLITE_SCHEMA" -> "SQLITE_SCHEMA";
+            case "SQLITE_BUSY" -> "SQLITE_BUSY";
+            case "SQLITE_INTERRUPT" -> "SQLITE_INTERRUPT";
+            default -> "TURSO_QUERY_ERROR";
+        };
+    }
+
+    private void logFailure(
+        String category,
+        Integer httpStatus,
+        String queryId,
+        String errorCode
+    ) {
+        LOGGER.warn(
+            "turso_research_lookup_failure category={} httpStatus={} queryId={} errorCode={}",
+            category,
+            httpStatus == null ? "none" : httpStatus,
+            queryId,
+            errorCode
+        );
+    }
+
+    private static final class TursoQueryFailure extends Exception {
+        private final String category;
+        private final Integer httpStatus;
+        private final String queryId;
+        private final String errorCode;
+
+        private TursoQueryFailure(
+            String category,
+            Integer httpStatus,
+            String queryId,
+            String errorCode,
+            Throwable cause
+        ) {
+            super(cause);
+            this.category = category;
+            this.httpStatus = httpStatus;
+            this.queryId = queryId;
+            this.errorCode = errorCode;
+        }
+
+        String category() {
+            return category;
+        }
+
+        Integer httpStatus() {
+            return httpStatus;
+        }
+
+        String queryId() {
+            return queryId;
+        }
+
+        String errorCode() {
+            return errorCode;
+        }
     }
 
     private JsonNode parseRows(JsonNode result) {
@@ -242,6 +499,7 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
                 List<String> batch = keys.subList(start, Math.min(start + 400, keys.size()));
                 String placeholders = String.join(",", batch.stream().map(value -> "?").toList());
                 JsonNode records = execute(
+                    STOCK_ENRICHMENT_QUERY,
                     "SELECT enrichment_key, enrichment_json, fetched_at "
                         + "FROM equity_stock_enrichment "
                         + "WHERE enrichment_key IN (" + placeholders + ") LIMIT ?",
@@ -255,7 +513,21 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
                     }
                 }
             }
+        } catch (TursoQueryFailure exception) {
+            logFailure(
+                exception.category(),
+                exception.httpStatus(),
+                exception.queryId(),
+                exception.errorCode()
+            );
+            return Map.of();
         } catch (Exception exception) {
+            logFailure(
+                "INTERNAL_FAILURE",
+                null,
+                STOCK_ENRICHMENT_QUERY,
+                "UNEXPECTED_LOOKUP_ERROR"
+            );
             return Map.of();
         }
         Map<String, String> byInstrument = new LinkedHashMap<>();
@@ -327,6 +599,7 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
         try {
             String placeholders = String.join(",", instrumentKeys.stream().map(value -> "?").toList());
             JsonNode theses = execute(
+                AI_THESIS_QUERY,
                 "SELECT instrument_key, thesis_json FROM equity_ai_theses "
                     + "WHERE instrument_key IN (" + placeholders + ") LIMIT ?",
                 withArgs(List.of(), instrumentKeys, List.of(Math.max(1, instrumentKeys.size())))
@@ -357,7 +630,21 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
                 }
             }
             return result;
+        } catch (TursoQueryFailure exception) {
+            logFailure(
+                exception.category(),
+                exception.httpStatus(),
+                exception.queryId(),
+                exception.errorCode()
+            );
+            return Map.of();
         } catch (Exception exception) {
+            logFailure(
+                "INTERNAL_FAILURE",
+                null,
+                AI_THESIS_QUERY,
+                "UNEXPECTED_LOOKUP_ERROR"
+            );
             return Map.of();
         }
     }
@@ -429,7 +716,8 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
             publishedAt,
             text(row, "updated_at"),
             relativeVolume,
-            enrichmentJson
+            enrichmentJson,
+            "VERIFIED"
         );
     }
 

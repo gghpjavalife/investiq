@@ -236,7 +236,7 @@
 
 .broker-status-grid {
   display: grid;
-  grid-template-columns: 6fr 1fr 1.3fr 0.55fr;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
   align-items: center;
   gap: 0.5rem;
 }
@@ -369,6 +369,7 @@
   white-space: nowrap;
 }
 
+
 .holdings-tabs button:hover {
   background: rgb(255 255 255 / 7%);
   border-color: rgb(230 184 0 / 70%);
@@ -390,47 +391,6 @@
   outline-offset: 2px;
 }
 
-.table-container {
-  max-width: 100%;
-  overflow-x: auto;
-  border: 2px solid #c9a227;
-  border-radius: 8px;
-}
-
-.holdings-table {
-  width: 100%;
-  min-width: 1200px;
-  border-collapse: separate;
-  border-spacing: 0;
-  color: #e6eaf2;
-  font-size: 0.84rem;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-
-.holdings-table th,
-.holdings-table td {
-  padding: 0.6rem 0.7rem;
-  border-bottom: 1px solid rgb(201 162 39 / 18%);
-  white-space: nowrap;
-}
-
-.holdings-table thead th {
-  background: #141c2b;
-  color: #f2c94c;
-  font-weight: 700;
-  text-align: right;
-  vertical-align: bottom;
-}
-
-.holdings-table th:first-child,
-.holdings-table td:first-child {
-  text-align: left;
-}
-
-.holdings-table tbody tr:last-child > * {
-  border-bottom: 0;
-}
 
 .expansion-cell {
   width: 2.5rem;
@@ -544,7 +504,8 @@
   }
 
   .metric-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.45rem;
   }
 
   .connected-controls {
@@ -554,5 +515,20 @@
 
   .holding-detail-panel dl {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  .holdings-table-footer {
+    grid-template-columns: 1fr auto;
+  }
+
+  .holdings-table-footer .pagination {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .holdings-table-footer .table-footer-export {
+    grid-column: 2;
   }
 }

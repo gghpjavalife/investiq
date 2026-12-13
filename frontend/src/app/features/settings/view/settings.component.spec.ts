@@ -44,10 +44,38 @@ describe('SettingsComponent', () => {
     })
   };
   const defaultBrokerStatuses = [
-    { broker: 'UPSTOX' as const, configured: false, credentialStorageAvailable: true, message: 'not configured' },
-    { broker: 'ZERODHA' as const, configured: false, credentialStorageAvailable: true, message: 'not configured' },
-    { broker: 'ANGEL_ONE' as const, configured: false, credentialStorageAvailable: true, message: 'not configured' },
-    { broker: 'DHAN' as const, configured: false, credentialStorageAvailable: true, message: 'not configured' }
+    {
+      broker: 'UPSTOX' as const,
+      configured: false,
+      credentialStorageAvailable: true,
+      message: 'not configured',
+      callbackStatus: 'AVAILABLE' as const,
+      callbackUrl: 'https://callbacks.example/api/v1/brokers/UPSTOX/oauth/callback'
+    },
+    {
+      broker: 'ZERODHA' as const,
+      configured: false,
+      credentialStorageAvailable: true,
+      message: 'not configured',
+      callbackStatus: 'AVAILABLE' as const,
+      callbackUrl: 'https://callbacks.example/api/v1/brokers/ZERODHA/oauth/callback'
+    },
+    {
+      broker: 'ANGEL_ONE' as const,
+      configured: false,
+      credentialStorageAvailable: true,
+      message: 'not configured',
+      callbackStatus: 'NOT_APPLICABLE' as const,
+      callbackUrl: null
+    },
+    {
+      broker: 'DHAN' as const,
+      configured: false,
+      credentialStorageAvailable: true,
+      message: 'not configured',
+      callbackStatus: 'MISSING' as const,
+      callbackUrl: null
+    }
   ];
   const brokerApi = {
     listConfigurations: vi.fn(),
@@ -225,6 +253,98 @@ describe('SettingsComponent', () => {
     expect(brokerNames.join(' ')).toContain('Zerodha credentials');
     expect(brokerNames.join(' ')).toContain('Angel One credentials');
     expect(brokerNames.join(' ')).toContain('Dhan credentials');
+  });
+
+  it('shows callback instructions inside applicable brokers and reports missing or inapplicable status', async () => {
+    const fixture = TestBed.createComponent(SettingsComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    (fixture.nativeElement.querySelector('#brokers-tab') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    const panels = Array.from(page.querySelectorAll('details.broker-expander'));
+    const panelFor = (id: string) =>
+      panels.find(panel => panel.textContent?.includes(`${id} credentials`));
+    const upstox = panelFor('Upstox');
+    const zerodha = panelFor('Zerodha');
+    const angelOne = panelFor('Angel One');
+    const dhan = panelFor('Dhan');
+
+    expect(page.querySelector('.callback-expander')).toBeNull();
+    expect(upstox?.textContent).toContain('OAuth callback configuration');
+    expect(upstox?.textContent).toContain('Available');
+    expect(upstox?.textContent).toContain('Upstox Developer App');
+    expect(upstox?.querySelector('code')?.textContent).toBe(
+      defaultBrokerStatuses[0].callbackUrl
+    );
+    expect(zerodha?.textContent).toContain('Zerodha Kite Connect app');
+    expect(zerodha?.querySelector('code')?.textContent).toBe(
+      defaultBrokerStatuses[1].callbackUrl
+    );
+    expect(angelOne?.textContent).toContain('Not applicable');
+    expect(angelOne?.querySelector('.callback-guidance')).toBeNull();
+    expect(dhan?.textContent).toContain('Missing');
+    expect(dhan?.textContent).toContain('No callback URL is configured');
+    expect(dhan?.querySelector('.copy-callback-url')).toBeNull();
+  });
+
+  it('copies the callback URL returned by the backend', async () => {
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText }
+    });
+
+    try {
+      const fixture = TestBed.createComponent(SettingsComponent);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      (fixture.nativeElement.querySelector('#brokers-tab') as HTMLButtonElement).click();
+      fixture.detectChanges();
+
+      const upstoxPanel = Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll('details.broker-expander')
+      ).find(panel => panel.textContent?.includes('Upstox credentials'));
+      (upstoxPanel?.querySelector('.copy-callback-url') as HTMLButtonElement).click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(writeText).toHaveBeenCalledWith(defaultBrokerStatuses[0].callbackUrl);
+      expect(upstoxPanel?.textContent).toContain('Callback URL copied.');
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, 'clipboard', originalClipboard);
+      } else {
+        Reflect.deleteProperty(navigator, 'clipboard');
+      }
+    }
+  });
+
+  it('reports invalid callback configuration without displaying its URL or copy action', async () => {
+    brokerApi.listConfigurations.mockReturnValue(of(
+      defaultBrokerStatuses.map(status => status.broker === 'UPSTOX'
+        ? { ...status, callbackStatus: 'INVALID' as const, callbackUrl: null }
+        : status)
+    ));
+    const fixture = TestBed.createComponent(SettingsComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    (fixture.nativeElement.querySelector('#brokers-tab') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    const upstoxPanel = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('details.broker-expander')
+    ).find(panel => panel.textContent?.includes('Upstox credentials'));
+
+    expect(upstoxPanel?.textContent).toContain('Invalid');
+    expect(upstoxPanel?.textContent).toContain('callback is invalid');
+    expect(upstoxPanel?.querySelector('code')).toBeNull();
+    expect(upstoxPanel?.querySelector('.copy-callback-url')).toBeNull();
   });
 
   it('validates optional contact fields and saves approved profiles only through the vault API', async () => {

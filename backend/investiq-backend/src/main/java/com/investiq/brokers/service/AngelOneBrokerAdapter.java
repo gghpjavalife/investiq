@@ -66,7 +66,8 @@ public class AngelOneBrokerAdapter implements BrokerAdapter {
                     BrokerPayloads.number(
                         BrokerPayloads.first(row, "ltp", "last_price", "lastPrice"),
                         "market price"
-                    )
+                    ),
+                    BrokerPayloads.exchange(row)
                 );
             })
             .filter(java.util.Objects::nonNull)

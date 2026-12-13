@@ -53,8 +53,9 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
   await expect(page).toHaveURL(/\/dashboard\?broker=UPSTOX&brokerConnection=connected/);
   await expect(page.locator('.connection-status[data-status="connected"]'))
     .toContainText('Upstox connected');
-  await expect(page.locator('.broker-connection-message'))
-    .toContainText('Broker is connected; credentials remain on this device.');
+  await expect(page.locator('.broker-connection-message')).toHaveCount(0);
+  await expect(page.getByText('Broker authorization completed.', { exact: false }))
+    .toHaveCount(0);
   await expect(page.getByRole('switch', { name: 'Auto' })).toBeChecked();
   await expect(page.locator('.metric-grid app-metric-card')).toHaveCount(4);
   await expect(page.getByRole('tab')).toHaveCount(4);
@@ -64,10 +65,29 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
     .toContainText('Synthetic E2E Account');
   await expect(page.locator('.broker-account-label'))
     .toContainText('Account ****ount');
-  await expect(page.locator('.sync-status')).toContainText('Last successful sync');
+  await expect(page.locator('.sync-status')).toContainText('Last synced');
   await expect(page.locator('.stale')).toHaveCount(0);
   await expect(page.locator('.holdings-table tbody')).toContainText('E2E');
+  await expect(page.locator('.exchange-badge')).toHaveText('NSE');
   await expect(page.getByRole('button', { name: 'Portfolio AI Thesis' })).toBeEnabled();
+  const thesisButton = page.getByRole('button', { name: 'Portfolio AI Thesis' });
+  const thesisButtonWidth = await thesisButton.evaluate(element =>
+    getComputedStyle(element).width
+  );
+  const thesisSectionWidth = await page.locator('.portfolio-thesis').evaluate(element =>
+    getComputedStyle(element).width
+  );
+  expect(thesisButtonWidth).toBe(thesisSectionWidth);
+  if (process.env.INVESTIQ_CAPTURE_PORTFOLIO_SCREENSHOT === '1') {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.screenshot({
+      path: 'test-results/playwright/portfolio-connected-1440x900.png'
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.screenshot({
+      path: 'test-results/playwright/portfolio-connected-390x844.png'
+    });
+  }
   await page.getByRole('button', { name: 'Expand details for E2E' }).click();
   await expect(page.getByRole('region', { name: 'Details for E2E' })).toBeVisible();
   await page.getByRole('tab', { name: 'Technicals & Gate' }).click();

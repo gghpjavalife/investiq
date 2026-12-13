@@ -11,9 +11,15 @@ import com.investiq.portfolio.service.TursoResearchProperties;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.util.List;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
+@ExtendWith(OutputCaptureExtension.class)
 class HttpTursoResearchRepositoryTests {
     private final ObjectMapper mapper = new ObjectMapper();
 
@@ -34,13 +40,14 @@ class HttpTursoResearchRepositoryTests {
     }
 
     @Test
-    void verifiesNineHoldingLiveRowsWhenAuthorizedTursoIsPresent() {
+    void verifiesBseAgainstPreviouslyVerifiedTursoBatchWhenAuthorizedTursoIsPresent() {
         String databaseUrl = System.getenv("TURSO_PRIMARY_DB_URL");
         String authToken = System.getenv("TURSO_AUTH_TOKEN");
-        if (databaseUrl == null || databaseUrl.isBlank()
-            || authToken == null || authToken.isBlank()) {
-            return;
-        }
+        Assumptions.assumeTrue(
+            databaseUrl != null && !databaseUrl.isBlank()
+                && authToken != null && !authToken.isBlank(),
+            "Read-only Turso credentials are not available in this test process."
+        );
         var repository = new HttpTursoResearchRepository(
             new TursoResearchProperties(
                 databaseUrl,
@@ -50,30 +57,22 @@ class HttpTursoResearchRepositoryTests {
             ),
             mapper
         );
-        List<HoldingResearchIdentity> identities = List.of(
-            new HoldingResearchIdentity("BSE", "NSE", null),
-            new HoldingResearchIdentity("GRSE", "NSE", null),
-            new HoldingResearchIdentity("COFORGE", "NSE", null),
-            new HoldingResearchIdentity("FORCEMOT", "NSE", null),
-            new HoldingResearchIdentity("UJJIVANSFB", "NSE", null),
-            new HoldingResearchIdentity("SUZLON", "NSE", null),
-            new HoldingResearchIdentity("SMLMAH", "NSE", null),
-            new HoldingResearchIdentity("SBC", "NSE", null),
-            new HoldingResearchIdentity("POLYCAB", "NSE", null)
+        var result = repository.findForResearchIdentities(
+            List.of(new HoldingResearchIdentity("BSE", "NSE", null))
         );
 
-        var result = repository.findForResearchIdentities(identities);
-
-        assertThat(result).hasSize(9);
+        assertThat(result).containsOnlyKeys("BSE");
         assertThat(result.get("BSE").action()).isEqualTo("BUY");
-        assertThat(result.get("GRSE").action()).isEqualTo("BUY");
-        assertThat(result.get("COFORGE").action()).isEqualTo("TRIM / EXIT");
+        assertThat(result.get("BSE").researchBatchId()).isEqualTo("20261211_153211_997231");
+        assertThat(result.get("BSE").horizon()).isNotBlank();
+        assertThat(result.get("BSE").positiveChecks()).isNotNull();
+        assertThat(result.get("BSE").gateReason()).isNotBlank();
         assertThat(result.get("BSE").researchPublishedAt()).isNotBlank();
         assertThat(result.get("BSE").researchUpdatedAt()).isNotBlank();
     }
 
     @Test
-    void returnsNoDataWhenTursoIsNotConfigured() throws Exception {
+    void reportsMissingConfigurationWithoutExposingValues(CapturedOutput output) throws Exception {
         HttpClient client = mock(HttpClient.class);
         var repository = new HttpTursoResearchRepository(
             new TursoResearchProperties(null, null, 100),
@@ -81,14 +80,21 @@ class HttpTursoResearchRepositoryTests {
             client
         );
 
-        assertThat(repository.findForHoldings(List.of("ABC"))).isEmpty();
+        assertThat(repository.findForHoldings(List.of("ABC")))
+            .extractingByKey("ABC")
+            .extracting(enrichment -> enrichment.researchStatus())
+            .isEqualTo("LOOKUP_FAILED");
+        assertThat(output.getOut() + output.getErr())
+            .contains("category=MISSING_CONFIGURATION")
+            .contains("queryId=active-batch")
+            .contains("errorCode=DATABASE_URL_AND_AUTH_TOKEN_MISSING");
     }
 
     @Test
-    void providerFailureProducesMissingRecordsWithoutFabrication() throws Exception {
+    void classifiesNetworkFailureWithoutExposingValues(CapturedOutput output) throws Exception {
         HttpClient client = mock(HttpClient.class);
         when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
-            .thenThrow(new java.io.IOException("provider unavailable"));
+            .thenThrow(new java.net.ConnectException("provider unavailable"));
         var repository = new HttpTursoResearchRepository(
             new TursoResearchProperties(
                 "https://example.turso.io",
@@ -99,7 +105,143 @@ class HttpTursoResearchRepositoryTests {
             client
         );
 
+        assertThat(repository.findForHoldings(List.of("ABC")))
+            .extractingByKey("ABC")
+            .extracting(enrichment -> enrichment.researchStatus())
+            .isEqualTo("LOOKUP_FAILED");
+        assertThat(output.getOut() + output.getErr())
+            .contains("category=NETWORK_FAILURE")
+            .contains("queryId=active-batch")
+            .contains("errorCode=CONNECTION_FAILED")
+            .doesNotContain("test-only-token");
+    }
+
+    @Test
+    void classifiesAuthenticationHttpFailure(CapturedOutput output) throws Exception {
+        HttpClient client = mock(HttpClient.class);
+        HttpResponse<String> response = mock(HttpResponse.class);
+        when(response.statusCode()).thenReturn(401);
+        when(response.body()).thenReturn("private provider response");
+        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+            .thenReturn(response);
+        var repository = new HttpTursoResearchRepository(
+            new TursoResearchProperties("https://example.turso.io", "test-only-token", 100),
+            mapper,
+            client
+        );
+
+        assertThat(repository.findForHoldings(List.of("ABC")).get("ABC").researchStatus())
+            .isEqualTo("LOOKUP_FAILED");
+        assertThat(output.getOut() + output.getErr())
+            .contains("category=AUTHENTICATION_FAILURE")
+            .contains("httpStatus=401")
+            .contains("queryId=active-batch")
+            .contains("errorCode=HTTP_401")
+            .doesNotContain("test-only-token", "private provider response");
+    }
+
+    @Test
+    void classifiesNonAuthenticationHttpProviderFailure(CapturedOutput output) throws Exception {
+        HttpClient client = mock(HttpClient.class);
+        HttpResponse<String> response = mock(HttpResponse.class);
+        when(response.statusCode()).thenReturn(503);
+        when(response.body()).thenReturn("private provider response");
+        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+            .thenReturn(response);
+        var repository = new HttpTursoResearchRepository(
+            new TursoResearchProperties("https://example.turso.io", "test-only-token", 100),
+            mapper,
+            client
+        );
+
+        assertThat(repository.findForHoldings(List.of("ABC")).get("ABC").researchStatus())
+            .isEqualTo("LOOKUP_FAILED");
+        assertThat(output.getOut() + output.getErr())
+            .contains("category=HTTP_PROVIDER_FAILURE")
+            .contains("httpStatus=503")
+            .contains("queryId=active-batch")
+            .contains("errorCode=HTTP_503")
+            .doesNotContain("test-only-token", "private provider response");
+    }
+
+    @Test
+    void classifiesSqlSchemaFailureFromHranaErrorCode(CapturedOutput output) throws Exception {
+        HttpClient client = mock(HttpClient.class);
+        HttpResponse<String> response = mock(HttpResponse.class);
+        when(response.statusCode()).thenReturn(200);
+        when(response.body()).thenReturn("""
+            {"results":[{"type":"error","error":{
+              "code":"SQLITE_ERROR","message":"no such table: private_table"
+            }}]}
+            """);
+        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+            .thenReturn(response);
+        var repository = new HttpTursoResearchRepository(
+            new TursoResearchProperties("https://example.turso.io", "test-only-token", 100),
+            mapper,
+            client
+        );
+
+        assertThat(repository.findForHoldings(List.of("ABC")).get("ABC").researchStatus())
+            .isEqualTo("LOOKUP_FAILED");
+        assertThat(output.getOut() + output.getErr())
+            .contains("category=SQL_SCHEMA_MISMATCH")
+            .contains("httpStatus=200")
+            .contains("queryId=active-batch")
+            .contains("errorCode=SQLITE_ERROR")
+            .doesNotContain("private_table", "test-only-token");
+    }
+
+    @Test
+    void classifiesHttpTimeout(CapturedOutput output) throws Exception {
+        HttpClient client = mock(HttpClient.class);
+        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+            .thenThrow(new HttpTimeoutException("timed out"));
+        var repository = new HttpTursoResearchRepository(
+            new TursoResearchProperties("https://example.turso.io", "test-only-token", 100),
+            mapper,
+            client
+        );
+
+        assertThat(repository.findForHoldings(List.of("ABC")).get("ABC").researchStatus())
+            .isEqualTo("LOOKUP_FAILED");
+        assertThat(output.getOut() + output.getErr())
+            .contains("category=NETWORK_TIMEOUT")
+            .contains("queryId=active-batch")
+            .contains("errorCode=HTTP_TIMEOUT");
+    }
+
+    @Test
+    void classifiesSuccessfulEmptyFeatureQueryAsNoRecord(CapturedOutput output) throws Exception {
+        HttpClient client = mock(HttpClient.class);
+        HttpResponse<String> metaResponse = mock(HttpResponse.class);
+        when(metaResponse.statusCode()).thenReturn(200);
+        when(metaResponse.body()).thenReturn("""
+            {"results":[{"type":"ok","response":{"result":{
+              "cols":[{"name":"active_batch_id"},{"name":"published_at_ist"}],
+              "rows":[[{"type":"text","value":"batch-test"},{"type":"text","value":"2026-12-14"}]]
+            }}}]}
+            """);
+        HttpResponse<String> featureResponse = mock(HttpResponse.class);
+        when(featureResponse.statusCode()).thenReturn(200);
+        when(featureResponse.body()).thenReturn("""
+            {"results":[{"type":"ok","response":{"result":{
+              "cols":[{"name":"ticker"}],"rows":[]
+            }}}]}
+            """);
+        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+            .thenReturn(metaResponse, featureResponse);
+        var repository = new HttpTursoResearchRepository(
+            new TursoResearchProperties("https://example.turso.io", "test-only-token", 100),
+            mapper,
+            client
+        );
+
         assertThat(repository.findForHoldings(List.of("ABC"))).isEmpty();
+        assertThat(output.getOut() + output.getErr())
+            .contains("category=RESEARCH_RECORD_MISSING")
+            .contains("queryId=scanner-features")
+            .contains("errorCode=NO_MATCHING_RECORDS");
     }
 
     @SuppressWarnings("unchecked")

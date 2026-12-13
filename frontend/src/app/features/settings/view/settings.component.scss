@@ -105,7 +105,7 @@
 .settings-field select:focus-visible,
 .visibility-toggle:focus-visible,
 .broker-expander summary:focus-visible,
-.callback-expander summary:focus-visible {
+.copy-callback-url:focus-visible {
   outline: 2px solid #e6b800;
   outline-offset: 2px;
 }
@@ -185,7 +185,6 @@ fieldset {
   margin-top: 0.2rem;
 }
 
-.callback-expander,
 .broker-expander,
 .ai-provider-editor {
   border: 1px solid rgb(201 162 39 / 30%);
@@ -193,7 +192,6 @@ fieldset {
   background: rgb(255 255 255 / 2%);
 }
 
-.callback-expander summary,
 .broker-expander summary {
   display: flex;
   min-height: 2.8rem;
@@ -206,12 +204,50 @@ fieldset {
   font-weight: 600;
 }
 
-.callback-expander p {
+.callback-guidance {
+  display: grid;
+  gap: 0.45rem;
+  padding: 0.75rem;
+  border: 1px solid rgb(201 162 39 / 24%);
+  border-radius: 0.45rem;
+  background: rgb(201 162 39 / 4%);
+}
+
+.callback-guidance h3 {
   margin: 0;
-  padding: 0 0.85rem 0.8rem;
+  color: #f2c94c;
+  font-size: 0.86rem;
+}
+
+.callback-guidance p,
+.callback-not-applicable {
+  margin: 0;
   color: #b5bfce;
   font-size: 0.82rem;
   line-height: 1.45;
+}
+
+.callback-status strong {
+  color: #e6eaf2;
+}
+
+.callback-url-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.callback-url-row code {
+  min-width: 0;
+  flex: 1 1 16rem;
+  overflow-wrap: anywhere;
+  color: #e6eaf2;
+  font-size: 0.78rem;
+}
+
+.callback-guidance .callback-error {
+  color: #fca5a5;
 }
 
 .summary-status {

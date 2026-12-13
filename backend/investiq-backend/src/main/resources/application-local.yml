@@ -19,13 +19,13 @@ investiq:
       upstox:
         client-id: ${INVESTIQ_UPSTOX_CLIENT_ID:}
         client-secret: ${INVESTIQ_UPSTOX_CLIENT_SECRET:}
-        redirect-uri: ${INVESTIQ_UPSTOX_REDIRECT_URI:}
+        redirect-uri: ${INVESTIQ_UPSTOX_REDIRECT_URI:http://127.0.0.1:8080/api/v1/brokers/UPSTOX/oauth/callback}
       zerodha:
         client-id: ${INVESTIQ_ZERODHA_CLIENT_ID:}
         client-secret: ${INVESTIQ_ZERODHA_CLIENT_SECRET:}
-        redirect-uri: ${INVESTIQ_ZERODHA_REDIRECT_URI:}
+        redirect-uri: ${INVESTIQ_ZERODHA_REDIRECT_URI:http://127.0.0.1:8080/api/v1/brokers/ZERODHA/oauth/callback}
       dhan:
         client-id: ${INVESTIQ_DHAN_CLIENT_ID:}
         app-id: ${INVESTIQ_DHAN_APP_ID:}
         app-secret: ${INVESTIQ_DHAN_APP_SECRET:}
-        redirect-uri: ${INVESTIQ_DHAN_REDIRECT_URI:}
+        redirect-uri: ${INVESTIQ_DHAN_REDIRECT_URI:http://127.0.0.1:8080/api/v1/brokers/DHAN/oauth/callback}

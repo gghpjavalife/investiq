@@ -204,7 +204,7 @@ export class ResearchWorkspaceService {
   async previewPortfolioThesisRecommendations(
     actions: PortfolioThesisCartAction[],
     holdings: CalculatedHolding[],
-    totalPortfolioValue: number,
+    totalPortfolioValue: number | null,
     availableCash: number | null
   ): Promise<PortfolioThesisCartSuggestion[]> {
     const scopeKey = this.requireCurrentScope();
@@ -222,7 +222,7 @@ export class ResearchWorkspaceService {
   async addPortfolioThesisRecommendations(
     actions: PortfolioThesisCartAction[],
     holdings: CalculatedHolding[],
-    totalPortfolioValue: number,
+    totalPortfolioValue: number | null,
     availableCash: number | null
   ): Promise<{
     items: ResearchCartItem[];
@@ -361,7 +361,7 @@ export class ResearchWorkspaceService {
   private portfolioThesisSuggestions(
     actions: PortfolioThesisCartAction[],
     holdings: CalculatedHolding[],
-    totalPortfolioValue: number,
+    totalPortfolioValue: number | null,
     availableCash: number | null,
     items: ResearchCartItem[]
   ): PortfolioThesisCartSuggestion[] {

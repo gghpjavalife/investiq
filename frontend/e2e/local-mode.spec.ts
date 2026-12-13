@@ -15,8 +15,9 @@ test('keeps local no-login access loopback-bound and isolated from shared mode',
   await routeApplicationApiToLocalBackend(page);
 
   await page.goto('/');
-  await expect(page.locator('.auth-status')).toHaveText('Local access active');
   await expect(page.getByRole('button', { name: 'Sign in' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Sign out' })).toHaveCount(0);
+  await expect(page.locator('.auth-status')).toHaveCount(0);
 
   const localSession = await page.evaluate(async url => {
     const response = await fetch(url, { credentials: 'include' });

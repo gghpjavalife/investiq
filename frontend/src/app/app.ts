@@ -53,17 +53,6 @@ export class App {
     { label: 'F&O', path: '/derivatives', icon: 'query' },
     { label: 'Mutual Funds', path: '/mutual-funds', icon: 'savings' }
   ];
-  protected readonly additionalNavigationLinks = [
-    { label: 'Portfolio detail', path: '/portfolio' },
-    { label: 'Trading Research', path: '/trading' },
-    { label: 'Risk', path: '/risk' },
-    { label: 'Brokers', path: '/brokers' },
-    { label: 'Intelligence', path: '/intelligence' },
-    { label: 'Settings', path: '/settings' },
-    { label: 'Notifications', path: '/notifications' },
-    { label: 'Market Data', path: '/market-data' }
-  ];
-
   protected isExploreRoute(): boolean {
     const path = this.router.url.split(/[?#]/)[0] ?? '';
     return this.exploreNavigationLinks.some(

@@ -182,12 +182,21 @@ describe('BrokersEffects sync', () => {
   });
 
   it('merges a successful feed with the last-good failed feed and recalculates through Java API', async () => {
+    const verifiedHolding = {
+      ...holding,
+      action: 'BUY',
+      horizon: '3–12M • 3Y+',
+      positiveChecks: 14,
+      researchStatus: 'VERIFIED',
+      researchBatchId: '20261211_153211_997231',
+      researchUpdatedAt: '2026-12-11T15:32:12.015+05:30'
+    };
     const previous = syncResult({
-      holdings: summary([holding]),
+      holdings: summary([verifiedHolding]),
       positions: summary([tradingHolding]),
       portfolio: {
         ...portfolio,
-        holdings: [holding, tradingHolding]
+        holdings: [verifiedHolding, tradingHolding]
       },
       lastSuccessfulSyncAt: '2026-12-13T04:30:00Z'
     });
@@ -211,7 +220,17 @@ describe('BrokersEffects sync', () => {
     portfolioApi.calculate.mockReturnValue(of({
       ...portfolio,
       holdings: [
-        { ...holding, marketPrice: 15 },
+        {
+          ...verifiedHolding,
+          marketPrice: 15,
+          action: 'BUY',
+          positiveChecks: 14,
+          gateReason: 'All Gates Passed',
+          horizon: '3–12M • 3Y+',
+          researchStatus: 'VERIFIED',
+          researchBatchId: '20261211_153211_997231',
+          researchUpdatedAt: '2026-12-11T15:32:12.015+05:30'
+        },
         tradingHolding
       ],
       netMarketValue: 39
@@ -234,18 +253,287 @@ describe('BrokersEffects sync', () => {
     const saved = storage.saveBrokerSyncSnapshot.mock.calls.at(-1)?.[0] as BrokerSyncResponse;
     expect(saved.availableCash).toBe(75);
     expect(saved.positions.holdings).toEqual([tradingHolding]);
+    expect(saved.cashState).toBe('VERIFIED');
+    expect(saved.staleCash).toBeNull();
     expect(saved.portfolio.holdings).toHaveLength(2);
+    expect(saved.portfolio.holdings[0]).toMatchObject({
+      action: 'BUY',
+      positiveChecks: 14,
+      gateReason: 'All Gates Passed',
+      horizon: '3–12M • 3Y+'
+    });
     expect(portfolioApi.calculate).toHaveBeenCalledWith([
-      expect.objectContaining({ symbol: 'ABC', marketPrice: 15 }),
+      expect.objectContaining({
+        symbol: 'ABC',
+        marketPrice: 15,
+        action: 'BUY',
+        researchStatus: 'VERIFIED',
+        researchBatchId: '20261211_153211_997231'
+      }),
       expect.objectContaining({ symbol: 'XYZ', assetType: 'Trading' })
     ]);
   });
 
-  it('preserves the whole last-good snapshot when every broker feed fails', async () => {
+  it('preserves last-good equity holdings when the holdings feed returns HTTP 400', async () => {
     const previous = syncResult({
       holdings: summary([holding]),
+      portfolio: { ...portfolio, holdings: [holding] }
+    });
+    const failed = syncResult({
+      holdings: summary([]),
+      portfolio: summary([]),
+      feedDiagnostics: diagnostics({
+        EQUITY: {
+          ...diagnostic('ERROR', 'Upstox holdings failed with HTTP 400.'),
+          httpStatus: 400
+        }
+      }),
+      syncError: 'Upstox holdings failed with HTTP 400.'
+    });
+    api.sync.mockReturnValue(of(failed));
+    storage.loadBrokerSyncSnapshotForIdentity.mockResolvedValue(previous);
+    const store = TestBed.inject(Store);
+    store.dispatch(syncBrokerSuccess({ result: previous }));
+    store.dispatch(brokerSnapshotLoaded({
+      holdings: [holding],
+      portfolio: previous.portfolio
+    }));
+    store.dispatch(syncBroker({ broker: 'UPSTOX' }));
+
+    await vi.waitFor(() => {
+      expect(store.selectSignal(selectBrokerSyncResults)().UPSTOX?.feedDiagnostics.EQUITY?.httpStatus)
+        .toBe(400);
+      expect(store.selectSignal(selectCalculatedHoldings)()).toEqual([holding]);
+    });
+
+    const saved = storage.saveBrokerSyncSnapshot.mock.calls.at(-1)?.[0] as BrokerSyncResponse;
+    expect(saved.holdings.holdings).toEqual([holding]);
+    expect(saved.syncError).toContain('HTTP 400');
+    expect(portfolioApi.calculate).toHaveBeenCalled();
+  });
+
+  it('accepts a successful empty equity feed instead of retaining stale holdings', async () => {
+    const previous = syncResult({
+      holdings: summary([holding]),
+      portfolio: { ...portfolio, holdings: [holding] }
+    });
+    const emptySuccess = syncResult({
+      holdings: summary([]),
+      portfolio: summary([]),
+      feedDiagnostics: diagnostics()
+    });
+    api.sync.mockReturnValue(of(emptySuccess));
+    storage.loadBrokerSyncSnapshotForIdentity.mockResolvedValue(previous);
+    const store = TestBed.inject(Store);
+    store.dispatch(syncBrokerSuccess({ result: previous }));
+    store.dispatch(brokerSnapshotLoaded({
+      holdings: [holding],
+      portfolio: previous.portfolio
+    }));
+    store.dispatch(syncBroker({ broker: 'UPSTOX' }));
+
+    await vi.waitFor(() => {
+      expect(store.selectSignal(selectBrokerSyncResults)().UPSTOX?.feedDiagnostics.EQUITY?.status)
+        .toBe('SUCCESS');
+      expect(store.selectSignal(selectCalculatedHoldings)()).toEqual([]);
+    });
+  });
+
+  it.each(['NO_RECORD', 'LOOKUP_FAILED'] as const)(
+    'preserves VERIFIED research when a partial refresh returns %s',
+    async researchStatus => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-14T05:00:00Z'));
+    try {
+      const verifiedHolding = {
+        ...holding,
+        symbol: 'BSE',
+        exchange: 'NSE',
+        instrumentKey: 'NSE_EQ|INE118H01025',
+        action: 'BUY',
+        horizon: '3–12M • 3Y+',
+        positiveChecks: 14,
+        gateReason: 'All Gates Passed',
+        researchStatus: 'VERIFIED',
+        researchBatchId: '20261211_153211_997231',
+        researchPublishedAt: '2026-12-11T15:32:12.015+05:30',
+        researchUpdatedAt: '2026-12-11T15:32:12.015+05:30'
+      };
+      const previous = syncResult({
+        holdings: summary([verifiedHolding]),
+        portfolio: { ...portfolio, holdings: [verifiedHolding] }
+      });
+      const partial = syncResult({
+        holdings: summary([{
+          ...holding,
+          symbol: 'BSE',
+          exchange: 'NSE',
+          researchStatus
+        }]),
+        portfolio: { ...portfolio, holdings: [{ ...holding, symbol: 'BSE' }] }
+        }
+      );
+      api.sync.mockReturnValue(of(partial));
+      storage.loadBrokerSyncSnapshot.mockResolvedValue({
+        metadata: metadata(previous),
+        snapshot: previous
+      });
+      storage.loadBrokerSyncSnapshotForIdentity.mockResolvedValue(previous);
+
+      const store = TestBed.inject(Store);
+      store.dispatch(syncBrokerSuccess({ result: previous }));
+      store.dispatch(brokerSnapshotLoaded({
+        holdings: [verifiedHolding],
+        portfolio: previous.portfolio
+      }));
+      store.dispatch(syncBroker({ broker: 'UPSTOX' }));
+
+      await vi.waitFor(() => {
+        const saved = (
+          storage.saveBrokerSyncSnapshot.mock.calls.at(-1)?.[0]
+        ) as BrokerSyncResponse;
+        expect(saved.holdings.holdings[0]).toMatchObject({
+          symbol: 'BSE',
+          action: 'BUY',
+          horizon: '3–12M • 3Y+',
+          positiveChecks: 14,
+          researchStatus: 'VERIFIED'
+        });
+        expect(saved.portfolio.holdings[0]).toMatchObject({
+          symbol: 'BSE',
+          action: 'BUY',
+          horizon: '3–12M • 3Y+',
+          positiveChecks: 14,
+          researchStatus: 'VERIFIED',
+          researchBatchId: '20261211_153211_997231'
+        });
+      });
+      expect(store.selectSignal(selectCalculatedHoldings)()[0]).toMatchObject({
+        symbol: 'BSE',
+        action: 'BUY',
+        researchStatus: 'VERIFIED'
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('restores verified research fields from the account-scoped snapshot after reload', async () => {
+    const verifiedHolding = {
+      ...holding,
+      symbol: 'BSE',
+      exchange: 'NSE',
+      instrumentKey: 'NSE_EQ|INE118H01025',
+      action: 'BUY',
+      horizon: '3–12M • 3Y+',
+      positiveChecks: 14,
+      gateReason: 'All Gates Passed',
+      researchStatus: 'VERIFIED',
+      researchBatchId: '20261211_153211_997231',
+      researchUpdatedAt: '2026-12-11T15:32:12.015+05:30'
+    };
+    const result = syncResult({
+      holdings: summary([verifiedHolding]),
+      portfolio: { ...portfolio, holdings: [verifiedHolding] },
+      accountIdentity: { displayName: 'Upstox account', identifier: 'account-a' }
+    });
+    storage.loadBrokerSyncSnapshot.mockResolvedValue({
+      metadata: metadata(result),
+      snapshot: result
+    });
+    const store = TestBed.inject(Store);
+    store.dispatch(loadBrokersSuccess({
+      brokers: [{
+        id: 'UPSTOX',
+        displayName: 'Upstox',
+        authMethod: 'UPSTOX_OAUTH2',
+        capabilities: ['ACCOUNT', 'HOLDINGS', 'POSITIONS'],
+        connectionStatus: 'CONNECTED',
+        connectionMessage: 'Broker is connected.',
+        configurationSaved: true,
+        credentialStorageAvailable: true,
+        authorizationAvailable: true
+      }]
+    }));
+
+    await vi.waitFor(() => {
+      expect(store.selectSignal(selectCalculatedHoldings)()[0]).toMatchObject({
+        symbol: 'BSE',
+        action: 'BUY',
+        horizon: '3–12M • 3Y+',
+        positiveChecks: 14,
+        gateReason: 'All Gates Passed',
+        researchStatus: 'VERIFIED',
+        researchBatchId: '20261211_153211_997231'
+      });
+    });
+  });
+
+  it('replaces VERIFIED research only with a newer VERIFIED snapshot', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-14T05:00:00Z'));
+    try {
+      const oldHolding = {
+        ...holding,
+        symbol: 'COFORGE',
+        action: 'ADD / STRONG BUY',
+        positiveChecks: 14,
+        researchStatus: 'VERIFIED',
+        researchUpdatedAt: '2026-12-11T15:32:12.015+05:30'
+      };
+      const newHolding = {
+        ...holding,
+        symbol: 'COFORGE',
+        action: 'TRIM / EXIT',
+        positiveChecks: 13,
+        horizon: 'SHORT-TERM',
+        gateReason: 'Jev Gate Rejected',
+        researchStatus: 'VERIFIED',
+        researchUpdatedAt: '2026-12-12T15:32:12.015+05:30'
+      };
+      const previous = syncResult({
+        holdings: summary([oldHolding]),
+        portfolio: { ...portfolio, holdings: [oldHolding] }
+      });
+      const incoming = syncResult({
+        holdings: summary([newHolding]),
+        portfolio: { ...portfolio, holdings: [newHolding] }
+      });
+      api.sync.mockReturnValue(of(incoming));
+      storage.loadBrokerSyncSnapshot.mockResolvedValue({
+        metadata: metadata(previous),
+        snapshot: previous
+      });
+      storage.loadBrokerSyncSnapshotForIdentity.mockResolvedValue(previous);
+
+      const store = TestBed.inject(Store);
+      store.dispatch(syncBrokerSuccess({ result: previous }));
+      store.dispatch(syncBroker({ broker: 'UPSTOX' }));
+
+      await vi.waitFor(() => {
+        expect(store.selectSignal(selectCalculatedHoldings)()[0]).toMatchObject({
+          symbol: 'COFORGE',
+          action: 'TRIM / EXIT',
+          positiveChecks: 13,
+          horizon: 'SHORT-TERM'
+        });
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves the whole last-good snapshot when every broker feed fails', async () => {
+    const verifiedHolding = {
+      ...holding,
+      action: 'BUY',
+      researchStatus: 'VERIFIED',
+      researchBatchId: '20261211_153211_997231'
+    };
+    const previous = syncResult({
+      holdings: summary([verifiedHolding]),
       positions: summary([tradingHolding]),
-      portfolio: { ...portfolio, holdings: [holding, tradingHolding] },
+      portfolio: { ...portfolio, holdings: [verifiedHolding, tradingHolding] },
       availableCash: 50
     });
     const failed = syncResult({
@@ -263,10 +551,20 @@ describe('BrokersEffects sync', () => {
       lastSuccessfulSyncAt: null
     });
     api.sync.mockReturnValue(of(failed));
+    portfolioApi.calculate.mockReturnValue(of({
+      ...portfolio,
+      holdings: [{
+        ...verifiedHolding,
+        marketValue: 24,
+        profitLoss: 4,
+        returnPercentage: 20,
+        allocationPercentage: 100
+      }]
+    }));
     const store = TestBed.inject(Store);
     store.dispatch(syncBrokerSuccess({ result: previous }));
     store.dispatch(brokerSnapshotLoaded({
-      holdings: [holding, tradingHolding],
+      holdings: [verifiedHolding, tradingHolding],
       portfolio: previous.portfolio
     }));
     store.dispatch(syncBroker({ broker: 'UPSTOX' }));
@@ -275,16 +573,86 @@ describe('BrokersEffects sync', () => {
       expect(store.selectSignal(selectBrokerSyncErrors)().UPSTOX)
         .toContain('Cash request failed');
       expect(store.selectSignal(selectBrokerSyncResults)().UPSTOX?.availableCash).toBe(50);
+      expect(store.selectSignal(selectBrokerSyncResults)().UPSTOX?.cashState).toBe('STALE');
+      expect(store.selectSignal(selectBrokerSyncResults)().UPSTOX?.staleCash).toBe(50);
     });
 
     expect(store.selectSignal(selectPortfolioSummary)().netMarketValue).toBe(24);
-    expect(store.selectSignal(selectCalculatedHoldings)()).toHaveLength(1);
+    expect(store.selectSignal(selectCalculatedHoldings)()[0]).toMatchObject({
+      symbol: 'ABC',
+      action: 'BUY',
+      researchStatus: 'VERIFIED',
+      researchBatchId: '20261211_153211_997231'
+    });
     expect(storage.saveBrokerSyncSnapshot).toHaveBeenCalledWith(
       expect.objectContaining({
         availableCash: 50,
         portfolio: expect.objectContaining({ holdings: expect.any(Array) })
       })
     );
+  });
+
+  it('does not reuse another verified account holdings after an equity-feed failure', async () => {
+    const verifiedHolding = {
+      ...holding,
+      action: 'BUY',
+      researchStatus: 'VERIFIED',
+      researchBatchId: '20261211_153211_997231'
+    };
+    const firstAccount = syncResult({
+      holdings: summary([verifiedHolding]),
+      portfolio: { ...portfolio, holdings: [verifiedHolding] },
+      accountIdentity: { displayName: 'First account', identifier: 'account-a' }
+    });
+    const secondAccountFailure = syncResult({
+      holdings: summary([]),
+      portfolio: summary([]),
+      accountIdentity: { displayName: 'Second account', identifier: 'account-b' },
+      feedDiagnostics: diagnostics({
+        EQUITY: diagnostic('ERROR', 'Holdings request failed.')
+      })
+    });
+    api.sync.mockReturnValue(of(secondAccountFailure));
+    const store = TestBed.inject(Store);
+    store.dispatch(syncBrokerSuccess({ result: firstAccount }));
+    store.dispatch(brokerSnapshotLoaded({
+      holdings: [verifiedHolding],
+      portfolio: firstAccount.portfolio
+    }));
+    store.dispatch(syncBroker({ broker: 'UPSTOX' }));
+
+    await vi.waitFor(() => {
+      expect(store.selectSignal(selectBrokerSyncResults)().UPSTOX?.accountIdentity?.identifier)
+        .toBe('account-b');
+      expect(store.selectSignal(selectCalculatedHoldings)()).toEqual([]);
+    });
+
+    expect(storage.loadBrokerSyncSnapshotForIdentity)
+      .toHaveBeenCalledWith('UPSTOX', 'account-b');
+    expect(portfolioApi.calculate).not.toHaveBeenCalled();
+  });
+
+  it('preserves an authoritative NO_RECORD when no verified research exists', async () => {
+    const noRecordHolding = {
+      ...holding,
+      symbol: 'BSE',
+      exchange: 'NSE',
+      researchStatus: 'NO_RECORD'
+    };
+    const result = syncResult({
+      holdings: summary([noRecordHolding]),
+      portfolio: { ...portfolio, holdings: [noRecordHolding] }
+    });
+    api.sync.mockReturnValue(of(result));
+    const store = TestBed.inject(Store);
+    store.dispatch(syncBroker({ broker: 'UPSTOX' }));
+
+    await vi.waitFor(() => {
+      expect(store.selectSignal(selectCalculatedHoldings)()[0]).toMatchObject({
+        symbol: 'BSE',
+        researchStatus: 'NO_RECORD'
+      });
+    });
   });
 
   it('does not reuse another identified account snapshot when the current identity is unavailable', async () => {
@@ -355,35 +723,119 @@ describe('BrokersEffects sync', () => {
   });
 
   it('records a request-level 423 backoff while preserving last-good data', async () => {
-    const previous = syncResult({
-      holdings: summary([holding]),
-      portfolio: { ...portfolio, holdings: [holding] }
-    });
-    api.sync.mockReturnValue(throwError(() => ({ status: 423 })));
-    storage.loadBrokerSyncSnapshot.mockResolvedValue({
-      metadata: metadata(previous),
-      snapshot: previous
-    });
-    const store = TestBed.inject(Store);
-    store.dispatch(syncBrokerSuccess({ result: previous }));
-    store.dispatch(brokerSnapshotLoaded({
-      holdings: [holding],
-      portfolio: previous.portfolio
-    }));
-    store.dispatch(syncBroker({ broker: 'UPSTOX' }));
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-14T05:00:00Z'));
+    try {
+      const verifiedHolding = {
+        ...holding,
+        symbol: 'BSE',
+        action: 'BUY',
+        horizon: '3–12M • 3Y+',
+        positiveChecks: 14,
+        researchStatus: 'VERIFIED',
+        researchBatchId: '20261211_153211_997231'
+      };
+      const previous = syncResult({
+        holdings: summary([verifiedHolding]),
+        portfolio: { ...portfolio, holdings: [verifiedHolding] }
+      });
+      api.sync.mockReturnValue(throwError(() => ({ status: 423 })));
+      storage.loadBrokerSyncSnapshot.mockResolvedValue({
+        metadata: metadata(previous),
+        snapshot: previous
+      });
+      const store = TestBed.inject(Store);
+      store.dispatch(syncBrokerSuccess({ result: previous }));
+      store.dispatch(brokerSnapshotLoaded({
+        holdings: [verifiedHolding],
+        portfolio: previous.portfolio
+      }));
+      store.dispatch(syncBroker({ broker: 'UPSTOX' }));
 
-    await vi.waitFor(() => {
-      expect(store.selectSignal(selectBrokerSyncErrors)().UPSTOX).toContain(
-        'last successful data remains available'
-      );
-      expect(store.selectSignal(selectBrokerSyncResults)().UPSTOX?.attemptedAt)
-        .not.toBe(previous.attemptedAt);
-    });
+      await vi.waitFor(() => {
+        expect(store.selectSignal(selectBrokerSyncErrors)().UPSTOX).toContain(
+          'last successful data remains available'
+        );
+        expect(store.selectSignal(selectBrokerSyncResults)().UPSTOX?.attemptedAt)
+          .not.toBe(previous.attemptedAt);
+      });
 
-    const failed = store.selectSignal(selectBrokerSyncResults)().UPSTOX;
-    expect(Date.parse(failed!.nextAutoRefreshAt) - Date.parse(failed!.attemptedAt))
-      .toBe(600_000);
-    expect(store.selectSignal(selectCalculatedHoldings)()).toEqual([holding]);
+      const failed = store.selectSignal(selectBrokerSyncResults)().UPSTOX;
+      expect(failed?.cashState).toBe('STALE');
+      expect(failed?.staleCash).toBe(50);
+      expect(Date.parse(failed!.nextAutoRefreshAt) - Date.parse(failed!.attemptedAt))
+        .toBe(600_000);
+      expect(store.selectSignal(selectCalculatedHoldings)()[0]).toMatchObject({
+        symbol: 'BSE',
+        action: 'BUY',
+        horizon: '3–12M • 3Y+',
+        researchStatus: 'VERIFIED',
+        researchBatchId: '20261211_153211_997231'
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears stale cash and stale errors after successful cash recovery', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-14T05:00:00Z'));
+    try {
+      const verifiedHolding = {
+        ...holding,
+        symbol: 'BSE',
+        action: 'BUY',
+        horizon: '3–12M • 3Y+',
+        positiveChecks: 14,
+        researchStatus: 'VERIFIED',
+        researchBatchId: '20261211_153211_997231'
+      };
+      const previous = syncResult({
+        holdings: summary([verifiedHolding]),
+        availableCash: 50
+      });
+      const recovered = syncResult({
+        holdings: summary([verifiedHolding]),
+        availableCash: 75,
+        portfolio: { ...portfolio, holdings: [verifiedHolding] }
+      });
+      api.sync
+        .mockReturnValueOnce(throwError(() => ({ status: 423 })))
+        .mockReturnValueOnce(of(recovered));
+      storage.loadBrokerSyncSnapshot.mockResolvedValue({
+        metadata: metadata(previous),
+        snapshot: previous
+      });
+      const store = TestBed.inject(Store);
+      store.dispatch(syncBrokerSuccess({ result: previous }));
+      store.dispatch(brokerSnapshotLoaded({
+        holdings: [verifiedHolding],
+        portfolio: previous.portfolio
+      }));
+      store.dispatch(syncBroker({ broker: 'UPSTOX' }));
+      await vi.waitFor(() => {
+        expect(store.selectSignal(selectBrokerSyncResults)().UPSTOX?.cashState)
+          .toBe('STALE');
+      });
+
+      store.dispatch(syncBroker({ broker: 'UPSTOX' }));
+      await vi.waitFor(() => {
+        const result = store.selectSignal(selectBrokerSyncResults)().UPSTOX;
+        expect(result?.availableCash).toBe(75);
+        expect(result?.cashState).toBe('VERIFIED');
+        expect(result?.staleCash).toBeNull();
+        expect(result?.syncError).toBeNull();
+      });
+      expect(store.selectSignal(selectCalculatedHoldings)()[0]).toMatchObject({
+        symbol: 'BSE',
+        action: 'BUY',
+        horizon: '3–12M • 3Y+',
+        researchStatus: 'VERIFIED',
+        researchBatchId: '20261211_153211_997231'
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('extends a request-level 423 cooldown through the settlement window', async () => {

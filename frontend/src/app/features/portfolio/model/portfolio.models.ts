@@ -5,6 +5,38 @@ export interface Holding {
   quantity: number;
   averageCost: number;
   marketPrice: number;
+  action?: string | null;
+  dailyChangePercentage?: number | null;
+  oneMonthChangePercentage?: number | null;
+  threeMonthChangePercentage?: number | null;
+  horizon?: string | null;
+  positiveChecks?: number | null;
+  gateReason?: string | null;
+  aiReview?: string | null;
+  fno?: boolean | null;
+  instrumentKey?: string | null;
+  researchStatus?: string | null;
+  researchBatchId?: string | null;
+  researchPublishedAt?: string | null;
+  researchUpdatedAt?: string | null;
+  relativeVolume?: number | null;
+  enrichment?: {
+    instrumentKey?: string | null;
+    action?: string | null;
+    dailyChangePercentage?: number | null;
+    oneMonthChangePercentage?: number | null;
+    threeMonthChangePercentage?: number | null;
+    horizon?: string | null;
+    positiveChecks?: number | null;
+    gateReason?: string | null;
+    aiReview?: string | null;
+    fno?: boolean | null;
+    researchStatus?: string | null;
+    researchBatchId?: string | null;
+    researchPublishedAt?: string | null;
+    researchUpdatedAt?: string | null;
+    relativeVolume?: number | null;
+  } | null;
 }
 
 export interface CalculatedHolding extends Holding {
@@ -22,6 +54,7 @@ export interface CalculatedHolding extends Holding {
   aiReview?: string | null;
   fno?: boolean | null;
   instrumentKey?: string | null;
+  researchStatus?: string | null;
   enrichment?: {
     instrumentKey?: string | null;
     action?: string | null;
@@ -33,6 +66,11 @@ export interface CalculatedHolding extends Holding {
     gateReason?: string | null;
     aiReview?: string | null;
     fno?: boolean | null;
+    researchStatus?: string | null;
+    researchBatchId?: string | null;
+    researchPublishedAt?: string | null;
+    researchUpdatedAt?: string | null;
+    relativeVolume?: number | null;
   } | null;
 }
 

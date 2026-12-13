@@ -69,7 +69,8 @@ public class CustomBrokerAdapter implements BrokerAdapter {
                     BrokerPayloads.number(
                         BrokerPayloads.first(row, "LTP", "ltp", "last_price"),
                         "market price"
-                    )
+                    ),
+                    BrokerPayloads.exchange(row)
                 );
             })
             .filter(java.util.Objects::nonNull)

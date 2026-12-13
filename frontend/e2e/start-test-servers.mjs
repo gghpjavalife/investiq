@@ -169,10 +169,18 @@ const mockProvider = createServer(async (request, response) => {
     }));
     return;
   }
-  if (request.method === 'GET' && url.pathname === '/v2/market-quote/ltp') {
+  if (request.method === 'GET' && url.pathname === '/v3/market-quote/ltp') {
     const key = url.searchParams.get('instrument_key') ?? '';
+    const instrumentKey = key.split(',')[0] ?? '';
     response.writeHead(200, { 'Content-Type': 'application/json' }).end(
-      JSON.stringify({ data: { [key]: { last_price: 110 } } })
+      JSON.stringify({
+        data: {
+          'NSE_EQ:E2E': {
+            last_price: 110,
+            instrument_token: instrumentKey
+          }
+        }
+      })
     );
     return;
   }
@@ -226,6 +234,7 @@ const children = [
 
 let stopping = false;
 let pendingChildren = children.length;
+let forceStopTimer;
 
 function stopChildren(exitCode = 0) {
   if (stopping) {
@@ -233,12 +242,23 @@ function stopChildren(exitCode = 0) {
   }
   stopping = true;
   process.exitCode = exitCode;
+  forceStopTimer = setTimeout(() => {
+    for (const child of children) {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGKILL');
+      }
+    }
+    mockProvider.close();
+    rmSync(isolatedStateDirectory, { recursive: true, force: true });
+    process.exit(exitCode);
+  }, 5000);
   for (const child of children) {
     if (child.exitCode === null && child.signalCode === null) {
       child.kill();
     }
   }
   if (pendingChildren <= 0) {
+    clearTimeout(forceStopTimer);
     mockProvider.close();
     rmSync(isolatedStateDirectory, { recursive: true, force: true });
     process.exit();
@@ -252,6 +272,7 @@ for (const child of children) {
     if (!stopping) {
       stopChildren(code ?? 1);
     } else if (pendingChildren <= 0) {
+      clearTimeout(forceStopTimer);
       mockProvider.close();
       rmSync(isolatedStateDirectory, { recursive: true, force: true });
       process.exit();

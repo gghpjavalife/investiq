@@ -65,7 +65,7 @@ test('enforces CSRF, expires logout session, and rejects reuse of its cookie', a
   );
   await page.getByRole('button', { name: 'Sign out' }).click();
   await logoutResponse;
-  await expect(page.locator('.auth-status')).toHaveText('Sign-in required');
+  await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
   expect((await sessionStatus(page)).data.authenticated).toBe(false);
   expect((await page.context().cookies(backendBaseUrl))
     .some(cookie => cookie.name === 'INVESTIQSESSION')).toBe(false);

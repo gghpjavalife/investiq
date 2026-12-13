@@ -120,9 +120,9 @@ export async function loginAs(
 
   if (options.invalidState) {
     await expect(page).toHaveURL(/auth=failed/);
-    await expect(page.locator('.auth-status')).toHaveText('Sign-in required');
+    await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
   } else {
-    await expect(page.locator('.auth-status')).toHaveText('Signed in');
+    await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
     expect(preAuthenticationSessionId).not.toBe('');
   }
 

@@ -141,7 +141,7 @@ public class BrokerIntegrationService {
                 input.exchange(),
                 research.getOrDefault(
                     input.symbol().toUpperCase(java.util.Locale.ROOT),
-                    HoldingResearchEnrichment.unavailable()
+                    HoldingResearchEnrichment.noRecord()
                 )
             ))
             .toList();

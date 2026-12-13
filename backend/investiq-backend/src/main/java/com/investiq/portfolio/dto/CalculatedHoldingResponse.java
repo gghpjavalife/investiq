@@ -11,6 +11,7 @@ public record CalculatedHoldingResponse(
     BigDecimal profitLoss,
     BigDecimal returnPercentage,
     BigDecimal allocationPercentage,
+    String exchange,
     String action,
     BigDecimal dailyChangePercentage,
     BigDecimal oneMonthChangePercentage,
@@ -20,6 +21,11 @@ public record CalculatedHoldingResponse(
     String gateReason,
     String aiReview,
     Boolean fno,
-    String instrumentKey
+    String instrumentKey,
+    String researchStatus,
+    String researchBatchId,
+    String researchPublishedAt,
+    String researchUpdatedAt,
+    Double relativeVolume
 ) {
 }

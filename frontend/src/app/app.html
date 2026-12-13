@@ -24,17 +24,6 @@
           </svg>
           User settings
         </a>
-        <span class="auth-status" role="status">
-          @if (authenticationState().status === 'authenticated') {
-            {{ authenticationState().mode === 'oidc' ? 'Signed in' : 'Local access active' }}
-          } @else if (authenticationState().status === 'checking') {
-            Checking backend access…
-          } @else if (authenticationState().status === 'unauthenticated') {
-            Sign-in required
-          } @else {
-            Backend access unavailable
-          }
-        </span>
         @if (authenticationState().mode === 'oidc') {
           @if (authenticationState().status === 'authenticated') {
             <button mat-button type="button" (click)="logout()">Sign out</button>
@@ -188,12 +177,4 @@
     </footer>
   </section>
 
-  <details class="additional-navigation">
-    <summary>Other InvestIQ workspaces</summary>
-    <nav aria-label="Additional InvestIQ workspaces">
-      @for (link of additionalNavigationLinks; track link.path) {
-        <a [routerLink]="link.path" routerLinkActive="active">{{ link.label }}</a>
-      }
-    </nav>
-  </details>
 </div>

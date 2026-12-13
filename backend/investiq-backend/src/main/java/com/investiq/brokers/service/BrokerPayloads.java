@@ -69,6 +69,16 @@ final class BrokerPayloads {
         BigDecimal averageCost,
         BigDecimal marketPrice
     ) {
+        return holding(symbol, quantity, averageCost, marketPrice, null);
+    }
+
+    static HoldingInput holding(
+        String symbol,
+        BigDecimal quantity,
+        BigDecimal averageCost,
+        BigDecimal marketPrice,
+        String exchange
+    ) {
         String normalizedSymbol = symbol.trim().toUpperCase(java.util.Locale.ROOT)
             .replaceFirst("-EQ$", "");
         if (normalizedSymbol.isBlank()) {
@@ -82,8 +92,42 @@ final class BrokerPayloads {
             "Equity",
             quantity,
             averageCost,
-            marketPrice
+            marketPrice,
+            normalizeExchange(exchange)
         );
+    }
+
+    static String exchange(Map<?, ?> row) {
+        String exchange = normalizeExchange(text(
+            row, "exchange", "exchangeSegment", "exchange_segment"
+        ));
+        if (exchange != null) {
+            return exchange;
+        }
+        String instrumentKey = text(
+            row, "instrument_token", "instrumentToken", "instrument_key", "instrumentKey"
+        ).toUpperCase(java.util.Locale.ROOT);
+        if (instrumentKey.startsWith("NSE_EQ|")) {
+            return "NSE";
+        }
+        if (instrumentKey.startsWith("BSE_EQ|")) {
+            return "BSE";
+        }
+        return null;
+    }
+
+    private static String normalizeExchange(String exchange) {
+        if (exchange == null || exchange.isBlank()) {
+            return null;
+        }
+        String normalized = exchange.trim().toUpperCase(java.util.Locale.ROOT);
+        if (normalized.equals("NSE") || normalized.startsWith("NSE_")) {
+            return "NSE";
+        }
+        if (normalized.equals("BSE") || normalized.startsWith("BSE_")) {
+            return "BSE";
+        }
+        return null;
     }
 
     static boolean isNse(Map<?, ?> row) {

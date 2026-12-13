@@ -1,9 +1,10 @@
 package com.investiq.brokers.service;
 
+import com.investiq.brokers.exception.BrokerConfigurationValidationException;
+import com.investiq.brokers.model.BrokerCallbackConfiguration;
 import com.investiq.brokers.model.BrokerConfigurationRequest;
 import com.investiq.brokers.model.BrokerConfigurationStatus;
 import com.investiq.brokers.model.BrokerId;
-import com.investiq.brokers.exception.BrokerConfigurationValidationException;
 import com.investiq.brokers.service.BrokerCredentialVault.BrokerSecret;
 import com.investiq.security.VerifiedOwnerScope;
 import java.util.Arrays;
@@ -33,14 +34,26 @@ public class BrokerConfigurationService {
     );
 
     private final Supplier<BrokerCredentialVault> vaultSupplier;
+    private final BrokerOAuthProperties oauthProperties;
 
     @Autowired
-    public BrokerConfigurationService(ObjectProvider<BrokerCredentialVault> vault) {
-        this(vault::getIfAvailable);
+    public BrokerConfigurationService(
+        ObjectProvider<BrokerCredentialVault> vault,
+        BrokerOAuthProperties oauthProperties
+    ) {
+        this(vault::getIfAvailable, oauthProperties);
     }
 
     BrokerConfigurationService(Supplier<BrokerCredentialVault> vaultSupplier) {
+        this(vaultSupplier, new BrokerOAuthProperties());
+    }
+
+    BrokerConfigurationService(
+        Supplier<BrokerCredentialVault> vaultSupplier,
+        BrokerOAuthProperties oauthProperties
+    ) {
         this.vaultSupplier = vaultSupplier;
+        this.oauthProperties = oauthProperties;
     }
 
     public List<BrokerConfigurationStatus> statuses(VerifiedOwnerScope owner) {
@@ -49,7 +62,7 @@ public class BrokerConfigurationService {
 
     public BrokerConfigurationStatus status(VerifiedOwnerScope owner, BrokerId broker) {
         if (!REQUIRED_FIELDS.containsKey(broker)) {
-            return new BrokerConfigurationStatus(
+            return status(
                 broker,
                 false,
                 false,
@@ -58,7 +71,7 @@ public class BrokerConfigurationService {
         }
         BrokerCredentialVault vault = vaultSupplier.get();
         if (!isLocalOwner(owner)) {
-            return new BrokerConfigurationStatus(
+            return status(
                 broker,
                 false,
                 false,
@@ -66,7 +79,7 @@ public class BrokerConfigurationService {
             );
         }
         if (vault == null) {
-            return new BrokerConfigurationStatus(
+            return status(
                 broker,
                 false,
                 false,
@@ -74,7 +87,7 @@ public class BrokerConfigurationService {
             );
         }
         boolean configured = hasRequiredFields(vault, owner, broker);
-        return new BrokerConfigurationStatus(
+        return status(
             broker,
             configured,
             true,
@@ -147,6 +160,23 @@ public class BrokerConfigurationService {
 
     static String configField(String name) {
         return "config." + name;
+    }
+
+    private BrokerConfigurationStatus status(
+        BrokerId broker,
+        boolean configured,
+        boolean credentialStorageAvailable,
+        String message
+    ) {
+        BrokerCallbackConfiguration callback = oauthProperties.callbackConfiguration(broker);
+        return new BrokerConfigurationStatus(
+            broker,
+            configured,
+            credentialStorageAvailable,
+            message,
+            callback.status(),
+            callback.url()
+        );
     }
 
     private boolean hasRequiredFields(

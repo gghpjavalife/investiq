@@ -1,5 +1,8 @@
 package com.investiq.brokers.service;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.investiq.brokers.exception.BrokerDataException;
 import com.investiq.brokers.exception.BrokerIntegrationUnavailableException;
 import com.investiq.brokers.model.BrokerAccountIdentity;
@@ -9,15 +12,19 @@ import com.investiq.brokers.model.BrokerSyncFeed;
 import com.investiq.brokers.model.BrokerSyncFeedDiagnostic;
 import com.investiq.brokers.model.BrokerSyncFeedStatus;
 import com.investiq.security.VerifiedOwnerScope;
+import java.net.URI;
 import java.time.Instant;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.MediaType;
@@ -36,6 +43,14 @@ import org.springframework.web.util.UriComponentsBuilder;
     matchIfMissing = true
 )
 public class HttpBrokerReadOnlyClient implements BrokerReadOnlyClient {
+    private static final ObjectMapper ERROR_RESPONSE_MAPPER = new ObjectMapper();
+    private static final Set<String> SAFE_DIAGNOSTIC_QUERY_PARAMETERS =
+        Set.of("api_version", "segment");
+    private static final Pattern SAFE_DIAGNOSTIC_VALUE =
+        Pattern.compile("[A-Za-z0-9._-]{1,32}");
+    private static final Pattern SAFE_PROVIDER_ERROR_CODE =
+        Pattern.compile("[A-Za-z0-9._-]{1,64}");
+
     private final RestClient restClient;
     private final BrokerOAuthProperties properties;
     private final BrokerOAuthService oauth;
@@ -91,7 +106,10 @@ public class HttpBrokerReadOnlyClient implements BrokerReadOnlyClient {
 
     private BrokerReadOnlySnapshot fetchUpstox(VerifiedOwnerScope owner, String token) {
         String base = properties.getUpstox().getApiBaseUri();
-        Map<String, String> headers = Map.of("Authorization", "Bearer " + token);
+        Map<String, String> headers = Map.of(
+            "Authorization", "Bearer " + token,
+            "Content-Type", MediaType.APPLICATION_JSON_VALUE
+        );
         var diagnostics = new EnumMap<BrokerSyncFeed, BrokerSyncFeedDiagnostic>(
             BrokerSyncFeed.class
         );
@@ -126,26 +144,47 @@ public class HttpBrokerReadOnlyClient implements BrokerReadOnlyClient {
         List<String> instrumentKeys = holdings.stream()
             .map(row -> value(row, "instrument_token"))
             .filter(value -> !value.isBlank())
+            .map(this::normalizeUpstoxInstrumentKey)
             .toList();
         if (instrumentKeys.isEmpty()) {
             return payload;
         }
-        String uri = UriComponentsBuilder.fromUriString(base + "/market-quote/ltp")
+        URI uri = UriComponentsBuilder.fromUriString(base)
+            .replacePath("/v3/market-quote/ltp")
+            .replaceQuery(null)
             .queryParam("instrument_key", String.join(",", instrumentKeys))
             .build()
             .encode()
-            .toUriString();
-        Object quotePayload = get(uri, Map.of("Authorization", "Bearer " + token));
+            .toUri();
+        Object quotePayload = get(uri, Map.of(
+            "Authorization", "Bearer " + token,
+            "Content-Type", MediaType.APPLICATION_JSON_VALUE
+        ));
         Map<?, ?> quotes = object(object(quotePayload).get("data"));
         for (Map<String, Object> holding : holdings) {
-            String key = value(holding, "instrument_token");
+            String key = normalizeUpstoxInstrumentKey(value(holding, "instrument_token"));
             Map<?, ?> quote = object(quotes.get(key));
+            if (quote.isEmpty()) {
+                for (Object candidate : quotes.values()) {
+                    Map<?, ?> candidateQuote = object(candidate);
+                    Object instrumentToken = candidateQuote.get("instrument_token");
+                    if (instrumentToken != null
+                        && key.equals(normalizeUpstoxInstrumentKey(instrumentToken.toString()))) {
+                        quote = candidateQuote;
+                        break;
+                    }
+                }
+            }
             Object price = quote.get("last_price");
             if (price != null) {
                 holding.put("last_price", price);
             }
         }
         return Map.of("data", holdings);
+    }
+
+    private String normalizeUpstoxInstrumentKey(String key) {
+        return key.trim().toUpperCase(Locale.ROOT).replace(':', '|');
     }
 
     private BrokerReadOnlySnapshot fetchZerodha(VerifiedOwnerScope owner, String token) {
@@ -449,6 +488,10 @@ public class HttpBrokerReadOnlyClient implements BrokerReadOnlyClient {
     }
 
     private Object get(String uri, Map<String, String> headers) {
+        return get(URI.create(uri), headers);
+    }
+
+    private Object get(URI uri, Map<String, String> headers) {
         try {
             return restClient.get()
                 .uri(uri)
@@ -459,8 +502,7 @@ public class HttpBrokerReadOnlyClient implements BrokerReadOnlyClient {
         } catch (RestClientResponseException exception) {
             Long retryAfterSeconds = retryAfterSeconds(exception.getResponseHeaders());
             throw new BrokerDataException(
-                "Broker read-only request failed with HTTP "
-                    + exception.getStatusCode().value() + ".",
+                requestFailureMessage(uri.toString(), exception),
                 exception.getStatusCode().value(),
                 retryAfterSeconds
             );
@@ -482,13 +524,69 @@ public class HttpBrokerReadOnlyClient implements BrokerReadOnlyClient {
         } catch (RestClientResponseException exception) {
             Long retryAfterSeconds = retryAfterSeconds(exception.getResponseHeaders());
             throw new BrokerDataException(
-                "Broker read-only quote request failed with HTTP "
-                    + exception.getStatusCode().value() + ".",
+                requestFailureMessage(uri, exception),
                 exception.getStatusCode().value(),
                 retryAfterSeconds
             );
         } catch (RestClientException exception) {
             throw new BrokerDataException("Broker read-only quote request failed due to a network or timeout error.");
+        }
+    }
+
+    private String requestFailureMessage(
+        String uri,
+        RestClientResponseException exception
+    ) {
+        String message = "Broker read-only request to " + safeRequestTarget(uri)
+            + " failed with HTTP " + exception.getStatusCode().value();
+        String providerCode = providerErrorCode(exception.getResponseBodyAsString());
+        if (providerCode != null) {
+            message += " (provider code: " + providerCode + ")";
+        }
+        return message + ".";
+    }
+
+    private String safeRequestTarget(String requestUri) {
+        URI uri = URI.create(requestUri);
+        List<String> safeParameters = new ArrayList<>();
+        String query = uri.getRawQuery();
+        if (query != null) {
+            for (String parameter : query.split("&")) {
+                int separator = parameter.indexOf('=');
+                if (separator <= 0) {
+                    continue;
+                }
+                String name = parameter.substring(0, separator);
+                String value = parameter.substring(separator + 1);
+                if (SAFE_DIAGNOSTIC_QUERY_PARAMETERS.contains(name)
+                    && SAFE_DIAGNOSTIC_VALUE.matcher(value).matches()) {
+                    safeParameters.add(name + "=" + value);
+                }
+            }
+        }
+        String path = uri.getRawPath();
+        return safeParameters.isEmpty()
+            ? path
+            : path + "?" + String.join("&", safeParameters);
+    }
+
+    private String providerErrorCode(String responseBody) {
+        if (responseBody == null || responseBody.isBlank()) {
+            return null;
+        }
+        try {
+            JsonNode root = ERROR_RESPONSE_MAPPER.readTree(responseBody);
+            JsonNode code = root == null ? null : root.findValue("errorCode");
+            if (code == null && root != null) {
+                code = root.findValue("error_code");
+            }
+            if (code == null || !code.isTextual()) {
+                return null;
+            }
+            String value = code.asText();
+            return SAFE_PROVIDER_ERROR_CODE.matcher(value).matches() ? value : null;
+        } catch (JsonProcessingException exception) {
+            return null;
         }
     }
 

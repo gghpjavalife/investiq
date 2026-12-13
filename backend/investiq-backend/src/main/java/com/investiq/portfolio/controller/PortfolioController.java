@@ -3,7 +3,9 @@ package com.investiq.portfolio.controller;
 import com.investiq.portfolio.dto.CalculatedHoldingResponse;
 import com.investiq.portfolio.dto.PortfolioRequest;
 import com.investiq.portfolio.dto.PortfolioResponse;
+import com.investiq.portfolio.dto.HoldingResearchRequest;
 import com.investiq.portfolio.model.HoldingInput;
+import com.investiq.portfolio.model.HoldingResearchEnrichment;
 import com.investiq.portfolio.model.PortfolioSummary;
 import com.investiq.portfolio.service.PortfolioCalculationService;
 import com.investiq.shared.dto.ApiResponse;
@@ -33,7 +35,9 @@ public class PortfolioController {
                 holding.assetType(),
                 holding.quantity(),
                 holding.averageCost(),
-                holding.marketPrice()
+                holding.marketPrice(),
+                holding.exchange(),
+                enrichmentFromRequest(holding.enrichment())
             ))
             .toList();
         PortfolioSummary summary = calculationService.calculate(inputs);
@@ -47,6 +51,7 @@ public class PortfolioController {
                 holding.profitLoss(),
                 holding.returnPercentage(),
                 holding.allocationPercentage(),
+                holding.exchange(),
                 holding.enrichment().action(),
                 holding.enrichment().dailyChangePercentage(),
                 holding.enrichment().oneMonthChangePercentage(),
@@ -56,7 +61,12 @@ public class PortfolioController {
                 holding.enrichment().gateReason(),
                 holding.enrichment().aiReview(),
                 holding.enrichment().fno(),
-                holding.enrichment().instrumentKey()
+                holding.enrichment().instrumentKey(),
+                holding.enrichment().researchStatus(),
+                holding.enrichment().researchBatchId(),
+                holding.enrichment().researchPublishedAt(),
+                holding.enrichment().researchUpdatedAt(),
+                holding.enrichment().relativeVolume()
             ))
             .toList();
         return ApiResponse.success(new PortfolioResponse(
@@ -67,5 +77,31 @@ public class PortfolioController {
             summary.returnPercentage(),
             holdings
         ));
+    }
+
+    private HoldingResearchEnrichment enrichmentFromRequest(
+        HoldingResearchRequest request
+    ) {
+        if (request == null) {
+            return null;
+        }
+        return new HoldingResearchEnrichment(
+            request.instrumentKey(),
+            request.action(),
+            request.dailyChangePercentage(),
+            request.oneMonthChangePercentage(),
+            request.threeMonthChangePercentage(),
+            request.horizon(),
+            request.positiveChecks(),
+            request.gateReason(),
+            request.aiReview(),
+            request.fno(),
+            request.researchBatchId(),
+            request.researchPublishedAt(),
+            request.researchUpdatedAt(),
+            request.relativeVolume(),
+            request.enrichmentJson(),
+            request.researchStatus()
+        );
     }
 }

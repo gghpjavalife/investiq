@@ -293,7 +293,10 @@ export class BrokersEffects {
       || (!mutualFundsSucceeded && previous.mutualFunds.holdings.length > 0)
     ));
     const holdings = equitySucceeded
-      ? incoming.holdings
+      ? this.mergeVerifiedResearch(
+          incoming.holdings,
+          previous?.holdings ?? null
+        )
       : previous?.holdings ?? incoming.holdings;
     const positions = tradingSucceeded
       ? incoming.positions
@@ -304,6 +307,11 @@ export class BrokersEffects {
     const availableCash = cashSucceeded
       ? incoming.availableCash
       : previous?.availableCash ?? incoming.availableCash;
+    const cashState = cashSucceeded
+      ? (incoming.availableCash == null ? 'UNAVAILABLE' : 'VERIFIED')
+      : previous?.availableCash != null
+        ? 'STALE'
+        : 'UNAVAILABLE';
     const allHoldings = [
       ...holdings.holdings.map(holding => ({
         ...holding,
@@ -319,7 +327,10 @@ export class BrokersEffects {
       }))
     ];
 
-    let portfolio = incoming.portfolio;
+    let portfolio = this.mergeVerifiedResearch(
+      incoming.portfolio,
+      previous?.portfolio ?? null
+    );
     if (hasRetainedFeed) {
       portfolio = await firstValueFrom(this.portfolioApi.calculate(
         this.toRawHoldings(allHoldings)
@@ -347,7 +358,9 @@ export class BrokersEffects {
       attemptedAt: incoming.attemptedAt,
       lastSuccessfulSyncAt,
       feedDiagnostics,
-      syncError
+      syncError,
+      cashState,
+      staleCash: cashState === 'STALE' ? availableCash : null
     };
     if (!this.isCurrentScope(scopeKey)) {
       throw new Error('Authenticated account changed during broker synchronization.');
@@ -388,7 +401,9 @@ export class BrokersEffects {
       attemptedAt,
       nextAutoRefreshAt,
       syncError: message,
-      feedDiagnostics
+      feedDiagnostics,
+      cashState: previous?.availableCash != null ? 'STALE' as const : 'UNAVAILABLE' as const,
+      staleCash: previous?.availableCash ?? null
     };
     if (!this.isCurrentScope(scopeKey)) {
       throw new Error('Authenticated account changed during broker synchronization.');
@@ -423,13 +438,143 @@ export class BrokersEffects {
     };
   }
 
+  private mergeVerifiedResearch(
+    incoming: BrokerPortfolioSummary,
+    previous: BrokerPortfolioSummary | null
+  ): BrokerPortfolioSummary {
+    if (!previous) {
+      return incoming;
+    }
+    const holdings = incoming.holdings.map(holding => {
+      const prior = this.findMatchingResearchHolding(holding, previous.holdings);
+      if (!prior) {
+        return holding;
+      }
+      const incomingStatus = holding.researchStatus
+        ?? holding.enrichment?.researchStatus;
+      const priorStatus = prior.researchStatus
+        ?? prior.enrichment?.researchStatus;
+      if (incomingStatus === 'VERIFIED' && priorStatus === 'VERIFIED') {
+        return this.researchIsNewer(holding, prior) ? holding : prior;
+      }
+      if (priorStatus === 'VERIFIED'
+        && incomingStatus !== 'VERIFIED') {
+        return {
+          ...holding,
+          action: prior.action,
+          dailyChangePercentage: prior.dailyChangePercentage,
+          oneMonthChangePercentage: prior.oneMonthChangePercentage,
+          threeMonthChangePercentage: prior.threeMonthChangePercentage,
+          horizon: prior.horizon,
+          positiveChecks: prior.positiveChecks,
+          gateReason: prior.gateReason,
+          aiReview: prior.aiReview,
+          fno: prior.fno,
+          instrumentKey: prior.instrumentKey,
+          researchStatus: prior.researchStatus,
+          researchBatchId: prior.researchBatchId,
+          researchPublishedAt: prior.researchPublishedAt,
+          researchUpdatedAt: prior.researchUpdatedAt,
+          relativeVolume: prior.relativeVolume,
+          enrichment: prior.enrichment ?? {
+            instrumentKey: prior.instrumentKey,
+            action: prior.action,
+            dailyChangePercentage: prior.dailyChangePercentage,
+            oneMonthChangePercentage: prior.oneMonthChangePercentage,
+            threeMonthChangePercentage: prior.threeMonthChangePercentage,
+            horizon: prior.horizon,
+            positiveChecks: prior.positiveChecks,
+            gateReason: prior.gateReason,
+            aiReview: prior.aiReview,
+            fno: prior.fno,
+            researchStatus: prior.researchStatus
+          }
+        };
+      }
+      return holding;
+    });
+    return { ...incoming, holdings };
+  }
+
+  private findMatchingResearchHolding(
+    incoming: BrokerPortfolioSummary['holdings'][number],
+    previous: BrokerPortfolioSummary['holdings']
+  ): BrokerPortfolioSummary['holdings'][number] | undefined {
+    const incomingIdentity = this.researchIdentity(incoming);
+    const exactMatch = previous.find(
+      holding => this.researchIdentity(holding) === incomingIdentity
+    );
+    if (exactMatch) {
+      return exactMatch;
+    }
+
+    const incomingInstrumentKey = incoming.instrumentKey?.trim().toUpperCase();
+    const candidates = previous.filter(holding => {
+      const previousInstrumentKey = holding.instrumentKey?.trim().toUpperCase();
+      const incomingExchange = incoming.exchange?.trim().toUpperCase();
+      const previousExchange = holding.exchange?.trim().toUpperCase();
+      return holding.symbol.trim().toUpperCase() === incoming.symbol.trim().toUpperCase()
+        && (!incomingExchange || !previousExchange || incomingExchange === previousExchange)
+        && (!incomingInstrumentKey || !previousInstrumentKey);
+    });
+    return candidates.length === 1 ? candidates[0] : undefined;
+  }
+
+  private researchIdentity(
+    holding: BrokerPortfolioSummary['holdings'][number]
+  ): string {
+    return [
+      holding.exchange?.trim().toUpperCase() ?? '',
+      holding.symbol.trim().toUpperCase(),
+      holding.instrumentKey?.trim().toUpperCase() ?? ''
+    ].join(':');
+  }
+
+  private researchIsNewer(
+    incoming: BrokerPortfolioSummary['holdings'][number],
+    prior: BrokerPortfolioSummary['holdings'][number]
+  ): boolean {
+    const incomingUpdated = incoming.researchUpdatedAt
+      ?? incoming.researchPublishedAt
+      ?? '';
+    const priorUpdated = prior.researchUpdatedAt
+      ?? prior.researchPublishedAt
+      ?? '';
+    if (!incomingUpdated || !priorUpdated) {
+      return true;
+    }
+    const incomingTime = Date.parse(incomingUpdated);
+    const priorTime = Date.parse(priorUpdated);
+    if (Number.isFinite(incomingTime) && Number.isFinite(priorTime)) {
+      return incomingTime >= priorTime;
+    }
+    return incomingUpdated >= priorUpdated;
+  }
+
   private toHoldings(portfolio: PortfolioResponse): Holding[] {
     return portfolio.holdings.map(holding => ({
       symbol: holding.symbol,
+      exchange: holding.exchange,
       assetType: holding.assetType,
       quantity: holding.quantity,
       averageCost: holding.averageCost,
-      marketPrice: holding.marketPrice
+      marketPrice: holding.marketPrice,
+      action: holding.action,
+      dailyChangePercentage: holding.dailyChangePercentage,
+      oneMonthChangePercentage: holding.oneMonthChangePercentage,
+      threeMonthChangePercentage: holding.threeMonthChangePercentage,
+      horizon: holding.horizon,
+      positiveChecks: holding.positiveChecks,
+      gateReason: holding.gateReason,
+      aiReview: holding.aiReview,
+      fno: holding.fno,
+      instrumentKey: holding.instrumentKey,
+      researchStatus: holding.researchStatus,
+      researchBatchId: holding.researchBatchId,
+      researchPublishedAt: holding.researchPublishedAt,
+      researchUpdatedAt: holding.researchUpdatedAt,
+      relativeVolume: holding.relativeVolume,
+      enrichment: holding.enrichment
     }));
   }
 
@@ -438,10 +583,39 @@ export class BrokersEffects {
   ): Holding[] {
     return holdings.map(holding => ({
       symbol: holding.symbol,
+      exchange: holding.exchange,
       assetType: holding.assetType,
       quantity: holding.quantity,
       averageCost: holding.averageCost,
-      marketPrice: holding.marketPrice
+      marketPrice: holding.marketPrice,
+      action: holding.action,
+      dailyChangePercentage: holding.dailyChangePercentage,
+      oneMonthChangePercentage: holding.oneMonthChangePercentage,
+      threeMonthChangePercentage: holding.threeMonthChangePercentage,
+      horizon: holding.horizon,
+      positiveChecks: holding.positiveChecks,
+      gateReason: holding.gateReason,
+      aiReview: holding.aiReview,
+      fno: holding.fno,
+      instrumentKey: holding.instrumentKey,
+      researchStatus: holding.researchStatus,
+      researchBatchId: holding.researchBatchId,
+      researchPublishedAt: holding.researchPublishedAt,
+      researchUpdatedAt: holding.researchUpdatedAt,
+      relativeVolume: holding.relativeVolume,
+      enrichment: holding.enrichment ?? {
+        instrumentKey: holding.instrumentKey,
+        action: holding.action,
+        dailyChangePercentage: holding.dailyChangePercentage,
+        oneMonthChangePercentage: holding.oneMonthChangePercentage,
+        threeMonthChangePercentage: holding.threeMonthChangePercentage,
+        horizon: holding.horizon,
+        positiveChecks: holding.positiveChecks,
+        gateReason: holding.gateReason,
+        aiReview: holding.aiReview,
+        fno: holding.fno,
+        researchStatus: holding.researchStatus
+      }
     }));
   }
 

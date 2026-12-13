@@ -28,6 +28,7 @@ import {
   BROKER_CREDENTIAL_NON_WHITESPACE_PATTERN,
   BROKER_CREDENTIAL_SAFE_TEXT_PATTERN,
   BrokerConfigurationStatus,
+  BrokerCallbackStatus,
   BrokerId,
   BrokerConfigurationDefinition,
   ConfigurableBrokerId
@@ -278,6 +279,8 @@ export class SettingsComponent {
   readonly aiModelIsCustom = signal(false);
   readonly aiApiKeyVisible = signal(false);
   readonly visibleBrokerCredentialFields = signal<Record<string, boolean>>({});
+  readonly copiedCallbackFor = signal<ConfigurableBrokerId | null>(null);
+  readonly callbackCopyErrorFor = signal<ConfigurableBrokerId | null>(null);
   readonly brokerConfigurationError = signal<string | null>(null);
   readonly brokerConfigurationMessage = signal<string | null>(null);
   readonly brokerConfigurations = signal<BrokerConfigurationStatus[]>([]);
@@ -752,6 +755,49 @@ export class SettingsComponent {
     return this.brokerConfigurations().find(status => status.broker === broker);
   }
 
+  callbackStatusLabel(status: BrokerCallbackStatus): string {
+    return {
+      AVAILABLE: 'Available',
+      MISSING: 'Missing',
+      INVALID: 'Invalid',
+      NOT_APPLICABLE: 'Not applicable'
+    }[status];
+  }
+
+  callbackRegistrationTarget(broker: BrokerId): string {
+    switch (broker) {
+      case 'UPSTOX':
+        return 'Upstox Developer App';
+      case 'ZERODHA':
+        return 'Zerodha Kite Connect app';
+      case 'DHAN':
+        return 'Dhan developer app';
+      case 'ANGEL_ONE':
+      case 'CUSTOM':
+        return 'broker app';
+    }
+  }
+
+  async copyCallbackUrl(broker: BrokerConfigurationDefinition): Promise<void> {
+    this.copiedCallbackFor.set(null);
+    this.callbackCopyErrorFor.set(null);
+    const status = this.configurationStatus(broker.id);
+    if (status?.callbackStatus !== 'AVAILABLE' || !status.callbackUrl) {
+      this.callbackCopyErrorFor.set(broker.id);
+      return;
+    }
+
+    try {
+      if (typeof navigator.clipboard?.writeText !== 'function') {
+        throw new Error('Clipboard access is unavailable.');
+      }
+      await navigator.clipboard.writeText(status.callbackUrl);
+      this.copiedCallbackFor.set(broker.id);
+    } catch {
+      this.callbackCopyErrorFor.set(broker.id);
+    }
+  }
+
   aiCredentialStatus(profile: AiProviderProfilePreference): AiCredentialStatus | undefined {
     return this.aiCredentialStatuses()[profile.id];
   }
@@ -1143,6 +1189,8 @@ export class SettingsComponent {
     this.profileStorageStatus.set(null);
     this.profileForm.reset(DEFAULT_USER_PROFILE_SETTINGS, { emitEvent: false });
     this.visibleBrokerCredentialFields.set({});
+    this.copiedCallbackFor.set(null);
+    this.callbackCopyErrorFor.set(null);
     this.aiApiKeyVisible.set(false);
     this.aiModelIsCustom.set(false);
     this.form.reset({

@@ -53,7 +53,8 @@ public class UpstoxBrokerAdapter implements BrokerAdapter {
                     BrokerPayloads.text(row, "trading_symbol", "tradingsymbol"),
                     quantity,
                     BrokerPayloads.number(BrokerPayloads.first(row, "average_price"), "average price"),
-                    BrokerPayloads.number(BrokerPayloads.first(row, "last_price"), "market price")
+                    BrokerPayloads.number(BrokerPayloads.first(row, "last_price"), "market price"),
+                    BrokerPayloads.exchange(row)
                 );
             })
             .filter(java.util.Objects::nonNull)

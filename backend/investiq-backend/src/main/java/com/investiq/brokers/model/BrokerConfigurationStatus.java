@@ -4,6 +4,8 @@ public record BrokerConfigurationStatus(
     BrokerId broker,
     boolean configured,
     boolean credentialStorageAvailable,
-    String message
+    String message,
+    BrokerCallbackConfiguration.CallbackStatus callbackStatus,
+    String callbackUrl
 ) {
 }

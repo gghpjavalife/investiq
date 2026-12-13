@@ -1,5 +1,5 @@
 <main class="dashboard" [attr.data-presentation-state]="presentationState()">
-  @if (brokerCallbackMessage(); as callbackMessage) {
+  @if (visibleBrokerCallbackMessage(); as callbackMessage) {
     <p class="credential-status" role="status">{{ callbackMessage }}</p>
   }
 
@@ -63,11 +63,6 @@
             role="status"
           >
             {{ brokerStatusMessage(broker) }}
-          </p>
-          <p class="credential-status" role="status">
-            {{ broker.configurationSaved
-              ? 'Broker configuration is saved in the encrypted local vault.'
-              : 'No broker-specific configuration is saved yet.' }}
             <a routerLink="/settings">Manage broker configuration</a>
           </p>
 
@@ -191,19 +186,9 @@
               >
                 {{ broker.displayName }} connected
               </span>
-              @if (broker.connectionMessage) {
-                <span class="broker-connection-message">
-                  {{ broker.connectionMessage }}
-                </span>
-              }
               @if (brokerAccountLabel(); as accountLabel) {
                 <span class="broker-account-label" aria-label="Connected broker account">
                   {{ accountLabel }}
-                </span>
-              }
-              @if (broker.configurationSaved) {
-                <span class="credential-status">
-                  Configuration saved in the encrypted local vault
                 </span>
               }
             </div>
@@ -240,7 +225,9 @@
           @if (autoRefreshStatus(); as autoStatus) {
             <p class="sync-status" role="status">{{ autoStatus }}</p>
           }
-          <p class="sync-status" role="status">{{ brokerSyncDiagnostics() }}</p>
+          @if (brokerSyncDiagnostics(); as syncDiagnostics) {
+            <p class="sync-status" role="status">{{ syncDiagnostics }}</p>
+          }
         }
         @if (selectedBrokerSyncError(); as refreshError) {
           <p class="stale" role="status">
@@ -422,37 +409,6 @@
       } @else if (selectedHoldings().length === 0) {
         <p class="empty" role="status">{{ emptyHoldingsMessage() }}</p>
       } @else {
-        <div class="connected-controls table-toolbar" aria-label="Portfolio table actions">
-          <div class="connected-controls">
-            <button mat-button type="button" (click)="copyPortfolioPage()" [disabled]="pageHoldings().length === 0">
-              Copy page
-            </button>
-            <button mat-button type="button" (click)="downloadPortfolioCsv()">
-              Download CSV
-            </button>
-            <button
-              mat-flat-button
-              color="primary"
-              type="button"
-              (click)="addSelectedToCart()"
-              [disabled]="!canAddSelectedToCart()"
-            >
-              {{ addingToCart() ? 'Adding…' : 'Add to cart' }}
-            </button>
-            <span class="selection-count" aria-live="polite">
-              {{ selectedCount() }} selected
-            </span>
-          </div>
-          <label class="connected-controls page-size">
-            Rows per page
-            <select [value]="pageSize()" (change)="setPageSize($event)">
-              <option value="10">10</option>
-              <option value="25">25</option>
-              <option value="50">50</option>
-              <option value="100">100</option>
-            </select>
-          </label>
-        </div>
         @if (cartMessage(); as message) {
           <p class="connected-note" role="status">{{ message }}</p>
         }
@@ -477,7 +433,11 @@
                     />
                   </th>
                   @for (column of tableColumns(); track column.key) {
-                    <th scope="col" [attr.aria-sort]="sortIndicator(column) || null">
+                    <th
+                      scope="col"
+                      [attr.aria-sort]="sortIndicator(column) || null"
+                      [class.horizon-column]="column.key === 'horizon'"
+                    >
                       @if (column.sortable !== false) {
                         <button
                           mat-button
@@ -550,7 +510,45 @@
                       />
                     </td>
                     @for (column of tableColumns(); track column.key) {
-                      <td>{{ formatPortfolioValue(holding, column) }}</td>
+                      <td
+                        [class.ticker-cell]="column.key === 'symbol'"
+                        [class.horizon-column]="column.key === 'horizon'"
+                        [attr.data-action]="column.key === 'action'
+                          ? formatPortfolioValue(holding, column)
+                          : null"
+                        [attr.data-gate]="column.key === 'gateReason'
+                          ? formatPortfolioValue(holding, column)
+                          : null"
+                      >
+                        @if (column.key === 'symbol') {
+                          {{ formatPortfolioValue(holding, column) }}
+                          @if (holding.exchange) {
+                            <span
+                              class="exchange-badge"
+                              [attr.aria-label]="holding.exchange + ' exchange'"
+                            >
+                              {{ holding.exchange }}
+                            </span>
+                          }
+                          @if (holding.fno ?? holding.enrichment?.fno) {
+                            <span class="fno-badge" aria-label="F&O eligible">F&amp;O</span>
+                          }
+                        } @else if (column.key === 'technicalScore') {
+                          @if (formatPortfolioValue(holding, column) !== 'Unavailable') {
+                            <span class="technical-score-meter" aria-label="Technical score">
+                              <span
+                                aria-hidden="true"
+                                [style.width.%]="(((holding.positiveChecks ?? holding.enrichment?.positiveChecks ?? 0) / 22) * 100)"
+                              ></span>
+                              {{ formatPortfolioValue(holding, column) }}
+                            </span>
+                          } @else {
+                            <span class="missing-value">—/22</span>
+                          }
+                        } @else {
+                          {{ formatPortfolioValue(holding, column) }}
+                        }
+                      </td>
                     }
                   </tr>
                   @if (isHoldingExpanded(holding)) {
@@ -594,8 +592,19 @@
                               }
                             </dl>
                             <p>
-                              Research and enrichment fields are unavailable in the saved-holdings
-                              response; no provider request was made.
+                              @if (holding.researchStatus === 'VERIFIED') {
+                                Research values come from the active Turso scanner batch.
+                                <span>
+                                  Batch {{ holding.researchBatchId ?? holding.enrichment?.researchBatchId ?? 'unavailable' }};
+                                  updated {{ holding.researchUpdatedAt ?? holding.enrichment?.researchUpdatedAt ?? 'timestamp unavailable' }}.
+                                </span>
+                              } @else if (holding.researchStatus === 'LOOKUP_FAILED') {
+                                Research lookup failed; no research values are fabricated.
+                              } @else if (holding.researchStatus === 'NO_RECORD') {
+                                No matching research record was found for this holding.
+                              } @else {
+                                Research and enrichment fields are unavailable; no provider request was made.
+                              }
                             </p>
                           </div>
                         </section>
@@ -606,20 +615,55 @@
               </tbody>
             </table>
           </div>
-          <div class="connected-controls pagination" aria-label="Portfolio table pagination">
-            <span>
-              Showing {{ pageRangeStart() }}–{{ pageRangeEnd() }} of {{ filteredHoldings().length }}
-            </span>
-            <div class="connected-controls">
-              <button mat-button type="button" (click)="changePage(-1)" [disabled]="displayedPage() <= 1">
-                Previous
+          <footer class="holdings-table-footer">
+            <div class="table-footer-actions">
+              <button
+                mat-flat-button
+                color="primary"
+                type="button"
+                (click)="addSelectedToCart()"
+                [disabled]="!canAddSelectedToCart()"
+              >
+                {{ addingToCart() ? 'Adding…' : 'Add to cart' }}
               </button>
-              <span>Page {{ displayedPage() }} of {{ pageCount() }}</span>
-              <button mat-button type="button" (click)="changePage(1)" [disabled]="displayedPage() >= pageCount()">
-                Next
+              <span class="selection-count" aria-live="polite">
+                {{ selectedCount() }} selected
+              </span>
+            </div>
+            <div class="pagination" aria-label="Portfolio table pagination">
+              <div class="pagination-range">
+                <span>
+                  Showing {{ pageRangeStart() }}–{{ pageRangeEnd() }} of {{ filteredHoldings().length }}
+                </span>
+                <span>Page {{ displayedPage() }} of {{ pageCount() }}</span>
+              </div>
+              <div class="pagination-controls">
+                <button mat-button type="button" (click)="changePage(-1)" [disabled]="displayedPage() <= 1">
+                  Previous
+                </button>
+                <button mat-button type="button" (click)="changePage(1)" [disabled]="displayedPage() >= pageCount()">
+                  Next
+                </button>
+              </div>
+            </div>
+            <label class="page-size">
+              Records per page
+              <select [value]="pageSize()" (change)="setPageSize($event)">
+                <option value="10">10</option>
+                <option value="25">25</option>
+                <option value="50">50</option>
+                <option value="100">100</option>
+              </select>
+            </label>
+            <div class="table-footer-export">
+              <button mat-button type="button" (click)="copyPortfolioPage()" [disabled]="pageHoldings().length === 0">
+                Copy page
+              </button>
+              <button mat-button type="button" (click)="downloadPortfolioCsv()">
+                Download CSV
               </button>
             </div>
-          </div>
+          </footer>
         }
       }
     </div>

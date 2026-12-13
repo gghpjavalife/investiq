@@ -82,7 +82,8 @@ public class DhanBrokerAdapter implements BrokerAdapter {
                             : new String[] {"avgCostPrice", "avg_cost_price"}),
                         "average price"
                     ),
-                    mappedPrice
+                    mappedPrice,
+                    BrokerPayloads.exchange(row)
                 );
             })
             .filter(java.util.Objects::nonNull)

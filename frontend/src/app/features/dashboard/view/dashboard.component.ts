@@ -131,8 +131,8 @@ interface ColumnFilter {
 interface PortfolioThesisExecutionContext {
   payload: Record<string, unknown>;
   holdings: CalculatedHolding[];
-  totalPortfolioValue: number;
-  availableCash: number;
+  totalPortfolioValue: number | null;
+  availableCash: number | null;
   storageScope: string;
 }
 
@@ -250,6 +250,12 @@ export class DashboardComponent implements OnInit {
   readonly autoRefreshEnabled = this.store.selectSignal(selectBrokerAutoRefreshEnabled);
   readonly summary = this.store.selectSignal(selectPortfolioSummary);
   readonly holdings = this.store.selectSignal(selectCalculatedHoldings);
+  readonly portfolioTotalValue = computed(() => {
+    const sync = this.selectedBrokerSync();
+    return sync?.availableCash == null
+      ? null
+      : sync.portfolio.grossExposure + sync.availableCash;
+  });
   readonly loading = this.store.selectSignal(selectPortfolioLoading);
   readonly error = this.store.selectSignal(selectPortfolioError);
   readonly selectedBrokerId = signal<BrokerId | null>(null);
@@ -257,6 +263,7 @@ export class DashboardComponent implements OnInit {
   readonly brokerConsentLoading = signal(false);
   readonly brokerConsentError = signal<string | null>(null);
   readonly brokerAuthorizationChecking = signal(false);
+  readonly brokerCallbackStatus = signal<'connected' | 'error' | null>(null);
   readonly brokerCallbackMessage = signal<string | null>(null);
   readonly brokerCredentialSaving = signal<ConfigurableBrokerId | null>(null);
   readonly brokerCredentialError = signal<string | null>(null);
@@ -309,6 +316,16 @@ export class DashboardComponent implements OnInit {
       ? 'connected-holdings'
       : 'connected-empty';
   });
+  readonly visibleBrokerCallbackMessage = computed(() => {
+    if (
+      this.brokerCallbackStatus() === 'connected'
+      && (this.presentationState() === 'connected-empty'
+        || this.presentationState() === 'connected-holdings')
+    ) {
+      return null;
+    }
+    return this.brokerCallbackMessage();
+  });
   readonly selectedHoldings = computed(() => {
     const tab = this.selectedHoldingsTab();
     const assetType = this.assetTypeForTab(tab);
@@ -320,8 +337,13 @@ export class DashboardComponent implements OnInit {
   });
   readonly emptyHoldingsMessage = computed(() => {
     switch (this.selectedHoldingsTab()) {
-      case 'Equities':
+      case 'Equities': {
+        const status = this.selectedBrokerSync()?.feedDiagnostics.EQUITY?.status;
+        if (status === 'ERROR' || status === 'UNAVAILABLE') {
+          return 'Equity holdings could not be refreshed; check Refresh diagnostics.';
+        }
         return 'No equity holdings were returned by the connected broker.';
+      }
       case 'Trading':
         return 'The broker returned no open trading positions.';
       case 'Mutual Funds':
@@ -435,10 +457,11 @@ export class DashboardComponent implements OnInit {
       ? 'Broker auto-refresh paused during nightly settlement (23:55–01:30 IST)'
       : null;
   });
-  readonly canRequestPortfolioThesis = computed(() =>
-    this.holdings().length > 0
-      || (this.selectedBrokerSync()?.availableCash ?? 0) > 0
-  );
+  readonly canRequestPortfolioThesis = computed(() => {
+    const sync = this.selectedBrokerSync();
+    return this.holdings().length > 0
+      || (sync?.availableCash != null && sync.availableCash > 0);
+  });
   readonly portfolioThesisFeedback = signal<string | null>(null);
   readonly portfolioThesisError = signal<string | null>(null);
   readonly portfolioThesisLoading = signal(false);
@@ -540,10 +563,12 @@ export class DashboardComponent implements OnInit {
       this.selectedBrokerId.set(callbackBroker as BrokerId);
     }
     if (callbackStatus === 'connected') {
+      this.brokerCallbackStatus.set('connected');
       this.brokerCallbackMessage.set(
         'Broker authorization completed. Checking the current connection status with the backend.'
       );
     } else if (callbackStatus === 'error') {
+      this.brokerCallbackStatus.set('error');
       this.brokerCallbackMessage.set(
         'Broker authorization did not complete. Review the backend status and diagnostics below.'
       );
@@ -1043,16 +1068,17 @@ export class DashboardComponent implements OnInit {
     return String(value);
   }
 
-  brokerSyncDiagnostics(): string {
+  brokerSyncDiagnostics(): string | null {
     const result = this.selectedBrokerSync();
     if (!result) {
-      return 'Broker data sync pending';
+      return null;
     }
-    const successfulAt = result.lastSuccessfulSyncAt
-      ? `Last successful sync: ${this.formatSyncAt(result.lastSuccessfulSyncAt)}`
-      : 'No successful broker feed refresh yet';
-    const attemptedAt = `Last attempted: ${this.formatSyncAt(result.attemptedAt)}`;
-    return `${successfulAt} · ${attemptedAt}`;
+    if (result.lastSuccessfulSyncAt) {
+      return `Last synced: ${this.formatSyncAt(result.lastSuccessfulSyncAt)}`;
+    }
+    return result.attemptedAt
+      ? `Last attempt: ${this.formatSyncAt(result.attemptedAt)}`
+      : null;
   }
 
   private formatSyncAt(value: string): string {
@@ -1413,8 +1439,10 @@ export class DashboardComponent implements OnInit {
     );
     const summary = this.summary();
     const sync = this.selectedBrokerSync();
-    const availableCash = sync?.availableCash ?? 0;
-    const totalPortfolioValue = summary.grossExposure + availableCash;
+    const availableCash = sync?.availableCash ?? null;
+    const totalPortfolioValue = availableCash === null
+      ? null
+      : summary.grossExposure + availableCash;
     const gaps = [
       'Sector classification and scanner research are unavailable in the Java portfolio snapshot.',
       'Derivatives holdings and provider-specific research are unavailable unless included in a synchronized snapshot.'
@@ -1689,13 +1717,25 @@ export class DashboardComponent implements OnInit {
   }
 
   portfolioCashLabel(): string {
-    const cash = this.selectedBrokerSync()?.availableCash;
-    return cash === null || cash === undefined ? 'Not synced' : this.formatInr(cash);
+    const sync = this.selectedBrokerSync();
+    const cash = sync?.availableCash;
+    if (cash === null || cash === undefined) {
+      return 'Not synced';
+    }
+    return sync?.cashState === 'STALE'
+      ? `Stale ${this.formatInr(cash)}`
+      : this.formatInr(cash);
   }
 
   portfolioValueLabel(): string {
-    const value = this.selectedBrokerSync()?.portfolio.netMarketValue;
-    return value === null || value === undefined ? 'Not synced' : this.formatInr(value);
+    const value = this.portfolioTotalValue();
+    if (value === null) {
+      return 'Not synced';
+    }
+    const sync = this.selectedBrokerSync();
+    return sync?.cashState === 'STALE'
+      ? `${this.formatInr(value)} (stale)`
+      : this.formatInr(value);
   }
 
   portfolioInvestedLabel(): string {
@@ -1799,14 +1839,80 @@ export class DashboardComponent implements OnInit {
   }
 
   brokerStatusLabel(broker: BrokerDescriptor): string {
-    return broker.connectionStatus.replaceAll('_', ' ').toLowerCase();
+    switch (broker.connectionStatus) {
+      case 'CONNECTED':
+        return 'Connected';
+      case 'CONNECTING':
+        return 'Connecting';
+      case 'EXPIRED':
+        return 'Expired';
+      case 'ERROR':
+        return 'Connection failed';
+      case 'LOADING':
+        return 'Checking connection';
+      default:
+        break;
+    }
+
+    if (!broker.credentialStorageAvailable) {
+      return 'Configuration unavailable';
+    }
+    if (!broker.configurationSaved) {
+      return 'Not configured';
+    }
+    if (this.requiresOAuthCallback(broker) && !broker.authorizationAvailable) {
+      return 'Callback unavailable';
+    }
+    if (
+      broker.authMethod === 'ANGEL_ONE_CREDENTIAL_TOTP'
+      || broker.authMethod === 'CUSTOM_OPERATOR_CONFIG'
+    ) {
+      return 'Sign-in unavailable';
+    }
+    if (broker.authorizationAvailable) {
+      return 'Authorization required';
+    }
+    return 'Configuration incomplete';
   }
 
   brokerStatusMessage(broker: BrokerDescriptor): string {
+    if (
+      ['CONNECTED', 'CONNECTING', 'EXPIRED', 'ERROR', 'LOADING']
+        .includes(broker.connectionStatus)
+    ) {
+      return broker.connectionMessage;
+    }
+    if (!broker.credentialStorageAvailable) {
+      return 'Broker configuration cannot be verified because encrypted local credential storage is unavailable.';
+    }
+    if (!broker.configurationSaved) {
+      return 'No broker credentials are saved in the encrypted local vault.';
+    }
+    if (
+      broker.authMethod === 'ANGEL_ONE_CREDENTIAL_TOTP'
+      || broker.authMethod === 'CUSTOM_OPERATOR_CONFIG'
+    ) {
+      return `${broker.displayName} credentials are saved, but this sign-in method is unavailable in InvestIQ.`;
+    }
+    if (this.requiresOAuthCallback(broker) && !broker.authorizationAvailable) {
+      return `${broker.displayName} credentials are saved in the encrypted local vault, but the backend OAuth callback is missing or invalid for this installation.`;
+    }
+    if (
+      broker.authorizationAvailable
+      && ['DISCONNECTED', 'NOT_CONFIGURED'].includes(broker.connectionStatus)
+    ) {
+      return `${broker.displayName} configuration is complete. Connect to authorize read-only account access.`;
+    }
     return broker.connectionMessage;
   }
 
   brokerConnectionGuidance(broker: BrokerDescriptor): string {
+    if (broker.authMethod === 'ANGEL_ONE_CREDENTIAL_TOTP') {
+      return 'Angel One credential and TOTP sign-in are not supported by this OAuth connection action.';
+    }
+    if (broker.authMethod === 'CUSTOM_OPERATOR_CONFIG') {
+      return 'Custom broker connections are disabled in this environment. This page does not accept operator credentials.';
+    }
     if (!broker.configurationSaved) {
       if (!broker.credentialStorageAvailable) {
         return 'Encrypted broker credential storage is unavailable. Credentials cannot be saved or sent.';
@@ -1817,7 +1923,7 @@ export class DashboardComponent implements OnInit {
       return `Enter the required ${broker.displayName} credentials below and save them in the encrypted local vault before connecting.`;
     }
     if (!broker.authorizationAvailable) {
-      return `The backend OAuth configuration for ${broker.displayName} is incomplete. Check the registered callback URL in User Settings.`;
+      return `The backend OAuth callback for ${broker.displayName} is missing or invalid. Check the registered callback URL for this installation.`;
     }
     if (!this.brokerStorageConsent()) {
       return 'Grant explicit consent to encrypted broker credential storage in User Settings before connecting.';
@@ -1832,17 +1938,23 @@ export class DashboardComponent implements OnInit {
         return 'Continue to Zerodha secure sign-in. Broker credentials and tokens are handled by the backend.';
       case 'DHAN_CONSENT':
         return 'Continue to Dhan secure consent. Broker credentials and tokens are handled by the backend.';
-      case 'ANGEL_ONE_CREDENTIAL_TOTP':
-        return 'Angel One credential and TOTP sign-in are not supported by this OAuth connection action.';
-      case 'CUSTOM_OPERATOR_CONFIG':
-        return 'Custom broker connections are disabled in this environment. This page does not accept operator credentials.';
     }
   }
 
   brokerConnectButtonLabel(broker: BrokerDescriptor): string {
     const arrow = broker.id === 'ANGEL_ONE' || broker.id === 'DHAN' ? ' →' : '';
-    const action = broker.connectionStatus === 'EXPIRED' ? 'Reconnect' : 'Connect';
+    const action = ['EXPIRED', 'ERROR'].includes(broker.connectionStatus)
+      ? 'Reconnect'
+      : 'Connect';
     return `${action} with ${broker.displayName}${arrow}`;
+  }
+
+  private requiresOAuthCallback(broker: BrokerDescriptor): boolean {
+    return [
+      'UPSTOX_OAUTH2',
+      'ZERODHA_REQUEST_TOKEN',
+      'DHAN_CONSENT'
+    ].includes(broker.authMethod);
   }
 
   private updateColumnFilter(
@@ -1949,7 +2061,18 @@ export class DashboardComponent implements OnInit {
         return holding.symbol;
       case 'action':
       case 'signal':
-        return 'Not rated';
+        if (holding.action ?? holding.enrichment?.action) {
+          return holding.action ?? holding.enrichment?.action ?? 'NOT RATED';
+        }
+        const researchStatus = holding.researchStatus
+          ?? holding.enrichment?.researchStatus;
+        if (researchStatus === 'LOOKUP_FAILED') {
+          return 'Research unavailable';
+        }
+        if (researchStatus === 'NO_RECORD') {
+          return 'No research record';
+        }
+        return 'NOT RATED';
       case 'allocationPercentage':
         return holding.allocationPercentage;
       case 'profitLoss':
@@ -1969,13 +2092,23 @@ export class DashboardComponent implements OnInit {
       case 'units':
         return holding.quantity;
       case 'dailyChange':
+        return holding.dailyChangePercentage ?? holding.enrichment?.dailyChangePercentage ?? null;
       case 'oneMonthChange':
+        return holding.oneMonthChangePercentage ?? holding.enrichment?.oneMonthChangePercentage ?? null;
       case 'threeMonthChange':
+        return holding.threeMonthChangePercentage ?? holding.enrichment?.threeMonthChangePercentage ?? null;
       case 'dayChange':
+        return holding.dailyChangePercentage ?? holding.enrichment?.dailyChangePercentage ?? null;
       case 'horizon':
+        return holding.horizon ?? holding.enrichment?.horizon ?? null;
       case 'technicalScore':
+        return holding.positiveChecks == null && holding.enrichment?.positiveChecks == null
+          ? null
+          : `${holding.positiveChecks ?? holding.enrichment?.positiveChecks}/22`;
       case 'gateReason':
+        return holding.gateReason ?? holding.enrichment?.gateReason ?? null;
       case 'aiReview':
+        return holding.aiReview ?? holding.enrichment?.aiReview ?? null;
       case 'rsi':
       case 'volume':
       case 'strength':

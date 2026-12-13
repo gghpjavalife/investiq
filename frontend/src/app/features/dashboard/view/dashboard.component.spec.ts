@@ -191,7 +191,10 @@ describe('DashboardComponent', () => {
 
     const brokerSelect = page.querySelector('select') as HTMLSelectElement;
     expect(brokerSelect.value).toBe('UPSTOX');
-    expect(page.textContent).toContain('No broker credentials are stored.');
+    expect(page.textContent).toContain(
+      'No broker credentials are saved in the encrypted local vault.'
+    );
+    expect(page.textContent).toContain('Not configured');
     expect(page.textContent).toContain('Enter the required Upstox credentials below');
     expect(page.querySelectorAll('.broker-credential-field')).toHaveLength(2);
     expect(page.querySelector('input#portfolio-upstox-api_key')?.getAttribute('type')).toBe('password');
@@ -205,7 +208,8 @@ describe('DashboardComponent', () => {
       .find(button => button.textContent?.includes('Connect with Upstox'));
     expect(connectButton?.disabled).toBe(true);
     expect(connectButton?.textContent?.trim()).toBe('Connect with Upstox');
-    expect(page.textContent).toContain('disconnected');
+    expect(page.querySelector('.connection-status')?.textContent)
+      .toContain('Not configured');
     expect(page.querySelector('main.dashboard')?.getAttribute('data-presentation-state')).toBe('disconnected');
     expect(page.querySelector('.metric-grid')).toBeNull();
     expect(page.querySelector('.holdings-tabs')).toBeNull();
@@ -231,7 +235,11 @@ describe('DashboardComponent', () => {
     fixture.detectChanges();
 
     const page = fixture.nativeElement as HTMLElement;
-    expect(page.textContent).toContain('Angel One is not configured.');
+    expect(page.textContent).toContain('No broker credentials are saved');
+    expect(page.textContent).toContain('Not configured');
+    expect(page.textContent).toContain(
+      'Angel One credential and TOTP sign-in are not supported'
+    );
     expect(page.querySelectorAll('.broker-credential-field')).toHaveLength(4);
     expect(page.querySelector('#portfolio-angel_one-client_id')?.getAttribute('type')).toBe('text');
     expect(page.querySelector('#portfolio-angel_one-password')?.getAttribute('type')).toBe('password');
@@ -242,6 +250,73 @@ describe('DashboardComponent', () => {
       .find(button => button.textContent?.includes('Connect with Angel One'));
     expect(connectButton?.textContent?.trim()).toBe('Connect with Angel One →');
     expect(connectButton?.disabled).toBe(true);
+
+    store.dispatch(loadBrokersSuccess({
+      brokers: [{
+        id: 'ANGEL_ONE',
+        displayName: 'Angel One',
+        authMethod: 'ANGEL_ONE_CREDENTIAL_TOTP',
+        capabilities: ['ACCOUNT', 'HOLDINGS', 'POSITIONS'],
+        connectionStatus: 'DISCONNECTED',
+        connectionMessage: 'Angel One is configured.',
+        configurationSaved: true,
+        credentialStorageAvailable: true,
+        authorizationAvailable: false
+      }]
+    }));
+    fixture.detectChanges();
+
+    expect(page.querySelector('.broker-credential-setup')).toBeNull();
+    expect(page.querySelector('.connection-status')?.textContent)
+      .toContain('Sign-in unavailable');
+    expect(page.querySelector('.credential-status')?.textContent)
+      .toContain('Angel One credentials are saved');
+    expect(page.querySelector('.broker-connect-button')?.hasAttribute('disabled'))
+      .toBe(true);
+  });
+
+  it('renders the existing Zerodha and Dhan inline credential forms', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    const store = TestBed.inject(Store);
+    const configurations: Array<Pick<
+      BrokerDescriptor,
+      'id' | 'displayName' | 'authMethod'
+    > & { fieldCount: number }> = [
+      {
+        id: 'ZERODHA',
+        displayName: 'Zerodha',
+        authMethod: 'ZERODHA_REQUEST_TOKEN',
+        fieldCount: 2
+      },
+      {
+        id: 'DHAN',
+        displayName: 'Dhan',
+        authMethod: 'DHAN_CONSENT',
+        fieldCount: 3
+      }
+    ];
+
+    for (const configuration of configurations) {
+      store.dispatch(loadBrokersSuccess({
+        brokers: [{
+          ...syntheticBroker('NOT_CONFIGURED'),
+          id: configuration.id,
+          displayName: configuration.displayName,
+          authMethod: configuration.authMethod,
+          configurationSaved: false
+        }]
+      }));
+      fixture.detectChanges();
+
+      const page = fixture.nativeElement as HTMLElement;
+      expect(page.querySelectorAll('.broker-credential-field'))
+        .toHaveLength(configuration.fieldCount);
+      expect(page.querySelector('h2')?.textContent)
+        .toContain(`Configure ${configuration.displayName}`);
+      expect(page.querySelector('.broker-connect-button')?.hasAttribute('disabled'))
+        .toBe(true);
+    }
   });
 
   it('reuses saved credentials for an expired broker without rendering inline fields', async () => {
@@ -264,10 +339,142 @@ describe('DashboardComponent', () => {
 
     const page = fixture.nativeElement as HTMLElement;
     expect(page.querySelector('.broker-credential-setup')).toBeNull();
+    expect(page.querySelector('.connection-status')?.textContent).toContain('Expired');
     const reconnectButton = Array.from(page.querySelectorAll('button'))
       .find(button => button.textContent?.includes('Reconnect with Upstox'));
     expect(reconnectButton).toBeDefined();
     expect((reconnectButton as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('distinguishes saved OAuth credentials from an unavailable callback for supported brokers', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    const store = TestBed.inject(Store);
+    const callbackCases: Array<Pick<
+      BrokerDescriptor,
+      'id' | 'displayName' | 'authMethod'
+    >> = [
+      { id: 'UPSTOX', displayName: 'Upstox', authMethod: 'UPSTOX_OAUTH2' },
+      { id: 'ZERODHA', displayName: 'Zerodha', authMethod: 'ZERODHA_REQUEST_TOKEN' },
+      { id: 'DHAN', displayName: 'Dhan', authMethod: 'DHAN_CONSENT' }
+    ];
+
+    for (const brokerCase of callbackCases) {
+      store.dispatch(loadBrokersSuccess({
+        brokers: [{
+          ...syntheticBroker('NOT_CONFIGURED'),
+          ...brokerCase,
+          connectionMessage: 'Broker app credentials or callback configuration are not configured.',
+          authorizationAvailable: false
+        }]
+      }));
+      fixture.detectChanges();
+
+      const page = fixture.nativeElement as HTMLElement;
+      expect(page.querySelector('.connection-status')?.textContent)
+        .toContain('Callback unavailable');
+      expect(page.querySelector('.credential-status')?.textContent)
+        .toContain(`${brokerCase.displayName} credentials are saved in the encrypted local vault`);
+      expect(page.querySelector('.credential-status')?.textContent)
+        .toContain('OAuth callback is missing or invalid');
+      expect(page.textContent)
+        .not.toContain('Broker app credentials or callback configuration are not configured');
+      expect(page.querySelector('.broker-credential-setup')).toBeNull();
+      expect(page.querySelector('button.broker-connect-button')?.hasAttribute('disabled'))
+        .toBe(true);
+      expect(page.textContent)
+        .toContain(`backend OAuth callback for ${brokerCase.displayName} is missing or invalid`);
+    }
+  });
+
+  it('shows authorization required and enables Connect only for complete backend configuration', async () => {
+    settingsStorage.getPreferences.mockResolvedValue({
+      ...DEFAULT_APPLICATION_PREFERENCES,
+      brokerCredentialStorageConsent: true,
+      aiProviderProfiles: []
+    });
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    TestBed.inject(Store).dispatch(loadBrokersSuccess({
+      brokers: [syntheticBroker('DISCONNECTED')]
+    }));
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    expect(page.querySelector('.connection-status')?.textContent)
+      .toContain('Authorization required');
+    expect(page.querySelector('.credential-status')?.textContent)
+      .toContain('Upstox configuration is complete');
+    expect(page.querySelector('.broker-credential-setup')).toBeNull();
+    expect(page.querySelector('button.broker-connect-button')?.hasAttribute('disabled'))
+      .toBe(false);
+  });
+
+  it('does not claim configuration is missing when the backend cannot verify vault availability', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    TestBed.inject(Store).dispatch(loadBrokersSuccess({
+      brokers: [{
+        ...syntheticBroker('NOT_CONFIGURED'),
+        configurationSaved: false,
+        credentialStorageAvailable: false,
+        authorizationAvailable: false
+      }]
+    }));
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    expect(page.querySelector('.connection-status')?.textContent)
+      .toContain('Configuration unavailable');
+    expect(page.querySelector('.credential-status')?.textContent)
+      .toContain('cannot be verified');
+    expect(page.querySelector('.credential-status')?.textContent)
+      .not.toContain('No broker credentials are saved');
+    expect(page.querySelector('button.broker-connect-button')?.hasAttribute('disabled'))
+      .toBe(true);
+  });
+
+  it('allows a verified retry after connection failure but prevents duplicate Connect while connecting', async () => {
+    settingsStorage.getPreferences.mockResolvedValue({
+      ...DEFAULT_APPLICATION_PREFERENCES,
+      brokerCredentialStorageConsent: true,
+      aiProviderProfiles: []
+    });
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const store = TestBed.inject(Store);
+    store.dispatch(loadBrokersSuccess({
+      brokers: [syntheticBroker('ERROR')]
+    }));
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    expect(page.querySelector('.connection-status')?.textContent)
+      .toContain('Connection failed');
+    expect(page.querySelector('button.broker-connect-button')?.textContent)
+      .toContain('Reconnect with Upstox');
+    expect(page.querySelector('button.broker-connect-button')?.hasAttribute('disabled'))
+      .toBe(false);
+
+    store.dispatch(loadBrokersSuccess({
+      brokers: [syntheticBroker('CONNECTING')]
+    }));
+    fixture.detectChanges();
+    expect(page.querySelector('.connection-status')?.textContent)
+      .toContain('Connecting');
+    expect(page.querySelector('button.broker-connect-button')?.hasAttribute('disabled'))
+      .toBe(true);
+
+    store.dispatch(loadBrokersSuccess({
+      brokers: [syntheticBroker('LOADING')]
+    }));
+    fixture.detectChanges();
+    expect(page.querySelector('.connection-status')?.textContent)
+      .toContain('Checking connection');
+    expect(page.querySelector('button.broker-connect-button')?.hasAttribute('disabled'))
+      .toBe(true);
   });
 
   it('sends inline credentials only to the secure API after verifying saved consent', async () => {
@@ -534,7 +741,7 @@ describe('DashboardComponent', () => {
     const page = fixture.nativeElement as HTMLElement;
     expect(page.querySelector('main.dashboard')?.getAttribute('data-presentation-state')).toBe('connected-empty');
     expect(page.textContent).toContain('Upstox connected');
-    expect(page.textContent).toContain('Synthetic broker status.');
+    expect(page.textContent).not.toContain('Synthetic broker status.');
     expect(page.querySelectorAll('app-metric-card')).toHaveLength(4);
     expect(page.textContent.match(/Not synced/g)).toHaveLength(2);
     expect(page.textContent).toContain('No equity holdings were returned by the connected broker.');
@@ -732,11 +939,14 @@ describe('DashboardComponent', () => {
   });
 
   it('shows broker-specific sync diagnostics and only calls data stale when a prior sync exists', () => {
-    const fixture = TestBed.createComponent(DashboardComponent);
-    fixture.detectChanges();
-    loadSyntheticBroker();
-    const page = fixture.nativeElement as HTMLElement;
-    const result = {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-13T05:00:00Z'));
+    try {
+      const fixture = TestBed.createComponent(DashboardComponent);
+      fixture.detectChanges();
+      loadSyntheticBroker();
+      const page = fixture.nativeElement as HTMLElement;
+      const result = {
       broker: 'UPSTOX' as const,
       availableCash: null,
       holdings: {
@@ -784,7 +994,7 @@ describe('DashboardComponent', () => {
 
     store.dispatch(syncBrokerSuccess({ result }));
     fixture.detectChanges();
-    expect(fixture.componentInstance.portfolioValueLabel()).toContain('123.45');
+    expect(fixture.componentInstance.portfolioValueLabel()).toBe('Not synced');
     expect(page.querySelector('.sync-status')?.textContent).toContain(
       '13 Dec 2026, 10:00 IST'
     );
@@ -797,6 +1007,184 @@ describe('DashboardComponent', () => {
     expect(fixture.componentInstance.selectedBrokerSync()?.fetchedAt)
       .toBe('2026-12-13T04:30:00Z');
     expect(fixture.componentInstance.autoRefreshStatus()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('adds known cash to gross holdings value and keeps unknown cash unavailable', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    const sampleHolding: CalculatedHolding = {
+      symbol: 'SAMPLE',
+      assetType: 'Equity',
+      quantity: 1,
+      averageCost: 771152.04,
+      marketPrice: 1033310,
+      marketValue: 1033310,
+      profitLoss: 262157.96,
+      returnPercentage: 34,
+      allocationPercentage: 100
+    };
+    loadHoldings([sampleHolding]);
+    const summary: BrokerSyncResponse['portfolio'] = {
+      grossExposure: 1033310,
+      netMarketValue: 1033310,
+      investedValue: 771152.04,
+      profitLoss: 262157.96,
+      returnPercentage: 34,
+      holdings: [sampleHolding]
+    };
+    const emptySummary: BrokerSyncResponse['portfolio'] = {
+      grossExposure: 0,
+      netMarketValue: 0,
+      investedValue: 0,
+      profitLoss: 0,
+      returnPercentage: 0,
+      holdings: []
+    };
+    const result: BrokerSyncResponse = {
+      broker: 'UPSTOX',
+      availableCash: 797.76,
+      holdings: summary,
+      positions: emptySummary,
+      portfolio: summary,
+      ...syncMetadataFields(),
+      fetchedAt: '2026-12-13T04:30:00Z'
+    };
+    const store = TestBed.inject(Store);
+
+    store.dispatch(syncBrokerSuccess({ result }));
+    fixture.detectChanges();
+    expect(fixture.componentInstance.portfolioTotalValue()).toBe(1034107.76);
+    expect(fixture.componentInstance.portfolioValueLabel()).toContain('1,034,107.76');
+    expect(fixture.componentInstance.portfolioInvestedLabel()).toContain('771,152.04');
+    expect(fixture.componentInstance.portfolioCashLabel()).toContain('797.76');
+    expect(fixture.componentInstance.portfolioProfitLossLabel()).toContain('262,157.96');
+
+    store.dispatch(syncBrokerSuccess({
+      result: { ...result, availableCash: null }
+    }));
+    fixture.detectChanges();
+    expect(fixture.componentInstance.portfolioTotalValue()).toBeNull();
+    expect(fixture.componentInstance.portfolioValueLabel()).toBe('Not synced');
+    expect(fixture.componentInstance.portfolioCashLabel()).toBe('Not synced');
+
+    store.dispatch(syncBrokerSuccess({
+      result: {
+        ...result,
+        availableCash: 797.76,
+        cashState: 'STALE',
+        staleCash: 797.76
+      }
+    }));
+    fixture.detectChanges();
+    expect(fixture.componentInstance.portfolioCashLabel()).toContain('Stale');
+    expect(fixture.componentInstance.portfolioValueLabel()).toContain('(stale)');
+    expect(fixture.componentInstance.portfolioTotalValue()).toBe(1034107.76);
+
+    store.dispatch(syncBrokerSuccess({
+      result: {
+        ...result,
+        availableCash: 797.76,
+        cashState: 'VERIFIED',
+        staleCash: null,
+        syncError: null
+      }
+    }));
+    fixture.detectChanges();
+    expect(fixture.componentInstance.portfolioCashLabel()).not.toContain('Stale');
+    expect(fixture.componentInstance.portfolioValueLabel()).not.toContain('(stale)');
+
+    loadHoldings([]);
+    store.dispatch(syncBrokerSuccess({
+      result: { ...result, availableCash: 797.76, portfolio: emptySummary, holdings: emptySummary }
+    }));
+    fixture.detectChanges();
+    expect(fixture.componentInstance.portfolioValueLabel()).toContain('797.76');
+
+    store.dispatch(syncBrokerSuccess({
+      result: { ...result, availableCash: 0, portfolio: emptySummary, holdings: emptySummary }
+    }));
+    fixture.detectChanges();
+    expect(fixture.componentInstance.portfolioValueLabel()).toContain('0.00');
+  });
+
+  it('omits redundant connected configuration messaging and pending-sync filler', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    fixture.componentInstance.brokerCallbackStatus.set('connected');
+    fixture.componentInstance.brokerCallbackMessage.set(
+      'Broker authorization completed. Checking the current connection status with the backend.'
+    );
+    fixture.detectChanges();
+    expect(page.querySelector('.broker-connection-message')).toBeNull();
+    expect(page.querySelector('.connected-account-context .credential-status')).toBeNull();
+    expect(page.textContent).not.toContain('Configuration saved in the encrypted local vault');
+    expect(page.textContent).not.toContain('Broker data sync pending');
+    expect(page.textContent).not.toContain('Broker authorization completed.');
+
+    fixture.componentInstance.brokerCallbackStatus.set('error');
+    fixture.componentInstance.brokerCallbackMessage.set(
+      'Broker authorization did not complete. Review the backend status and diagnostics below.'
+    );
+    fixture.detectChanges();
+    expect(page.textContent).toContain('Broker authorization did not complete.');
+  });
+
+  it('does not present a failed equity refresh as a successful empty portfolio', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    loadHoldings([]);
+    const emptySummary: BrokerSyncResponse['holdings'] = {
+      grossExposure: 0,
+      netMarketValue: 0,
+      investedValue: 0,
+      profitLoss: 0,
+      returnPercentage: 0,
+      holdings: []
+    };
+    const message = 'Upstox holdings request failed with HTTP 400.';
+    const result: BrokerSyncResponse = {
+      broker: 'UPSTOX',
+      availableCash: null,
+      holdings: emptySummary,
+      positions: emptySummary,
+      mutualFunds: emptySummary,
+      portfolio: emptySummary,
+      fetchedAt: '2026-12-13T04:30:00Z',
+      accountIdentity: null,
+      attemptedAt: '2026-12-13T04:30:00Z',
+      lastSuccessfulSyncAt: null,
+      nextAutoRefreshAt: '2026-12-13T04:31:00Z',
+      feedDiagnostics: {
+        EQUITY: {
+          status: 'ERROR',
+          message,
+          attemptedAt: '2026-12-13T04:30:00Z',
+          completedAt: '2026-12-13T04:30:00Z',
+          httpStatus: 400,
+          retryAt: null,
+          lastSuccessfulAt: null
+        }
+      },
+      syncError: message
+    };
+    TestBed.inject(Store).dispatch(syncBrokerSuccess({ result }));
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.emptyHoldingsMessage())
+      .toBe('Equity holdings could not be refreshed; check Refresh diagnostics.');
+    expect((fixture.nativeElement as HTMLElement).textContent)
+      .not.toContain('No equity holdings were returned by the connected broker.');
+    expect((fixture.nativeElement as HTMLElement).textContent)
+      .toContain('Broker data could not be synchronized.');
   });
 
   it('shows the fixed 423 pause and nightly settlement messages without exponential backoff', () => {
@@ -1088,8 +1476,8 @@ describe('DashboardComponent', () => {
           market_value: 110,
           broker_position: { ticker: 'ABC', qty: 1, ltp: 110 }
         }],
-        available_cash: 0,
-        total_portfolio_value: 110
+        available_cash: null,
+        total_portfolio_value: null
       }
     });
     expect(request).not.toHaveProperty('apiKey');
@@ -1306,6 +1694,84 @@ describe('DashboardComponent', () => {
     expect(page.textContent).toContain('Showing 1–3 of 3');
   });
 
+  it('renders verified Turso-style enrichment and keeps missing fields unavailable', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    loadHoldings([{
+      ...holding('ABC'),
+      exchange: 'NSE',
+      action: 'ADD / STRONG BUY',
+      dailyChangePercentage: 1.25,
+      oneMonthChangePercentage: 2.5,
+      threeMonthChangePercentage: 7.5,
+      horizon: '3–12M • 3Y+',
+      positiveChecks: 15,
+      gateReason: 'All Gates Passed',
+      aiReview: '—'
+    }, {
+      ...holding('NORESEARCH')
+    }]);
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    expect(page.textContent).toContain('ADD / STRONG BUY');
+    expect(page.textContent).toContain('3–12M • 3Y+');
+    expect(page.textContent).toContain('15/22');
+    expect(page.textContent).toContain('All Gates Passed');
+    expect(page.textContent).toContain('NOT RATED');
+  });
+
+  it('renders GGHP action colors, exchange badges, F&O badges, and technical score meters', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    loadHoldings([{
+      ...holding('BSE'),
+      exchange: 'NSE',
+      fno: true,
+      action: 'BUY',
+      positiveChecks: 14,
+      gateReason: 'All Gates Passed'
+    }, {
+      ...holding('COFORGE'),
+      exchange: 'NSE',
+      fno: true,
+      action: 'TRIM / EXIT',
+      positiveChecks: 13,
+      gateReason: 'Horizon REJECT'
+    }]);
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    expect(page.querySelector('.exchange-badge')?.textContent).toContain('NSE');
+    expect(page.querySelectorAll('.fno-badge')).toHaveLength(2);
+    expect(page.querySelector('[data-action="BUY"]')).not.toBeNull();
+    expect(page.querySelector('[data-action="TRIM / EXIT"]')).not.toBeNull();
+    expect(page.querySelectorAll('.technical-score-meter')).toHaveLength(2);
+    expect(page.querySelector('.holdings-table-footer')).not.toBeNull();
+    expect(page.textContent).toContain('Records per page');
+    expect(page.textContent).toContain('Copy page');
+    expect(page.textContent).toContain('Download CSV');
+  });
+
+  it('renders exchange badges only when the holding contract provides an exchange', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    loadHoldings([
+      { ...holding('ABC'), exchange: 'NSE' },
+      holding('NOEXCHANGE')
+    ]);
+    fixture.detectChanges();
+
+    const tickerCells = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('.holdings-table .ticker-cell')
+    );
+    expect(tickerCells[0].querySelector('.exchange-badge')?.textContent?.trim()).toBe('NSE');
+    expect(tickerCells[1].querySelector('.exchange-badge')).toBeNull();
+  });
+
   it('expands a holding into source-matched detail tabs without changing row selection', () => {
     const fixture = TestBed.createComponent(DashboardComponent);
     fixture.detectChanges();
@@ -1348,6 +1814,29 @@ describe('DashboardComponent', () => {
     expect(page.querySelector('[role="region"][aria-label="Details for ABC"]')).toBeNull();
   });
 
+  it('displays verified research batch and update timestamp in holding details', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    loadHoldings([{
+      ...holding('BSE'),
+      researchStatus: 'VERIFIED',
+      researchBatchId: 'batch-123',
+      researchUpdatedAt: '2026-12-11T15:32:12.015+05:30'
+    }]);
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    page.querySelector<HTMLButtonElement>(
+      'button[aria-label="Expand details for BSE"]'
+    )!.click();
+    fixture.detectChanges();
+
+    expect(page.textContent).toContain('Research values come from the active Turso scanner batch.');
+    expect(page.textContent).toContain('Batch batch-123');
+    expect(page.textContent).toContain('updated 2026-12-11T15:32:12.015+05:30');
+  });
+
   it('adds selected equity holdings to Cart and reports research-only feedback', async () => {
     const fixture = TestBed.createComponent(DashboardComponent);
     fixture.detectChanges();
@@ -1380,7 +1869,7 @@ describe('DashboardComponent', () => {
     const csv = fixture.componentInstance.portfolioCsv();
     expect(csv).toContain('"ABC,""DEF"');
     expect(csv.split('\r\n')[0]).toContain('"TICKER"');
-    expect(csv).toMatch(/"ABC,""DEF","Not rated","1","10","10","","",""/);
+    expect(csv).toMatch(/"ABC,""DEF","NOT RATED","1","10","10","","",""/);
     expect((fixture.nativeElement as HTMLElement).textContent).toContain('Portfolio AI Thesis');
     expect((fixture.nativeElement as HTMLElement).textContent).toContain('Portfolio AI Thesis');
 

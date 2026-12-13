@@ -17,7 +17,8 @@ public record HoldingResearchEnrichment(
     String researchPublishedAt,
     String researchUpdatedAt,
     Double relativeVolume,
-    String enrichmentJson
+    String enrichmentJson,
+    String researchStatus
 ) {
     public HoldingResearchEnrichment(
         String instrumentKey,
@@ -46,7 +47,8 @@ public record HoldingResearchEnrichment(
             null,
             null,
             null,
-            null
+            null,
+            "NOT_RATED"
         );
     }
 
@@ -54,7 +56,26 @@ public record HoldingResearchEnrichment(
         return new HoldingResearchEnrichment(
             null, "NOT RATED", null, null, null, "—",
             null, "Research unavailable", "—", null,
-            null, null, null, null, null
+            null, null, null, null, null,
+            "NOT_RATED"
+        );
+    }
+
+    public static HoldingResearchEnrichment noRecord() {
+        return new HoldingResearchEnrichment(
+            null, null, null, null, null, null,
+            null, "No research record", "—", null,
+            null, null, null, null, null,
+            "NO_RECORD"
+        );
+    }
+
+    public static HoldingResearchEnrichment lookupFailed() {
+        return new HoldingResearchEnrichment(
+            null, null, null, null, null, null,
+            null, "Research lookup failed", "—", null,
+            null, null, null, null, null,
+            "LOOKUP_FAILED"
         );
     }
 }

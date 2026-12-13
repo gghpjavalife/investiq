@@ -76,7 +76,8 @@ public class ZerodhaBrokerAdapter implements BrokerAdapter {
                         BrokerPayloads.first(row, "average_price", "averagePrice"),
                         "average price"
                     ),
-                    price
+                    price,
+                    BrokerPayloads.exchange(row)
                 );
             })
             .filter(java.util.Objects::nonNull)

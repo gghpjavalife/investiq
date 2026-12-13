@@ -540,19 +540,7 @@ public class BrokerOAuthProviderClient {
     }
 
     private boolean validRedirectUri(String value) {
-        if (!present(value)) {
-            return false;
-        }
-        try {
-            URI redirectUri = URI.create(value);
-            return redirectUri.isAbsolute() && redirectUri.getHost() != null
-                && ("https".equalsIgnoreCase(redirectUri.getScheme())
-                    || ("http".equalsIgnoreCase(redirectUri.getScheme())
-                        && ("localhost".equalsIgnoreCase(redirectUri.getHost())
-                            || "127.0.0.1".equals(redirectUri.getHost()))));
-        } catch (IllegalArgumentException exception) {
-            return false;
-        }
+        return properties.isValidRedirectUri(value);
     }
 
     private boolean present(String value) {

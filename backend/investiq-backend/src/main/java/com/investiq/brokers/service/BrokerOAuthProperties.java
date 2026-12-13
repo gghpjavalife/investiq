@@ -1,5 +1,8 @@
 package com.investiq.brokers.service;
 
+import com.investiq.brokers.model.BrokerCallbackConfiguration;
+import com.investiq.brokers.model.BrokerId;
+import java.net.URI;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 @ConfigurationProperties(prefix = "investiq.brokers.oauth")
@@ -27,6 +30,60 @@ public class BrokerOAuthProperties {
 
     public Dhan getDhan() {
         return dhan;
+    }
+
+    BrokerCallbackConfiguration callbackConfiguration(BrokerId broker) {
+        if (broker != BrokerId.UPSTOX
+            && broker != BrokerId.ZERODHA
+            && broker != BrokerId.DHAN) {
+            return new BrokerCallbackConfiguration(
+                BrokerCallbackConfiguration.CallbackStatus.NOT_APPLICABLE,
+                null
+            );
+        }
+
+        String redirectUri = switch (broker) {
+            case UPSTOX -> upstox.getRedirectUri();
+            case ZERODHA -> zerodha.getRedirectUri();
+            case DHAN -> dhan.getRedirectUri();
+            case ANGEL_ONE, CUSTOM -> throw new IllegalStateException(
+                "Non-callback broker passed callback applicability check."
+            );
+        };
+        if (!present(redirectUri)) {
+            return new BrokerCallbackConfiguration(
+                BrokerCallbackConfiguration.CallbackStatus.MISSING,
+                null
+            );
+        }
+        if (!isValidRedirectUri(redirectUri)) {
+            return new BrokerCallbackConfiguration(
+                BrokerCallbackConfiguration.CallbackStatus.INVALID,
+                null
+            );
+        }
+
+        URI uri = URI.create(redirectUri);
+        String expectedPath = "/api/v1/brokers/" + broker.name() + "/oauth/callback";
+        if (uri.getPort() == 0
+            || uri.getPort() > 65535
+            || uri.getUserInfo() != null
+            || uri.getRawQuery() != null
+            || uri.getRawFragment() != null
+            || !expectedPath.equals(uri.getRawPath())) {
+            return new BrokerCallbackConfiguration(
+                BrokerCallbackConfiguration.CallbackStatus.INVALID,
+                null
+            );
+        }
+        return new BrokerCallbackConfiguration(
+            BrokerCallbackConfiguration.CallbackStatus.AVAILABLE,
+            redirectUri
+        );
+    }
+
+    boolean isValidRedirectUri(String value) {
+        return absoluteUri(value);
     }
 
     public static class Upstox {
@@ -129,7 +186,7 @@ public class BrokerOAuthProperties {
             return false;
         }
         try {
-            java.net.URI uri = java.net.URI.create(value);
+            URI uri = URI.create(value);
             return uri.isAbsolute() && uri.getHost() != null
                 && ("https".equalsIgnoreCase(uri.getScheme())
                     || ("http".equalsIgnoreCase(uri.getScheme())

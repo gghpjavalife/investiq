@@ -22,6 +22,7 @@ class BrokerAdapterTests {
         var adapter = new UpstoxBrokerAdapter();
         var positions = adapter.positions(List.of(Map.of(
             "trading_symbol", "ABC",
+            "instrument_token", "BSE_EQ|INE123456789",
             "quantity", -3,
             "average_price", 101.5,
             "last_price", 98.25
@@ -30,6 +31,7 @@ class BrokerAdapterTests {
         assertThat(positions).hasSize(1);
         assertThat(positions.getFirst().quantity()).isEqualByComparingTo("-3");
         assertThat(positions.getFirst().marketPrice()).isEqualByComparingTo("98.25");
+        assertThat(positions.getFirst().exchange()).isEqualTo("BSE");
         assertThat(adapter.availableCash(Map.of("data", Map.of(
             "equity", Map.of("available_margin", 1234.5)
         )))).contains(new BigDecimal("1234.5"));
@@ -51,6 +53,7 @@ class BrokerAdapterTests {
 
         assertThat(positions).hasSize(1);
         assertThat(positions.getFirst().symbol()).isEqualTo("ABC");
+        assertThat(positions.getFirst().exchange()).isEqualTo("NSE");
         assertThat(holdings.getFirst().marketPrice()).isEqualByComparingTo("25");
     }
 
@@ -67,6 +70,7 @@ class BrokerAdapterTests {
 
         assertThat(positions).hasSize(1);
         assertThat(positions.getFirst().marketPrice()).isEqualByComparingTo("101");
+        assertThat(positions.getFirst().exchange()).isEqualTo("NSE");
         assertThat(adapter.availableCash(List.of(Map.of("availableBalance", "800.25"))))
             .contains(new BigDecimal("800.25"));
     }

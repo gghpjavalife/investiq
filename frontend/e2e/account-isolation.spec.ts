@@ -48,9 +48,9 @@ test('keeps session-only profiles isolated across reload, tabs, logout, and acco
 
   const accountBTab = await context.newPage();
   await accountBTab.goto('/');
-  await expect(accountBTab.locator('.auth-status')).toHaveText('Signed in');
+  await expect(accountBTab.getByRole('button', { name: 'Sign out' })).toBeVisible();
   await accountBTab.getByRole('button', { name: 'Sign out' }).click();
-  await expect(accountATab.locator('.auth-status')).toHaveText('Sign-in required');
+  await expect(accountATab.getByRole('button', { name: 'Sign in' })).toBeVisible();
   await loginAs(accountBTab, request, 'synthetic-account-b');
   const accountB = (await sessionStatus(accountBTab)).data.storageScope;
   expect(accountB).toMatch(/^account-[a-f0-9]{64}$/);
@@ -59,7 +59,7 @@ test('keeps session-only profiles isolated across reload, tabs, logout, and acco
   const accountBEmail = 'account-b@example.test';
   await saveProfile(accountBTab, accountBName, accountBEmail);
 
-  await expect(accountATab.locator('.auth-status')).toHaveText('Signed in');
+  await expect(accountATab.getByRole('button', { name: 'Sign out' })).toBeVisible();
   expect((await sessionStatus(accountATab)).data.storageScope).toBe(accountB);
   await accountATab.goto('/settings');
   await expect(accountATab.getByRole('textbox', { name: 'Your name' }))
@@ -110,7 +110,7 @@ test('keeps session-only profiles isolated across reload, tabs, logout, and acco
     name: 'Cancel and close user settings'
   }).click();
   await accountATab.getByRole('button', { name: 'Sign out' }).click();
-  await expect(accountBTab.locator('.auth-status')).toHaveText('Sign-in required');
+  await expect(accountBTab.getByRole('button', { name: 'Sign in' })).toBeVisible();
   const afterLogout = await readBrowserStorage(accountBTab);
   expect(afterLogout.databaseNames).toContain(`investiq-${accountA}`);
   expect(afterLogout.databaseNames).toContain(`investiq-${accountB}`);

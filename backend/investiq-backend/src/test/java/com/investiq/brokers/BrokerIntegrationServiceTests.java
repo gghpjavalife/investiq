@@ -18,8 +18,12 @@ import com.investiq.brokers.service.CustomBrokerAdapter;
 import com.investiq.brokers.service.DhanBrokerAdapter;
 import com.investiq.brokers.service.UpstoxBrokerAdapter;
 import com.investiq.brokers.service.ZerodhaBrokerAdapter;
+import com.investiq.portfolio.model.HoldingResearchEnrichment;
+import com.investiq.portfolio.model.HoldingResearchIdentity;
+import com.investiq.portfolio.repository.TursoResearchRepository;
 import com.investiq.portfolio.service.PortfolioCalculationService;
 import com.investiq.security.AuthenticatedOwnerResolver;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalTime;
 import java.time.ZoneId;
@@ -32,6 +36,78 @@ import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.web.authentication.preauth.PreAuthenticatedAuthenticationToken;
 
 class BrokerIntegrationServiceTests {
+    @Test
+    void syncPreservesVerifiedTursoResearchInBrokerAndPortfolioResponses() {
+        BrokerReadOnlyClient client = Mockito.mock(BrokerReadOnlyClient.class);
+        TursoResearchRepository turso = Mockito.mock(TursoResearchRepository.class);
+        var owner = new AuthenticatedOwnerResolver("local").resolveScope(
+            new PreAuthenticatedAuthenticationToken(
+                "local-user", "", AuthorityUtils.NO_AUTHORITIES
+            )
+        );
+        when(client.fetch(owner, BrokerId.UPSTOX)).thenReturn(new BrokerReadOnlySnapshot(
+            Map.of("data", Map.of("equity", Map.of("available_margin", 500))),
+            List.of(),
+            List.of(Map.of(
+                "trading_symbol", "BSE",
+                "instrument_token", "NSE_EQ|INE118H01025",
+                "quantity", 5,
+                "average_price", 3_400,
+                "last_price", 4_085
+            )),
+            Instant.parse("2026-12-14T00:00:00Z")
+        ));
+        HoldingResearchEnrichment research = new HoldingResearchEnrichment(
+            "NSE_EQ|INE118H01025",
+            "BUY",
+            new BigDecimal("1.25"),
+            new BigDecimal("8.5"),
+            new BigDecimal("22.0"),
+            "3–12M • 3Y+",
+            14,
+            "All Gates Passed",
+            "BUY (82%)",
+            true,
+            "20261211_153211_997231",
+            "2026-12-11T15:32:12.015+05:30",
+            "2026-12-11T15:32:12.015+05:30",
+            1.3,
+            null,
+            "VERIFIED"
+        );
+        when(turso.findForResearchIdentities(Mockito.anyList()))
+            .thenReturn(Map.of("BSE", research));
+        var registry = new BrokerAdapterRegistry(List.of(
+            new UpstoxBrokerAdapter(),
+            new ZerodhaBrokerAdapter(),
+            new AngelOneBrokerAdapter(),
+            new DhanBrokerAdapter(),
+            new CustomBrokerAdapter()
+        ));
+        var service = new BrokerIntegrationService(
+            client,
+            registry,
+            new PortfolioCalculationService(),
+            turso
+        );
+
+        var result = service.sync(owner, BrokerId.UPSTOX);
+
+        assertThat(result.holdings().holdings().getFirst().enrichment())
+            .satisfies(enrichment -> {
+                assertThat(enrichment.action()).isEqualTo("BUY");
+                assertThat(enrichment.researchStatus()).isEqualTo("VERIFIED");
+                assertThat(enrichment.horizon()).isEqualTo("3–12M • 3Y+");
+                assertThat(enrichment.positiveChecks()).isEqualTo(14);
+                assertThat(enrichment.gateReason()).isEqualTo("All Gates Passed");
+                assertThat(enrichment.researchBatchId()).isEqualTo("20261211_153211_997231");
+            });
+        assertThat(result.portfolio().holdings().getFirst().enrichment().action()).isEqualTo("BUY");
+        verify(turso).findForResearchIdentities(List.of(
+            new HoldingResearchIdentity("BSE", "NSE", null)
+        ));
+    }
+
     @Test
     void syncScopesReadToAuthenticatedOwnerAndReusesPortfolioCalculations() {
         BrokerReadOnlyClient client = Mockito.mock(BrokerReadOnlyClient.class);

@@ -178,15 +178,6 @@
               <p class="message" role="status">{{ message }}</p>
             }
 
-            <details class="callback-expander">
-              <summary>OAuth callback URL</summary>
-              <p>
-                The callback address is managed by this installation. Register
-                the configured callback with each broker app; User Settings
-                cannot override it.
-              </p>
-            </details>
-
             @for (broker of configurationDefinitions; track broker.id) {
               <details class="broker-expander">
                 <summary>
@@ -204,6 +195,57 @@
                       <p class="configuration-status">
                         Sensitive configuration is unavailable for this account or vault setup.
                       </p>
+                    }
+                    @if (status.callbackStatus === 'NOT_APPLICABLE') {
+                      <p class="callback-not-applicable" role="status">
+                        OAuth callback: Not applicable for this broker.
+                      </p>
+                    } @else {
+                      <section
+                        class="callback-guidance"
+                        [attr.aria-label]="broker.name + ' callback configuration'">
+                        <h3>OAuth callback configuration</h3>
+                        <p class="callback-status" role="status">
+                          Status:
+                          <strong>{{ callbackStatusLabel(status.callbackStatus) }}</strong>
+                        </p>
+                        @if (status.callbackStatus === 'AVAILABLE' && status.callbackUrl) {
+                          <p>
+                            Register this exact URL in the
+                            {{ callbackRegistrationTarget(broker.id) }} redirect/callback
+                            setting. It must match exactly.
+                          </p>
+                          <div class="callback-url-row">
+                            <code>{{ status.callbackUrl }}</code>
+                            <button
+                              mat-button
+                              class="copy-callback-url"
+                              type="button"
+                              [attr.aria-label]="'Copy ' + broker.name + ' callback URL'"
+                              (click)="copyCallbackUrl(broker)">
+                              Copy URL
+                            </button>
+                          </div>
+                          @if (copiedCallbackFor() === broker.id) {
+                            <p role="status">Callback URL copied.</p>
+                          }
+                          @if (callbackCopyErrorFor() === broker.id) {
+                            <p class="callback-error" role="alert">
+                              Clipboard access failed. Select and copy the displayed URL.
+                            </p>
+                          }
+                        } @else if (status.callbackStatus === 'MISSING') {
+                          <p class="callback-error">
+                            No callback URL is configured by this installation. Ask the
+                            administrator to configure it before connecting this broker.
+                          </p>
+                        } @else {
+                          <p class="callback-error">
+                            The configured callback is invalid or does not match the
+                            InvestIQ callback route. Ask the administrator to correct it.
+                          </p>
+                        }
+                      </section>
                     }
                   }
                   <div class="broker-guidance">

@@ -170,10 +170,16 @@ Reference details to preserve during later work:
   `WEIGHT %`, `P&L`, `RETURN %`, `1D %`, `1M %`, `3M %`, `LTP`, `AVG COST`,
   `MKT VALUE`, `HORIZON`, `TECH SCORE`, `GATE WHY`, `AI REVIEW`). Trading and
   Mutual Fund tabs use their own reference column labels. Exchange badges are
-  shown only when the broker response supplies a recognized exchange. Action,
-  daily/monthly returns, horizon, technical score, gate explanation, and AI
-  review are not part of the Java saved-holdings contract and remain
-  unavailable; the UI does not infer them.
+  shown only when the broker response supplies a recognized exchange. F&O
+  eligibility is shown only when the Turso scanner row supplies it.
+  Verified research fields now provide action, 1D/1M/3M returns, horizon,
+  positive technical checks, gate explanation, and AI review when available.
+  Missing or mismatched records remain unavailable; the UI does not infer them.
+  The table is left-aligned with compact 0.55rem body spacing, GGHP-style
+  0.72rem uppercase headers, numeric/technical filters, exchange and F&O
+  badges, technical-score bars, action/gate colors, and horizontal overflow.
+  Copy page, CSV, Add to Cart, sorting, filtering, row selection, pagination,
+  and records-per-page controls remain in the existing Dashboard.
 - **Research-data dependency:** Python Home matches holdings to the active
   `equity_scanner_features` batch and reads `batch_id`, `universe_key`,
   `instrument_key`, `ticker`, `exchange`, `sector`, `is_fno`, `ltp`,
@@ -186,8 +192,8 @@ Reference details to preserve during later work:
   Cached company enrichment additionally reads
   `equity_stock_enrichment.enrichment_key`, `enrichment_json`, and
   `fetched_at`. InvestIQ now has a read-only backend adapter for the active
-  scanner batch and cached AI thesis rows; live Turso reads remain blocked
-  until the existing backend credentials are configured.
+  scanner batch and cached AI thesis rows. Live read verification and the
+  nine-holding fixture/classification checks use no browser credential values.
 
   ### Verified active table dependencies
 
@@ -240,6 +246,75 @@ Reference details to preserve during later work:
   The live snapshot predates the current session and must not be presented as
   fresh if an older batch is not re-published. Missing or mismatched exchange/
   instrument identities remain unavailable rather than inferred.
+
+  ### Verified research lifecycle
+
+  The first research-loss boundary was in the Angular broker snapshot merge:
+  a partial equity response could replace an account-matched `VERIFIED`
+  holding with `NO_RECORD` or omitted enrichment. The merge now preserves the
+  prior verified row unless the incoming row supplies a newer verified batch;
+  older verified rows are not replaced by missing or failed research.
+  `LOOKUP_FAILED` remains distinct from `NO_RECORD`, and Turso configuration
+  absence is reported as `LOOKUP_FAILED` rather than a missing record.
+
+  Verified enrichment now survives cash/other feed failures, partial refresh,
+  recalculation, account-scoped IndexedDB snapshots, and browser reload. The
+  account identifier remains the snapshot boundary; a different broker account
+  cannot reuse another account's research.
+
+  Actual runtime verification at 2026-12-14 01:12 IST showed the backend
+  started on port 8080 with Turso environment inheritance. The browser session
+  was disconnected and displayed Angel One as Not Configured, so live Upstox
+  holdings and research fields could not be claimed from browser evidence.
+
+  ### Portfolio visual correction
+
+  The connected Dashboard table presentation was corrected within the existing
+  component: the table uses a 14px GGHP-style base, compact 0.55rem/0.8rem
+  rows, left-aligned header/data cells, the source column widths, explicit
+  exchange/F&O badges, Python-style signal/gate colors, and a 14px-radius
+  horizontal-scroll container. Table controls now follow the Python footer
+  structure: Add to Cart and selection count on the left, pagination in the
+  center, records-per-page in the middle-right, and Copy/Download actions on
+  the right.
+
+  Synthetic InvestIQ screenshots remain the only rendered desktop/mobile
+  evidence available in this workspace. Exact visual parity with Python GGHP
+  cannot be claimed from those files because live/reference comparison images
+  are not present. The existing GGHP source CSS establishes the implemented
+  proportions and table behavior; remaining visual gaps require direct
+  side-by-side screenshots of the same connected data state.
+
+  Playwright server diagnosis completed successfully at the harness level:
+  Maven test-compile completed, the loopback broker provider started, and both
+  isolated Spring applications reached their HTTP ports. The Playwright runner
+  still did not reach test execution within the available timeout after the
+  web-server process was launched; no application behavior was changed for this
+  harness blocker.
+
+  ### NOT RATED regression
+
+  The recent `NOT RATED` regression occurred after partial broker refresh merge:
+  Angular called the generic `/api/v1/portfolio/calculate` fallback for merged
+  holdings, but the calculation request did not carry exchange or nested
+  enrichment. The Java response then returned holdings without verified research,
+  and the Dashboard correctly fell back to `NOT RATED`. Turso lookup and JEV
+  precedence were not changed. The fix preserves exchange and enrichment in
+  the recalculation request and response; broker snapshots, IndexedDB restoration,
+  and the Dashboard now retain verified fields. Missing records, lookup failures,
+  stale research, and genuine `NOT RATED` classifications are represented as
+  separate states rather than silently conflated.
+
+  ### Portfolio table visual verification
+
+  Synthetic desktop and mobile screenshots were captured after the table styling
+  correction at 1440×900 and 390×844. The desktop capture shows the compact
+  toolbar, left-aligned holdings table, exchange badge, horizontal table
+  overflow, full-width AI Thesis control, and GGHP footer placement. The mobile
+  capture shows a two-column metric grid and compact connected broker controls.
+  These are synthetic-fixture captures, not live-broker or Python GGHP reference
+  images. Pixel-perfect and source-screen comparison remain blocked until the
+  existing GGHP reference images are compared directly.
 - **Interactions implemented:** Search and numeric min/max column filters,
   sortable supported columns, row selection, 10/25/50/100 pagination, Copy
   page, and Download CSV for filtered rows. Copy uses the browser clipboard

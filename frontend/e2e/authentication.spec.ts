@@ -14,7 +14,7 @@ test('completes synthetic OIDC login with PKCE and protects owner APIs', async (
   browserRequestUrls
 }) => {
   await page.goto('/');
-  await expect(page.locator('.auth-status')).toHaveText('Sign-in required');
+  await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
 
   const anonymousResponse = await page.request.get(
     `${backendBaseUrl}/api/v1/test/browser/owner/account-test`,
@@ -61,7 +61,6 @@ test('rejects a tampered OAuth state and leaves the browser unauthenticated', as
 }) => {
   await page.goto('/');
   await loginAs(page, request, 'invalid-state-account', { invalidState: true });
-
   const session = await sessionStatus(page);
   expect(session.data).toMatchObject({
     authenticated: false,
@@ -73,5 +72,6 @@ test('rejects a tampered OAuth state and leaves the browser unauthenticated', as
     { maxRedirects: 0, timeout: 5_000 }
   );
   expect(protectedResponse.status()).toBe(401);
+  await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
   await assertNoBrowserTokenExposure(page, browserRequestUrls);
 });
