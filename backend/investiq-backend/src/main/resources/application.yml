@@ -29,6 +29,12 @@ server:
   port: 8080
 
 investiq:
+  research:
+    turso:
+      database-url: ${TURSO_PRIMARY_DB_URL:}
+      auth-token: ${TURSO_AUTH_TOKEN:}
+      analytics-token: ${UPSTOX_ANALYTICS_TOKEN:}
+      read-limit: ${INVESTIQ_TURSO_READ_LIMIT:100}
   brokers:
     vault:
       enabled: ${INVESTIQ_BROKER_VAULT_ENABLED:false}

@@ -8,6 +8,9 @@ import com.investiq.brokers.model.BrokerSyncFeedStatus;
 import com.investiq.brokers.exception.BrokerDataException;
 import com.investiq.portfolio.model.HoldingInput;
 import com.investiq.portfolio.model.PortfolioSummary;
+import com.investiq.portfolio.model.HoldingResearchEnrichment;
+import com.investiq.portfolio.model.HoldingResearchIdentity;
+import com.investiq.portfolio.repository.TursoResearchRepository;
 import com.investiq.portfolio.service.PortfolioCalculationService;
 import com.investiq.security.VerifiedOwnerScope;
 import java.time.Instant;
@@ -17,6 +20,7 @@ import java.util.EnumMap;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -24,15 +28,27 @@ public class BrokerIntegrationService {
     private final BrokerReadOnlyClient readOnlyClient;
     private final BrokerAdapterRegistry adapters;
     private final PortfolioCalculationService portfolioCalculations;
+    private final TursoResearchRepository tursoResearch;
+
+    @Autowired
+    public BrokerIntegrationService(
+        BrokerReadOnlyClient readOnlyClient,
+        BrokerAdapterRegistry adapters,
+        PortfolioCalculationService portfolioCalculations,
+        TursoResearchRepository tursoResearch
+    ) {
+        this.readOnlyClient = readOnlyClient;
+        this.adapters = adapters;
+        this.portfolioCalculations = portfolioCalculations;
+        this.tursoResearch = tursoResearch;
+    }
 
     public BrokerIntegrationService(
         BrokerReadOnlyClient readOnlyClient,
         BrokerAdapterRegistry adapters,
         PortfolioCalculationService portfolioCalculations
     ) {
-        this.readOnlyClient = readOnlyClient;
-        this.adapters = adapters;
-        this.portfolioCalculations = portfolioCalculations;
+        this(readOnlyClient, adapters, portfolioCalculations, symbols -> Map.of());
     }
 
     public BrokerSyncResponse sync(VerifiedOwnerScope owner, BrokerId broker) {
@@ -62,16 +78,18 @@ public class BrokerIntegrationService {
             diagnostics,
             () -> adapter.holdings(snapshot.mutualFunds())
         );
-        PortfolioSummary holdings = portfolioCalculations.calculate(holdingInputs);
+        List<HoldingInput> enrichedHoldings = enrichHoldings(holdingInputs);
+        PortfolioSummary holdings = portfolioCalculations.calculate(enrichedHoldings);
         PortfolioSummary positions = portfolioCalculations.calculate(positionInputs);
-        var combinedInputs = new ArrayList<HoldingInput>(holdingInputs);
+        var combinedInputs = new ArrayList<HoldingInput>(enrichedHoldings);
         combinedInputs.addAll(positionInputs.stream()
             .map(input -> new HoldingInput(
                 input.symbol(),
                 "Trading",
                 input.quantity(),
                 input.averageCost(),
-                input.marketPrice()
+                input.marketPrice(),
+                input.exchange()
             ))
             .toList());
         combinedInputs.addAll(mutualFundInputs);
@@ -98,6 +116,35 @@ public class BrokerIntegrationService {
 
     public void clearAccountIdentity(VerifiedOwnerScope owner, BrokerId broker) {
         readOnlyClient.clearAccountIdentity(owner, broker);
+    }
+
+    private List<HoldingInput> enrichHoldings(List<HoldingInput> inputs) {
+        if (inputs == null || inputs.isEmpty()) {
+            return List.of();
+        }
+        Map<String, HoldingResearchEnrichment> research = tursoResearch.findForResearchIdentities(
+            inputs.stream()
+                .map(input -> new HoldingResearchIdentity(
+                    input.symbol(),
+                    input.exchange(),
+                    null
+                ))
+                .toList()
+        );
+        return inputs.stream()
+            .map(input -> new HoldingInput(
+                input.symbol(),
+                input.assetType(),
+                input.quantity(),
+                input.averageCost(),
+                input.marketPrice(),
+                input.exchange(),
+                research.getOrDefault(
+                    input.symbol().toUpperCase(java.util.Locale.ROOT),
+                    HoldingResearchEnrichment.unavailable()
+                )
+            ))
+            .toList();
     }
 
     private java.math.BigDecimal normalizedCash(

@@ -2,6 +2,7 @@ package com.investiq.portfolio.service;
 
 import com.investiq.portfolio.model.CalculatedHolding;
 import com.investiq.portfolio.model.HoldingInput;
+import com.investiq.portfolio.model.HoldingResearchEnrichment;
 import com.investiq.portfolio.model.NormalizedHolding;
 import com.investiq.portfolio.model.PortfolioSummary;
 import com.investiq.shared.financial.FinancialPrecision;
@@ -74,7 +75,9 @@ public class PortfolioCalculationService {
             normalizeAssetType(input.assetType()),
             valueOrZero(input.quantity()),
             valueOrZero(input.averageCost()),
-            valueOrZero(input.marketPrice())
+            valueOrZero(input.marketPrice()),
+            input.exchange(),
+            input.enrichment()
         );
     }
 
@@ -106,7 +109,11 @@ public class PortfolioCalculationService {
             marketValue,
             pnl,
             returnPct,
-            BigDecimal.ZERO.setScale(SCALE)
+            BigDecimal.ZERO.setScale(SCALE),
+            holding.exchange(),
+            holding.enrichment() == null
+                ? HoldingResearchEnrichment.unavailable()
+                : holding.enrichment()
         );
     }
 

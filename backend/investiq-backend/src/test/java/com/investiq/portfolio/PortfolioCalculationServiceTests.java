@@ -3,6 +3,7 @@ package com.investiq.portfolio;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.investiq.portfolio.model.HoldingInput;
+import com.investiq.portfolio.model.HoldingResearchEnrichment;
 import com.investiq.portfolio.model.PortfolioSummary;
 import com.investiq.portfolio.service.PortfolioCalculationService;
 import java.math.BigDecimal;
@@ -115,5 +116,73 @@ class PortfolioCalculationServiceTests {
         assertThat(summary.grossExposure()).isEqualByComparingTo("316");
         assertThat(summary.investedValue()).isEqualByComparingTo("280");
         assertThat(summary.profitLoss()).isEqualByComparingTo("56");
+    }
+
+    @Test
+    void preservesExchangeMetadataWithoutChangingHoldingValuation() {
+        PortfolioSummary summary = service.calculate(List.of(
+            new HoldingInput(
+                "ABC",
+                "Equity",
+                BigDecimal.ONE,
+                new BigDecimal("100"),
+                new BigDecimal("120"),
+                "NSE"
+            )
+        ));
+
+        assertThat(summary.grossExposure()).isEqualByComparingTo("120");
+        assertThat(summary.investedValue()).isEqualByComparingTo("100");
+        assertThat(summary.profitLoss()).isEqualByComparingTo("20");
+        assertThat(summary.holdings().getFirst().exchange()).isEqualTo("NSE");
+    }
+
+    @Test
+    void appliesVerifiedResearchEnrichmentWithoutChangingPositionCalculations() {
+        HoldingResearchEnrichment enrichment = new HoldingResearchEnrichment(
+            "NSE_EQ|ABC",
+            "ADD / STRONG BUY",
+            new BigDecimal("1.25000000"),
+            new BigDecimal("2.50000000"),
+            new BigDecimal("7.50000000"),
+            "3–12M • 3Y+",
+            15,
+            "All Gates Passed",
+            "—",
+            true
+        );
+        PortfolioSummary summary = service.calculate(List.of(
+            new HoldingInput(
+                "ABC",
+                "Equity",
+                new BigDecimal("2"),
+                new BigDecimal("100"),
+                new BigDecimal("125"),
+                "NSE",
+                enrichment
+            )
+        ));
+
+        var holding = summary.holdings().getFirst();
+        assertThat(holding.marketValue()).isEqualByComparingTo("250");
+        assertThat(holding.profitLoss()).isEqualByComparingTo("50");
+        assertThat(holding.exchange()).isEqualTo("NSE");
+        assertThat(holding.enrichment().action()).isEqualTo("ADD / STRONG BUY");
+        assertThat(holding.enrichment().oneMonthChangePercentage())
+            .isEqualByComparingTo("2.50000000");
+        assertThat(holding.enrichment().positiveChecks()).isEqualTo(15);
+    }
+
+    @Test
+    void marksMissingResearchWithoutFabricatingRatings() {
+        PortfolioSummary summary = service.calculate(List.of(
+            new HoldingInput("ABC", "Equity",
+                BigDecimal.ONE, new BigDecimal("100"), new BigDecimal("125"), "NSE")
+        ));
+
+        var enrichment = summary.holdings().getFirst().enrichment();
+        assertThat(enrichment.action()).isEqualTo("NOT RATED");
+        assertThat(enrichment.horizon()).isEqualTo("—");
+        assertThat(enrichment.positiveChecks()).isNull();
     }
 }

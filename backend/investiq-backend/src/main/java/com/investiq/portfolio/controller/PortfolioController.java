@@ -46,7 +46,17 @@ public class PortfolioController {
                 holding.marketValue(),
                 holding.profitLoss(),
                 holding.returnPercentage(),
-                holding.allocationPercentage()
+                holding.allocationPercentage(),
+                holding.enrichment().action(),
+                holding.enrichment().dailyChangePercentage(),
+                holding.enrichment().oneMonthChangePercentage(),
+                holding.enrichment().threeMonthChangePercentage(),
+                holding.enrichment().horizon(),
+                holding.enrichment().positiveChecks(),
+                holding.enrichment().gateReason(),
+                holding.enrichment().aiReview(),
+                holding.enrichment().fno(),
+                holding.enrichment().instrumentKey()
             ))
             .toList();
         return ApiResponse.success(new PortfolioResponse(

@@ -45,12 +45,14 @@ class BrokerIntegrationServiceTests {
             Map.of("data", Map.of("equity", Map.of("available_margin", 500))),
             List.of(Map.of(
                 "trading_symbol", "XYZ",
+                "instrument_token", "BSE_EQ|INE123456789",
                 "quantity", -1,
                 "average_price", 10,
                 "last_price", 12
             )),
             List.of(Map.of(
                 "trading_symbol", "ABC",
+                "instrument_token", "NSE_EQ|INE987654321",
                 "quantity", 2,
                 "average_price", 10,
                 "last_price", 12
@@ -78,8 +80,10 @@ class BrokerIntegrationServiceTests {
         assertThat(result.holdings().grossExposure()).isEqualByComparingTo("24.00000000");
         assertThat(result.positions().holdings().getFirst().quantity())
             .isEqualByComparingTo("-1.00000000");
+        assertThat(result.positions().holdings().getFirst().exchange()).isEqualTo("BSE");
         assertThat(result.portfolio().holdings()).hasSize(2);
         assertThat(result.portfolio().holdings().get(1).assetType()).isEqualTo("Trading");
+        assertThat(result.portfolio().holdings().get(1).exchange()).isEqualTo("BSE");
         assertThat(result.fetchedAt()).isEqualTo(fetchedAt);
         assertThat(result.attemptedAt()).isNotNull();
         assertThat(result.lastSuccessfulSyncAt()).isEqualTo(fetchedAt);

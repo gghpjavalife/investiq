@@ -10,6 +10,16 @@ public record CalculatedHoldingResponse(
     BigDecimal marketValue,
     BigDecimal profitLoss,
     BigDecimal returnPercentage,
-    BigDecimal allocationPercentage
+    BigDecimal allocationPercentage,
+    String action,
+    BigDecimal dailyChangePercentage,
+    BigDecimal oneMonthChangePercentage,
+    BigDecimal threeMonthChangePercentage,
+    String horizon,
+    Integer positiveChecks,
+    String gateReason,
+    String aiReview,
+    Boolean fno,
+    String instrumentKey
 ) {
 }

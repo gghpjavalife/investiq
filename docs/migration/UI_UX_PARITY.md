@@ -28,6 +28,34 @@ The implementation priority supplied with the task ended after
 and records the remaining gaps; it does not initialize new application
 features or infer a missing priority order.
 
+## Turso research integration
+
+InvestIQ has a backend-only, opt-in read adapter for GGHP's existing
+`equity_scanner_meta`, `equity_scanner_features`, and `equity_ai_theses`
+tables. It uses GGHP's `ALL_NSE_BSE` active-batch
+pointer and parameterized `SELECT`/bounded `LIMIT` statements over Turso's
+Hrana HTTP pipeline. It does not create tables, alter schemas, perform writes,
+or expose database credentials to Angular.
+
+Verified table contracts:
+
+| Table | Columns used |
+| --- | --- |
+| `equity_scanner_meta` | `universe_key`, `active_batch_id`, `published_at_ist`, `total_symbols`, `stats_json` |
+| `equity_scanner_features` | `batch_id`, `universe_key`, `instrument_key`, `ticker`, `exchange`, `sector`, `is_fno`, `ltp`, `change_pct`, `adx_14`, `choppiness_14`, `piotroski_f`, `altman_z`, `promoter_pledge_pct`, `positive_checks`, `horizon_tag`, `return_1d_pct`, `return_1m_pct`, `return_3m_pct`, `is_locked`, `row_payload_json`, `updated_at` |
+| `equity_stock_enrichment` | `enrichment_key`, `enrichment_json`, `fetched_at` |
+| `equity_ai_theses` | `thesis_key`, `instrument_key`, `thesis_json`, `created_at` |
+
+Action, horizon, positive-check, gate, F&O, and return fields are applied only
+when a matching active-batch row exists. GGHP rules are reused: Horizon
+`REJECT`, a failed JEV decision, or fewer than 8 positive checks is
+`TRIM / EXIT`; 8–11 checks are `WATCH`; passed `STRONG BUY`/`ADD` is
+`ADD / STRONG BUY`; passed `BUY` is `BUY`. Missing or failed research remains
+`NOT RATED` or unavailable rather than being inferred. Turso is currently not
+configured in the InvestIQ process environment, so live retrieved-data
+validation remains blocked until `TURSO_PRIMARY_DB_URL` and `TURSO_AUTH_TOKEN`
+are safely supplied to the backend process.
+
 ## Reference shell and design inventory
 
 The source composition root is `src/application/dashboard.py`. It renders the
@@ -38,8 +66,8 @@ The header and footer are defined in `src/ui/header.py`,
 | Area | Python reference evidence | InvestIQ current behavior | Status |
 | --- | --- | --- | --- |
 | Brand | GGHP shield, “GGHP”, “Governed Growth & Hedged Portfolios”, “Governed multi-broker portfolio companion”, and green LIVE badge from `ui/helpers.py` | Shell now uses the same copy and a responsive shield/brand lockup. The SVG/icon treatment and animation have not been compared in a browser. | PARTIAL |
-| Header actions | User settings action; AI insights and JEV guardrails badges with explanatory popovers; optional sidebar Sign out when login is required | Settings opens the existing Settings component as a centered modal overlay and now uses the gold-outlined action treatment; AI/JEV explanatory disclosures and existing OIDC sign-in/out actions remain visible in the shell. | PARTIAL; exact screenshot comparison remains unavailable. |
-| Primary navigation | Segmented Portfolio, Positions, Explore, Cart controls; Cart label includes a count when non-empty | The four primary labels and selected-state styling are present; Cart displays its account-scoped count only when non-empty. An additional-workspaces disclosure preserves access to Angular-only routes and is not in the reference. | PARTIAL |
+| Header actions | User settings action; AI insights and JEV guardrails badges with explanatory popovers; optional sidebar Sign out when login is required | The gold User Settings action, AI/JEV disclosures, and required OIDC sign-in/out controls remain. The redundant technical authentication badge is removed; the existing secure access gate and surfaced authentication errors remain. | PARTIAL; exact screenshot comparison remains unavailable. |
+| Primary navigation | Segmented Portfolio, Positions, Explore, Cart controls; Cart label includes a count when non-empty | The four primary labels and selected-state styling are present; Cart displays its account-scoped count only when non-empty. The extra Angular-workspaces disclosure is removed because it has no active Python equivalent. Its route definitions and feature implementations remain intact and directly addressable. | PARTIAL |
 | Explore navigation | Equities, Debts, F&O, Mutual Funds subtabs, shown only while Explore is selected | The same labels are present. Debts and F&O show the reference “Coming soon.” state; existing Angular Mutual Funds behavior is retained. | PARTIAL |
 | Theme | `.streamlit/config.toml` selects a light base, while `gold_theme_css()` sets the app surface to `#0B1220`, gold to `#C9A227` / `#E6B800`, and soft gold to `rgba(201,162,39,.16)`. The content width is 1260px. | Global Angular Material surface tokens and the shell use those source values. Component-level differences and screenshot comparison are not yet verified. | PARTIAL |
 | Layout | Gold-bordered, 14px-radius header/workspace panels; main content max-width 1260px; responsive adjustments near 900px and 640px | Matching shell dimensions and breakpoints are implemented. Angular feature pages still have independently styled content. | PARTIAL |
@@ -88,9 +116,21 @@ Reference details to preserve during later work:
   plan; “Add Suggested Rebalance Orders to Cart” stages suggestions only.
 - **Angular current:** `/dashboard` is the Portfolio workspace. It uses the
   existing broker catalogue and defaults to its first broker without starting
-  authentication. The broker status and provider-specific authorization
-  method come from the backend catalogue; the page does not infer credential
-  readiness. When a supported broker has no saved configuration, the
+  authentication. The broker status, saved-configuration flag, vault
+  availability, and authorization readiness come from the backend catalogue;
+  the page does not infer credential readiness. The prior conflicting
+  Upstox messages shared a generic backend `NOT_CONFIGURED` message (“app
+  credentials or callback”) and a separate `configurationSaved` message,
+  even when credentials were saved but the installation callback was missing.
+  The disconnected view now distinguishes: no credentials saved (only when
+  the backend confirms vault availability and no saved configuration),
+  credentials saved but callback unavailable, complete configuration awaiting
+  authorization, connected, expired, failed, and configuration status
+  unavailable. It never tells users to re-enter saved credentials. Connect is
+  enabled only for backend-confirmed saved configuration, available encrypted
+  storage, valid authorization configuration, explicit consent, and retryable
+  connection states; an in-progress authorization cannot be duplicated. When
+  a supported broker has no saved configuration, the
   disconnected Dashboard now renders the same broker-specific credential
   fields and help from the shared definitions used by Settings. Secret fields
   are masked by default; values remain component-memory only, are cleared on
@@ -103,7 +143,10 @@ Reference details to preserve during later work:
   readiness are confirmed. It dispatches the existing broker NgRx action,
   does not receive OAuth tokens, and treats callback feedback as pending until
   the backend reports connection status. In a backend-reported connected state,
-  it hides broker selection and enables manual Refresh and Disconnect.
+  it hides broker selection and enables manual Refresh and Disconnect. A successful
+  callback acknowledgement remains pending while status is unconfirmed, but is
+  hidden once the backend-confirmed broker state becomes connected; callback
+  error text remains visible with the existing refresh diagnostics.
   Auto-refresh defaults on for a new local session and remains an explicit
   toggle. A newly verified connection with no saved sync snapshot gets one
   initial read-only sync even when Auto is off. When a saved snapshot is
@@ -115,19 +158,88 @@ Reference details to preserve during later work:
   during that window. There is no exponential progression or consecutive-failure
   threshold. Manual Refresh bypasses the automatic cooldown and settlement
   gates; disconnect disables Auto and stops polling. Successful Upstox, Zerodha, and
-  Dhan sync responses include a backend-calculated combined Portfolio summary;
-  Total portfolio uses that summary rather than a browser calculation.
+  Dhan sync responses include a backend-calculated combined holdings summary.
+  The Java summary remains holdings-only: Total portfolio is gross holdings
+  exposure plus the separately returned, non-null available cash. If cash is
+  missing, the UI reports Not synced rather than treating it as zero.
   Invested value and combined P&L use the existing Portfolio calculation and
   all four metric cards use the source's two-decimal rupee presentation.
-  Available cash and total portfolio remain unavailable until supplied by a
-  broker sync result; Angular does not invent a zero for missing data. Four
-  holdings tabs show allocation and safe empty/unsupported
+  The cash card remains unavailable until supplied by a broker sync result.
+  Four holdings tabs show allocation and safe empty/unsupported
   states. The Equity table uses the GGHP Home labels (`TICKER`, `ACTION`,
   `WEIGHT %`, `P&L`, `RETURN %`, `1D %`, `1M %`, `3M %`, `LTP`, `AVG COST`,
   `MKT VALUE`, `HORIZON`, `TECH SCORE`, `GATE WHY`, `AI REVIEW`). Trading and
-  Mutual Fund tabs use their own reference column labels. Data absent from the
-  saved-holdings contract is rendered as unavailable in the UI and is not
-  inferred.
+  Mutual Fund tabs use their own reference column labels. Exchange badges are
+  shown only when the broker response supplies a recognized exchange. Action,
+  daily/monthly returns, horizon, technical score, gate explanation, and AI
+  review are not part of the Java saved-holdings contract and remain
+  unavailable; the UI does not infer them.
+- **Research-data dependency:** Python Home matches holdings to the active
+  `equity_scanner_features` batch and reads `batch_id`, `universe_key`,
+  `instrument_key`, `ticker`, `exchange`, `sector`, `is_fno`, `ltp`,
+  `change_pct`, `spread_pct`, `volume`, `turnover_20d`, `adx_14`,
+  `choppiness_14`, `piotroski_f`, `altman_z`, `promoter_pledge_pct`,
+  `positive_checks`, `horizon_tag`, `return_1d_pct`, `return_1m_pct`,
+  `return_3m_pct`, `is_locked`, `row_payload_json`, and `updated_at`.
+  Gate decisions and technical indicators are nested in
+  `row_payload_json.decision` and `row_payload_json.features` respectively.
+  Cached company enrichment additionally reads
+  `equity_stock_enrichment.enrichment_key`, `enrichment_json`, and
+  `fetched_at`. InvestIQ now has a read-only backend adapter for the active
+  scanner batch and cached AI thesis rows; live Turso reads remain blocked
+  until the existing backend credentials are configured.
+
+  ### Verified active table dependencies
+
+  The live Turso database currently exposes 10 existing tables/views. GGHP source
+  inspection distinguishes:
+
+  - **Direct Portfolio dependencies: 3** — `equity_scanner_meta`,
+    `equity_scanner_features`, and `equity_stock_enrichment`.
+  - **Indirect scanner/research dependencies: 7** — `daily_equity_history`,
+    `equity_fundamentals`, `equity_live_pulse`, `equity_pipeline_leases`,
+    `equity_ai_theses`, `equity_universe`, and `pipeline_jobs`.
+  - **Other-workspace-only tables/views: 0** among the live table set; the
+    remaining nine-list is shared by scanner, enrichment, or portfolio paths.
+  - **Unused/legacy tables in the live table set: 0 verified**; no table in the
+    live inventory was identified as both unused and unreachable.
+
+  The active Portfolio path reads `ALL_NSE_BSE` from
+  `equity_scanner_meta`, then bounded feature rows from
+  `equity_scanner_features`, Stage 3 cached enrichment from
+  `equity_stock_enrichment`, and cached AI thesis metadata from
+  `equity_ai_theses`. The live adapter now joins symbol and exchange and uses
+  instrument-key identity for matching. It also carries `batch_id`,
+  `published_at_ist`, and feature `updated_at` metadata.
+
+  ### Live nine-holding verification
+
+  The authorized read-only check used active batch
+  `20261211_153211_997231`, published `2026-12-11 15:32:12.015+05:30`. It
+  returned all nine target symbols. The Java JEV precedence mapping verified:
+
+  | Holding | Live/verified action | Research basis |
+  | --- | --- | --- |
+  | BSE | BUY | 14 positive checks, 0.94 relative volume, short + long horizon |
+  | GRSE | BUY | Live rule-derived result; no saved tier string is trusted |
+  | COFORGE | TRIM / EXIT | Persisted JEV `passed=false` |
+  | FORCEMOT | Source-derived result | Live positive/check, rvol, horizon, and passed decision |
+  | UJJIVANSFB | Source-derived result | Live snapshot fields |
+  | SUZLON | Source-derived result | Live snapshot fields |
+  | SMLMAH | Source-derived result | Live snapshot fields |
+  | SBC | Source-derived result | Live horizon/passed precedence |
+  | POLYCAB | Source-derived result | Live passed/positive precedence |
+
+  The previous Java mismatch was caused by forwarding persisted `STRONG_BUY`
+  tiers directly and treating them as `ADD / STRONG BUY`. InvestIQ now applies
+  GGHP's `map_jev_signal` precedence: JEV/horizon/positive checks reject first,
+  positive counts 12–14 map to BUY where applicable, 8–11 map to WATCH,
+  `STRONG BUY` requires 15 positives or the GGHP 14-positive/1.20 relative-volume/
+  short-long exception. `BSE` is therefore BUY and `COFORGE` is TRIM / EXIT.
+
+  The live snapshot predates the current session and must not be presented as
+  fresh if an older batch is not re-published. Missing or mismatched exchange/
+  instrument identities remain unavailable rather than inferred.
 - **Interactions implemented:** Search and numeric min/max column filters,
   sortable supported columns, row selection, 10/25/50/100 pagination, Copy
   page, and Download CSV for filtered rows. Copy uses the browser clipboard
@@ -150,15 +262,21 @@ Reference details to preserve during later work:
   are skipped, existing rows are preserved, and no order is submitted.
   Connected broker diagnostics display only existing NgRx broker state; sync
   errors are scoped by broker and shown separately from broker-catalogue
-  errors. Manual refresh dispatches the existing broker sync action and
+  errors.   Manual refresh dispatches the existing broker sync action and
   persists a successful account-scoped snapshot through the existing
   Portfolio storage service. Failed syncs do not overwrite the last saved
-  holdings.
+  holdings. Upstox equity price enrichment uses the official V3 LTP endpoint
+  used by the active Python `MarketQuoteV3Api` workflow and resolves V3 quote
+  rows by `instrument_token` when response map keys are symbols. Failed-request
+  diagnostics expose HTTP status, endpoint path, allow-listed non-sensitive
+  query values, and a validated provider error code only; instrument keys,
+  response bodies, and authorization headers are excluded. Failed equity feeds
+  remain distinct from a successful empty holdings response in the Portfolio UI.
 - **Control-level implementation and evidence:**
 
   | Control | Safe Angular behavior | Python evidence | Verification | Remaining blocker |
   | --- | --- | --- | --- | --- |
-  | Broker selection, consent, Connect and credential guidance | Settings and disconnected Portfolio share one provider-specific field definition. Portfolio accepts credentials only in memory and submits to the existing secure configuration API after local scope, stored consent, and vault checks; successful save clears values. Saved configurations are reused. Connect/Reconnect is gated by saved configuration, vault availability, supported OAuth method, backend readiness, consent, and current account scope. Secrets are not placed in NgRx or browser storage; API responses expose status only. | `src/application/dashboard.py::_render_broker_connection` and `_render_broker_credential_field`; `BROKER_FIELD_GUIDES`; `ui/user_settings.py` | Angular tests and the isolated Playwright suite cover consented configuration, API-only save, synthetic OAuth, and the disconnected workflow. | Angel One configuration can be saved but its OAuth/read-only workflow is unavailable. Live-provider callback behavior has not been verified. |
+  | Broker selection, consent, Connect and credential guidance | Settings and disconnected Portfolio share one provider-specific field definition. Portfolio accepts credentials only in memory and submits to the existing secure configuration API after local scope, stored consent, and vault checks; successful save clears values. Saved configurations are reused. Status copy is composed from backend-confirmed `configurationSaved`, `credentialStorageAvailable`, `authorizationAvailable`, and connection state, avoiding the generic credential-or-callback message when the credentials are already saved. Connect/Reconnect is gated by saved configuration, vault availability, supported OAuth method, backend readiness, consent, and retryable connection state. Secrets are not placed in NgRx or browser storage; API responses expose status only. | `src/application/dashboard.py::_render_broker_connection` and `_render_broker_credential_field`; `BROKER_FIELD_GUIDES`; `ui/user_settings.py` | Focused Angular: 42/42; full Angular: 147/147; production build: PASS; isolated loopback Playwright: 9/9; `git diff --check`: PASS. Component tests cover all four configurable broker forms and missing configuration, unavailable vault, saved OAuth credentials with callback missing, authorization-required, connected, expired, failed, loading, and connecting states. No Java files changed in this task, so Java tests were not rerun. | Angel One configuration can be saved but its OAuth/read-only workflow is unavailable. Live-provider callback behavior has not been verified. |
   | Connected account, Auto, Refresh, Disconnect | Backend reports verified provider profile identity where available, attempted and last-success timestamps, per-feed outcome/HTTP/retry diagnostics, and the next retry time. The UI masks the account identifier. Manual Refresh and Disconnect reuse existing NgRx/API flows. Auto defaults on for a new local session; a verified new connection without a saved snapshot triggers the Python-equivalent initial sync even when Auto is off. The existing scheduler checks every 60 seconds during NSE market hours, skips in-flight requests, and pauses for settlement. Non-423 errors retry on the regular cadence; HTTP 423 applies a fixed 10-minute cooldown, extended only through an overlapping settlement window. Manual Refresh bypasses automatic cooldown/settlement gates. Feed successes merge independently; failed feeds retain last-good values only when the account identity matches. Full network failures preserve last-good data and update attempt/retry metadata. Snapshots and non-sensitive metadata use account-scoped IndexedDB; full snapshots require a verified account identifier. | `src/application/dashboard.py::_initialize_session`, `_complete_broker_login`, `_render_workspace_account_context`, `_request_broker_refresh`, `_polling_sequence`, `_record_broker_refresh_backoff`, `_is_nse_market_hours_ist`, `_is_nightly_settlement_window`, `_logout` | Maven clean verify: 175 tests, 0 failures, 1 skipped (isolated temporary vault). Angular: 142/142. Production build: PASS. Isolated Playwright: 9/9, including security and synthetic connected Portfolio flow. Focused tests cover default/toggle/cadence/cooldown/settlement/recovery/cleanup and fixed backend cooldown. | Only synthetic loopback OAuth/provider data was used. Mutual-fund feeds are explicitly unsupported by the current Java adapters; live provider behavior remains unverified. |
   | Metrics | Invested/P&L use existing backend-calculated portfolio totals; Total portfolio and Available cash use broker sync data only. All four cards use the source's two-decimal INR presentation; missing cash/total remain “Not synced.” | `src/features/portfolio/metrics.py::calculate_allocation`, `src/features/home/workspace.py::render_home_dashboard` | Dashboard fixtures verify server-calculated values and four cards; Playwright verifies synthetic cash/holdings. | The contract includes a mutual-fund feed, but current Java adapters do not normalize it. F&O remains unavailable from the connected broker adapter. |
   | Portfolio AI Thesis | Existing Gemini backend and User Settings/one-request key paths are unchanged. Eligibility now matches the active workspace: any supported synchronized holdings or positive broker cash enables the action; no provider request occurs until the user clicks it. | `src/features/home/workspace.py::_render_home_equity_pipeline_bar`, `_render_portfolio_thesis_result`, `_add_suggested_rebalance_orders`; `src/features/home/equity_portfolio.py::home_rebalance_add_budget`, `home_rebalance_order_quantity` | Dashboard tests cover non-equity/cash eligibility and the existing missing-key prompt/cart behavior; Playwright verifies the action is available after a mocked holdings refresh without invoking AI. | No live Gemini verification. Java holdings do not provide Python company/exchange/scanner detail metadata, so staged Cart rows use the available ticker and saved price. |
@@ -167,6 +285,22 @@ Reference details to preserve during later work:
   | Filtering, sorting, pagination | Text/numeric filters, supported-column sorting, and 10/25/50/100 page sizes operate on the current tab. | `src/features/equities/scan_table.py` table filter/sort/pager handlers | Existing Dashboard tests cover filtering, sorting, pagination; Playwright checked ticker filtering and paging. | Research-only fields cannot be sorted/filtered when the API does not provide their values. |
   | Copy and CSV | Copy uses current-page rows; CSV uses filtered rows, formula-safe cells, and UTF-8 BOM. Clipboard failure reports an error if both browser and document paths fail. | `src/features/equities/scan_table.py` `copy` and `csv` handlers | Dashboard tests cover clipboard fallback and BOM; Playwright verified clipboard feedback and downloaded CSV contents. | Browser permission policy can still deny clipboard access; UI surfaces this failure. |
   | Loading, empty, error, stale | Existing NgRx loading/error states, empty tab messages, stale saved-holdings message, and per-feed diagnostics remain visible. Successful feeds update independently; failed feeds retain last-good values only for a matching verified account. Account-scoped snapshots restore sync metadata and holdings after reload; an unidentified account stores metadata only and cannot reuse an identified account's data. | `src/application/dashboard.py::_polling_sequence` and `_render_workspace_account_context` | Angular effect/storage tests cover partial and total feed failure, network 423 backoff, account identity rejection, reload restoration, and disconnect clearing. Full unit/build/Maven/Playwright results are recorded above. | When a provider cannot verify account identity, its full snapshot is intentionally not persisted or merged across syncs. No live-provider failure behavior has been exercised. |
+- **Upstox holdings and quote correction:** The active Python adapter calls
+  `PortfolioApi.get_holdings(api_version="2.0")`, then enriches prices through
+  `MarketQuoteV3Api.get_ltp`. Java now uses the documented
+  [`/v3/market-quote/ltp` endpoint](https://upstox.com/developer/api-documentation/ltp-v3/)
+  and matches V3 quote rows by `instrument_token`. Request and response keys
+  follow GGHP's trim, uppercase, and colon-to-pipe normalization. Synthetic
+  regression tests cover successful and empty holdings responses, holdings and
+  quote HTTP 400, sanitized diagnostics, last-good retention, and account
+  isolation. The live 400 was caused by the string-URI overload double-encoding
+  the instrument separator (`%7C` became `%257C`); the client now passes the
+  encoded `URI` directly, and the regression asserts the documented `%7C`
+  encoding. One explicitly requested live read-only sync before this fix
+  returned HTTP 400 from `/v3/market-quote/ltp` with provider code `UDAPI1087`
+  (invalid instrument key); cash, trading, and account-profile feeds succeeded,
+  but that sync returned no holdings. No second provider request was made, so
+  post-fix live behavior remains unverified.
 - **Gaps:** User Settings owns non-sensitive broker-profile choices and the
   storage-consent preference in account-scoped IndexedDB. Missing broker
   credentials can be entered in disconnected Portfolio or Settings; neither
@@ -201,7 +335,7 @@ Reference details to preserve during later work:
   | `UPSTOX_ANALYTICS_TOKEN` | Separate Upstox market-data/enrichment token used by scanner and background data services; it is not the broker account OAuth token. | No live provider is registered for Portfolio enrichment. Do not substitute it for broker authentication. |
   | `DYNAMIC_BROKER_ALLOWED_HOSTS` | Operator allowlist for custom broker hosts (`core/config.py` and dynamic broker adapter). | Java has a URI/path validation policy but no enabled custom-broker client or deployed operator allowlist. |
   | `GEMINI_API_KEY` and per-user AI provider configuration | GGHP Portfolio Thesis uses Gemini and user/provider configuration (`features/home/workspace.py`, `ui/user_settings.py`). | InvestIQ registers only its fixture AI provider; no live Portfolio Thesis client/configuration is active. No key was read or used. |
-  | `TURSO_PRIMARY_DB_URL`, `TURSO_AUTH_TOKEN` | Python shared market-data persistence settings (`core/config.py`, `services/cloud.py`); not the source for browser-local personal holdings. | InvestIQ uses in-memory H2 for backend tests/development. Remote Turso + JPA remains blocked per [Turso compatibility](../architecture/TURSO_JPA_COMPATIBILITY.md); personal holdings remain in IndexedDB. |
+  | `TURSO_PRIMARY_DB_URL`, `TURSO_AUTH_TOKEN` | Python shared market-data persistence settings (`core/config.py`, `services/cloud.py`); not the source for browser-local personal holdings. | InvestIQ uses a backend-only Hrana read adapter in `portfolio/repository/HttpTursoResearchRepository`. Credentials never reach Angular. The process environment currently has neither value, so live reads are unavailable. |
 
   The current process environment was checked by variable name only: no
   expected broker, encryption-key, `UPSTOX_ANALYTICS_TOKEN`, `GEMINI_API_KEY`,
