@@ -59,6 +59,13 @@ final class AesGcmCredentialCipher {
     }
 
     EncryptedCredential encrypt(String ownerId, BrokerId broker, BrokerSecret secret) {
+        if (broker == null) {
+            throw new IllegalArgumentException("A credential namespace is required.");
+        }
+        return encrypt(ownerId, broker.name(), secret);
+    }
+
+    EncryptedCredential encrypt(String ownerId, String credentialId, BrokerSecret secret) {
         long expiryMillis = expiryMillis(secret.expiresAt());
         byte[] plaintext = null;
         try {
@@ -67,7 +74,7 @@ final class AesGcmCredentialCipher {
             secureRandom.nextBytes(nonce);
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, nonce));
-            cipher.updateAAD(additionalData(ownerId, broker, expiryMillis));
+            cipher.updateAAD(additionalData(ownerId, credentialId, expiryMillis));
             return new EncryptedCredential(nonce, cipher.doFinal(plaintext), expiryMillis);
         } catch (GeneralSecurityException | IOException exception) {
             throw new CredentialVaultException(
@@ -87,6 +94,19 @@ final class AesGcmCredentialCipher {
         byte[] ciphertext,
         long expiryMillis
     ) {
+        if (broker == null) {
+            throw new IllegalArgumentException("A credential namespace is required.");
+        }
+        return decrypt(ownerId, broker.name(), nonce, ciphertext, expiryMillis);
+    }
+
+    BrokerSecret decrypt(
+        String ownerId,
+        String credentialId,
+        byte[] nonce,
+        byte[] ciphertext,
+        long expiryMillis
+    ) {
         byte[] plaintext = null;
         try {
             if (nonce == null || nonce.length != NONCE_BYTES
@@ -96,7 +116,7 @@ final class AesGcmCredentialCipher {
             }
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, nonce));
-            cipher.updateAAD(additionalData(ownerId, broker, expiryMillis));
+            cipher.updateAAD(additionalData(ownerId, credentialId, expiryMillis));
             plaintext = cipher.doFinal(ciphertext);
             return deserialize(plaintext, expiryMillis);
         } catch (GeneralSecurityException | IOException | RuntimeException exception) {
@@ -194,16 +214,17 @@ final class AesGcmCredentialCipher {
         }
     }
 
-    private byte[] additionalData(String ownerId, BrokerId broker, long expiryMillis)
+    private byte[] additionalData(String ownerId, String credentialId, long expiryMillis)
         throws IOException {
-        if (ownerId == null || ownerId.isBlank() || ownerId.length() > 1024 || broker == null) {
-            throw new IllegalArgumentException("Credential owner or broker is invalid.");
+        if (ownerId == null || ownerId.isBlank() || ownerId.length() > 1024
+            || credentialId == null || !credentialId.matches("[A-Za-z0-9_.:-]{1,128}")) {
+            throw new IllegalArgumentException("Credential owner or namespace is invalid.");
         }
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (DataOutputStream output = new DataOutputStream(bytes)) {
             output.writeInt(FORMAT_VERSION);
             output.writeUTF(ownerId);
-            output.writeUTF(broker.name());
+            output.writeUTF(credentialId);
             output.writeLong(expiryMillis);
         }
         return bytes.toByteArray();

@@ -5,6 +5,7 @@ import { Store } from '@ngrx/store';
 import { of, throwError } from 'rxjs';
 import { AUTHENTICATION, AuthenticationState } from '../../../core/auth/authentication';
 import { BrokersApiService } from '../../brokers/service/brokers-api.service';
+import { IntelligenceApiService } from '../../intelligence/service/intelligence-api.service';
 import {
   SettingsPreferenceChange,
   SettingsStorageService
@@ -39,6 +40,11 @@ describe('SettingsComponent', () => {
     removeConfiguration: vi.fn(),
     withdrawConfigurationConsent: vi.fn()
   };
+  const intelligenceApi = {
+    credentialStatus: vi.fn(),
+    saveCredential: vi.fn(),
+    removeCredential: vi.fn()
+  };
   const applicationStore = { dispatch: vi.fn() };
 
   beforeEach(async () => {
@@ -66,11 +72,36 @@ describe('SettingsComponent', () => {
     }));
     brokerApi.removeConfiguration.mockReturnValue(of(defaultBrokerStatuses[0]));
     brokerApi.withdrawConfigurationConsent.mockReturnValue(of(defaultBrokerStatuses));
+    intelligenceApi.credentialStatus.mockReturnValue(of({
+      configurationId: '00000000-0000-4000-8000-000000000001',
+      providerId: 'GEMINI',
+      configured: false,
+      credentialStorageAvailable: true,
+      expired: false,
+      expiresAt: null
+    }));
+    intelligenceApi.saveCredential.mockReturnValue(of({
+      configurationId: '00000000-0000-4000-8000-000000000001',
+      providerId: 'GEMINI',
+      configured: true,
+      credentialStorageAvailable: true,
+      expired: false,
+      expiresAt: null
+    }));
+    intelligenceApi.removeCredential.mockReturnValue(of({
+      configurationId: '00000000-0000-4000-8000-000000000001',
+      providerId: 'GEMINI',
+      configured: false,
+      credentialStorageAvailable: true,
+      expired: false,
+      expiresAt: null
+    }));
     await TestBed.configureTestingModule({
       imports: [SettingsComponent],
       providers: [
         provideRouter([]),
         { provide: BrokersApiService, useValue: brokerApi },
+        { provide: IntelligenceApiService, useValue: intelligenceApi },
         { provide: Store, useValue: applicationStore },
         {
           provide: AUTHENTICATION,
@@ -101,7 +132,9 @@ describe('SettingsComponent', () => {
         emailAlertsEnabled: true,
         whatsappAlertsEnabled: false,
         brokerCredentialStorageConsent: false,
-        brokerProfiles: DEFAULT_APPLICATION_PREFERENCES.brokerProfiles
+        brokerProfiles: DEFAULT_APPLICATION_PREFERENCES.brokerProfiles,
+        aiProviderProfiles: [],
+        activeAiProviderProfileId: null
       },
       'local'
     );
@@ -117,6 +150,46 @@ describe('SettingsComponent', () => {
 
     expect(fixture.nativeElement.textContent).toContain('IndexedDB unavailable');
     expect(fixture.componentInstance.error()).toContain('IndexedDB unavailable');
+  });
+
+  it('requires explicit consent and keeps AI API keys out of stored preferences', async () => {
+    const profile = {
+      id: '00000000-0000-4000-8000-000000000001',
+      providerId: 'GEMINI' as const,
+      name: 'Gemini',
+      model: 'gemini-3.8-flash',
+      baseUrl: ''
+    };
+    storage.getPreferences.mockResolvedValue({
+      ...DEFAULT_APPLICATION_PREFERENCES,
+      aiProviderProfiles: [profile]
+    });
+    storage.savePreferences.mockResolvedValue('application-preferences');
+    const fixture = TestBed.createComponent(SettingsComponent);
+    fixture.detectChanges();
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    fixture.componentInstance.openAiProviderEditor(profile);
+    fixture.componentInstance.aiProviderForm.controls.apiKey.setValue(
+      'synthetic-gemini-api-key'
+    );
+    await fixture.componentInstance.saveAiProviderConfiguration();
+
+    expect(fixture.componentInstance.aiConfigurationError())
+      .toContain('Explicit encrypted-storage consent is required');
+    expect(intelligenceApi.saveCredential).not.toHaveBeenCalled();
+
+    fixture.componentInstance.form.controls.brokerCredentialStorageConsent.setValue(true);
+    await fixture.componentInstance.saveAiProviderConfiguration();
+
+    expect(intelligenceApi.saveCredential).toHaveBeenCalledWith({
+      configurationId: profile.id,
+      providerId: 'GEMINI',
+      apiKey: 'synthetic-gemini-api-key',
+      consentToStoreCredentials: true
+    });
+    const storedPreferences = storage.savePreferences.mock.calls.at(-1)?.[0];
+    expect(JSON.stringify(storedPreferences)).not.toContain('synthetic-gemini-api-key');
   });
 
   it('requires consent, saves credentials only to the backend vault, and clears the form', async () => {

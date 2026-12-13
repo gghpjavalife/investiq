@@ -42,8 +42,8 @@
               || brokerConfigurationLoading()
               || (!canPersistBrokerCredentials()
                 && !form.controls.brokerCredentialStorageConsent.value)">
-            I explicitly consent to storing broker app credentials and OAuth tokens
-            in this device's encrypted local vault.
+            I explicitly consent to storing broker credentials, OAuth tokens, and AI
+            provider API keys in this device's encrypted local vault.
           </mat-checkbox>
           <button
             mat-raised-button
@@ -146,9 +146,188 @@
     }
   </section>
 
+  <section class="ai-settings" aria-labelledby="ai-settings-title">
+    <header>
+      <h2 id="ai-settings-title">AI provider settings</h2>
+      <p>
+        Provider names, models, and non-sensitive preferences are stored in this
+        account's local settings. API keys are sent only to the backend vault and
+        are saved there only with explicit consent.
+      </p>
+      <p class="callback-note" role="note">
+        Portfolio AI Thesis currently uses Gemini only. Other configured providers
+        remain available for future Intelligence workflows and are not used by Thesis.
+      </p>
+    </header>
+
+    @if (aiConfigurationLoading()) {
+      <app-loading [visible]="true" />
+    }
+    <app-error-message [message]="aiConfigurationError()" />
+    @if (aiConfigurationMessage(); as message) {
+      <p class="message" role="status">{{ message }}</p>
+    }
+
+    @for (profile of preferences().aiProviderProfiles ?? []; track profile.id) {
+      <mat-card class="ai-provider-configuration">
+        <mat-card-header>
+          <mat-card-title>{{ profile.name }}</mat-card-title>
+          <mat-card-subtitle>{{ profile.model }}</mat-card-subtitle>
+        </mat-card-header>
+        <mat-card-content>
+          @if (aiCredentialStatus(profile); as status) {
+            <p class="configuration-status" role="status">
+              {{ status.configured ? 'Encrypted API key saved'
+                : status.expired ? 'Saved API key expired'
+                  : 'No API key saved' }}
+            </p>
+            @if (!status.credentialStorageAvailable) {
+              <p class="configuration-status">
+                Encrypted AI credential storage is available only in local mode.
+              </p>
+            }
+          } @else if (isLocalCredentialScope()) {
+            <p class="configuration-status" role="status">
+              Credential status has not been verified.
+            </p>
+          } @else {
+            <p class="configuration-status" role="status">
+              Encrypted credentials are disabled for this account mode.
+            </p>
+          }
+          @if (profile.providerId === 'GEMINI') {
+            <p class="configuration-status">
+              Portfolio AI Thesis {{ preferences().activeAiProviderProfileId === profile.id
+                ? 'uses this Gemini profile when its key is available.'
+                : 'can use this Gemini profile when its key is available.' }}
+            </p>
+          }
+          <div class="broker-actions">
+            @if (preferences().activeAiProviderProfileId !== profile.id) {
+              <button
+                mat-button
+                type="button"
+                [disabled]="!ready() || aiConfigurationSaving()"
+                (click)="setActiveAiProviderProfile(profile)">
+                Select provider
+              </button>
+            }
+            <button
+              mat-button
+              type="button"
+              [disabled]="!ready() || aiConfigurationSaving()"
+              (click)="openAiProviderEditor(profile)">
+              Edit
+            </button>
+            <button
+              mat-button
+              type="button"
+              [disabled]="!ready() || aiConfigurationSaving()"
+              (click)="removeAiProviderConfiguration(profile)">
+              Remove
+            </button>
+          </div>
+        </mat-card-content>
+      </mat-card>
+    }
+
+    @if (aiEditorOpen()) {
+      <mat-card class="ai-provider-editor">
+        <mat-card-header>
+          <mat-card-title>
+            {{ editingAiProfileId() ? 'Edit AI provider' : 'Add AI provider' }}
+          </mat-card-title>
+        </mat-card-header>
+        <mat-card-content>
+          <form
+            [formGroup]="aiProviderForm"
+            (ngSubmit)="saveAiProviderConfiguration()">
+            <label class="credential-field">
+              <span>AI provider</span>
+              <select formControlName="providerId">
+                @for (provider of aiProviderDefinitions; track provider.id) {
+                  <option [value]="provider.id">{{ provider.name }}</option>
+                }
+              </select>
+            </label>
+            @if (aiProviderForm.controls.providerId.value === 'CUSTOM_OPENAI_COMPATIBLE') {
+              <label class="credential-field">
+                <span>Provider name</span>
+                <input formControlName="name" maxlength="80" autocomplete="off" />
+              </label>
+            }
+            <label class="credential-field">
+              <span>Model</span>
+              <input
+                formControlName="model"
+                maxlength="200"
+                autocomplete="off"
+                [attr.list]="'ai-model-suggestions'" />
+              <datalist id="ai-model-suggestions">
+                @for (model of aiModelSuggestions(aiProviderForm.controls.providerId.value); track model) {
+                  <option [value]="model"></option>
+                }
+              </datalist>
+            </label>
+            @if (aiProviderForm.controls.providerId.value === 'CUSTOM_OPENAI_COMPATIBLE') {
+              <label class="credential-field">
+                <span>API base URL</span>
+                <input
+                  type="url"
+                  formControlName="baseUrl"
+                  maxlength="2048"
+                  placeholder="https://api.example.com/v1"
+                  autocomplete="url" />
+                <small>HTTPS is required; HTTP is allowed only for loopback hosts.</small>
+              </label>
+            }
+            <label class="credential-field">
+              <span>API key (leave blank to keep an existing key)</span>
+              <input
+                type="password"
+                formControlName="apiKey"
+                autocomplete="new-password"
+                spellcheck="false" />
+              <small>
+                This field is never saved in IndexedDB or returned by the backend.
+              </small>
+            </label>
+            @if (aiProviderGuide(aiProviderForm.controls.providerId.value); as guide) {
+              <a [href]="guide" target="_blank" rel="noopener noreferrer">
+                {{ aiProviderName(aiProviderForm.controls.providerId.value) }} API key setup guide
+              </a>
+            }
+            <div class="broker-actions">
+              <button
+                mat-raised-button
+                color="primary"
+                type="submit"
+                [disabled]="!ready() || aiConfigurationSaving()">
+                {{ aiConfigurationSaving() ? 'Saving...' : 'Save provider settings' }}
+              </button>
+              <button
+                mat-button
+                type="button"
+                [disabled]="aiConfigurationSaving()"
+                (click)="closeAiProviderEditor()">
+                Cancel
+              </button>
+            </div>
+          </form>
+        </mat-card-content>
+      </mat-card>
+    }
+    <button
+      mat-raised-button
+      type="button"
+      [disabled]="!ready() || aiConfigurationSaving()"
+      (click)="openAiProviderEditor()">
+      Add AI provider
+    </button>
+  </section>
+
   <p class="privacy-note" role="note">
     Credentials are transiently present in this form when entered and during submission.
     The backend never returns them; they are not persisted to NgRx or IndexedDB.
-    AI provider credentials remain separate and are not collected here.
   </p>
 </main>

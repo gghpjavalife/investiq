@@ -1,7 +1,9 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { provideEffects } from '@ngrx/effects';
 import { Store, provideStore } from '@ngrx/store';
+import { of } from 'rxjs';
 import {
   brokersFailure,
   loadBrokersSuccess,
@@ -15,15 +17,42 @@ import { calculatePortfolioSuccess } from '../../portfolio/store/portfolio.actio
 import { portfolioReducer } from '../../portfolio/store/portfolio.reducer';
 import { CalculatedHolding } from '../../portfolio/model/portfolio.models';
 import { ResearchWorkspaceService } from '../../watchlists-cart/service/research-workspace.service';
+import { AUTHENTICATION, AuthenticationState } from '../../../core/auth/authentication';
+import { SettingsStorageService } from '../../settings/service/settings-storage.service';
+import { DEFAULT_APPLICATION_PREFERENCES } from '../../settings/model/application-preferences.models';
+import { IntelligenceApiService } from '../../intelligence/service/intelligence-api.service';
 import { DashboardComponent } from './dashboard.component';
 
 describe('DashboardComponent', () => {
   let addPortfolioHoldings: ReturnType<typeof vi.fn>;
+  const authenticationState = signal<AuthenticationState>({
+    authenticated: true,
+    displayName: 'Local user',
+    mode: 'local',
+    storageScope: { kind: 'local' },
+    status: 'authenticated',
+    error: null
+  });
+  const settingsStorage = {
+    getPreferences: vi.fn(),
+    preferenceChanges: signal(null),
+    savePreferences: vi.fn()
+  };
+  const intelligenceApi = {
+    credentialStatus: vi.fn(),
+    saveCredential: vi.fn(),
+    portfolioThesis: vi.fn(),
+    removeCredential: vi.fn()
+  };
 
   beforeEach(async () => {
     addPortfolioHoldings = vi.fn().mockResolvedValue({
       items: [],
       result: { added: 1, skipped: 0 }
+    });
+    settingsStorage.getPreferences.mockResolvedValue({
+      ...DEFAULT_APPLICATION_PREFERENCES,
+      aiProviderProfiles: []
     });
     await TestBed.configureTestingModule({
       imports: [DashboardComponent],
@@ -37,7 +66,10 @@ describe('DashboardComponent', () => {
         {
           provide: ResearchWorkspaceService,
           useValue: { addPortfolioHoldings }
-        }
+        },
+        { provide: AUTHENTICATION, useValue: { state: authenticationState } },
+        { provide: SettingsStorageService, useValue: settingsStorage },
+        { provide: IntelligenceApiService, useValue: intelligenceApi }
       ]
     }).compileComponents();
   });
@@ -189,7 +221,9 @@ describe('DashboardComponent', () => {
     )?.disabled).toBe(false);
     expect(page.querySelector('.broker-status-grid input[role="switch"][disabled]')).not.toBeNull();
     expect(page.querySelector('button[aria-describedby="broker-auth-guidance"]')).toBeNull();
-    expect((page.querySelector('button[title*="full-portfolio AI review"]') as HTMLButtonElement).disabled).toBe(true);
+    const thesisButton = Array.from(page.querySelectorAll('button'))
+      .find(button => button.textContent?.includes('Portfolio AI Thesis')) as HTMLButtonElement;
+    expect(thesisButton.disabled).toBe(true);
     expect(page.querySelector('.holdings-table')).toBeNull();
   });
 
@@ -268,7 +302,7 @@ describe('DashboardComponent', () => {
     expect(page.textContent).toContain('showing the last successful data');
   });
 
-  it('shows server-calculated metrics and filters saved holdings through reference tabs', () => {
+  it('shows server-calculated metrics and prompts for missing Gemini configuration', async () => {
     const fixture = TestBed.createComponent(DashboardComponent);
     fixture.detectChanges();
     const store = TestBed.inject(Store);
@@ -325,11 +359,89 @@ describe('DashboardComponent', () => {
     expect(page.textContent).toContain('FUND-A');
     expect(page.textContent).not.toContain('ABC');
     expect(page.querySelector('main.dashboard')?.getAttribute('data-presentation-state')).toBe('connected-holdings');
-    const thesisButton = page.querySelector('button[title*="full-portfolio AI review"]') as HTMLButtonElement;
+    const thesisButton = Array.from(page.querySelectorAll('button'))
+      .find(button => button.textContent?.includes('Portfolio AI Thesis')) as HTMLButtonElement;
     expect(thesisButton.disabled).toBe(false);
     thesisButton.click();
     fixture.detectChanges();
-    expect(page.textContent).toContain('AI analysis is disabled in this environment. No provider request was sent.');
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(page.textContent).toContain('Gemini is not configured in User Settings.');
+    expect(page.querySelector('[role="dialog"]')).not.toBeNull();
+  });
+
+  it('uses the saved Gemini profile and session-caches a normalized response', async () => {
+    const profile = {
+      id: '00000000-0000-4000-8000-000000000001',
+      providerId: 'GEMINI' as const,
+      name: 'Gemini',
+      model: 'gemini-3.8-flash',
+      baseUrl: ''
+    };
+    settingsStorage.getPreferences.mockResolvedValue({
+      ...DEFAULT_APPLICATION_PREFERENCES,
+      aiProviderProfiles: [profile]
+    });
+    intelligenceApi.credentialStatus.mockReturnValue(of({
+      configurationId: profile.id,
+      providerId: 'GEMINI',
+      configured: true,
+      credentialStorageAvailable: true,
+      expired: false,
+      expiresAt: null
+    }));
+    intelligenceApi.portfolioThesis.mockReturnValue(of({
+      portfolio_health_summary: 'Review supplied data only.',
+      top3_concentration_pct: 0,
+      sector_exposure: [],
+      cash_deployment_guidance: 'Review before deciding.',
+      action_plan: [{
+        symbol: 'ABC',
+        action: 'HOLD' as const,
+        confidence_pct: 70,
+        target_price: null,
+        trailing_stop: null,
+        rationale: 'Synthetic mocked response.'
+      }]
+    }));
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    loadHoldings([holding('ABC')]);
+    fixture.detectChanges();
+
+    const button = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('button')
+    ).find(item => item.textContent?.includes('Portfolio AI Thesis')) as HTMLButtonElement;
+    button.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(intelligenceApi.portfolioThesis).toHaveBeenCalledTimes(1);
+    const request = intelligenceApi.portfolioThesis.mock.calls[0][0];
+    expect(request).toMatchObject({
+      configurationId: profile.id,
+      providerId: 'GEMINI',
+      model: 'gemini-3.8-flash',
+      portfolioPayload: {
+        holdings: [{
+          symbol: 'ABC',
+          quantity: 1,
+          market_price: 110,
+          market_value: 110
+        }]
+      }
+    });
+    expect(request).not.toHaveProperty('apiKey');
+    expect((fixture.nativeElement as HTMLElement).textContent)
+      .toContain('Review supplied data only.');
+
+    button.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(intelligenceApi.portfolioThesis).toHaveBeenCalledTimes(1);
+    expect((fixture.nativeElement as HTMLElement).textContent)
+      .toContain('session cache');
   });
 
   it('renders GGHP equity columns and filters, sorts, and paginates saved holdings', () => {

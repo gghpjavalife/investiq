@@ -1,8 +1,10 @@
 import { CurrencyPipe } from '@angular/common';
 import { Component, OnInit, computed, inject, signal } from '@angular/core';
+import { FormControl, ReactiveFormsModule, Validators } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { MatButtonModule } from '@angular/material/button';
 import { Store } from '@ngrx/store';
+import { firstValueFrom } from 'rxjs';
 import {
   disconnectBroker,
   loadBrokers,
@@ -31,6 +33,13 @@ import {
 import { MetricCardComponent } from '../../../shared/metric-card/metric-card.component';
 import { LoadingComponent } from '../../../shared/loading/loading.component';
 import { ErrorMessageComponent } from '../../../shared/error-message/error-message.component';
+import { AUTHENTICATION } from '../../../core/auth/authentication';
+import { SettingsStorageService } from '../../settings/service/settings-storage.service';
+import { AiProviderProfilePreference } from '../../settings/model/application-preferences.models';
+import { IntelligenceApiService } from '../../intelligence/service/intelligence-api.service';
+import {
+  PortfolioThesisResponse
+} from '../../intelligence/model/intelligence.models';
 
 type HoldingsTab = 'Equities' | 'Trading' | 'Mutual Funds' | 'F&O';
 type HoldingDetailTab =
@@ -194,6 +203,7 @@ const MUTUAL_FUND_COLUMNS: readonly PortfolioColumn[] = [
   standalone: true,
   imports: [
     MatButtonModule,
+    ReactiveFormsModule,
     RouterLink,
     CurrencyPipe,
     MetricCardComponent,
@@ -206,6 +216,9 @@ const MUTUAL_FUND_COLUMNS: readonly PortfolioColumn[] = [
 export class DashboardComponent implements OnInit {
   private readonly store = inject(Store);
   private readonly researchWorkspace = inject(ResearchWorkspaceService);
+  private readonly authentication = inject(AUTHENTICATION);
+  private readonly settingsStorage = inject(SettingsStorageService);
+  private readonly intelligenceApi = inject(IntelligenceApiService);
 
   readonly brokers = this.store.selectSignal(selectBrokers);
   readonly brokersLoading = this.store.selectSignal(selectBrokersLoading);
@@ -345,10 +358,27 @@ export class DashboardComponent implements OnInit {
     return broker ? this.brokerSyncErrors()[broker.id] ?? null : null;
   });
   readonly canRequestPortfolioThesis = computed(() =>
-    this.holdings().length > 0
-      || (this.selectedBrokerSync()?.availableCash ?? 0) > 0
+    this.holdings().some(holding =>
+      holding.assetType === undefined || holding.assetType === 'Equity'
+    )
   );
   readonly portfolioThesisFeedback = signal<string | null>(null);
+  readonly portfolioThesisError = signal<string | null>(null);
+  readonly portfolioThesisLoading = signal(false);
+  readonly portfolioThesisResponse = signal<PortfolioThesisResponse | null>(null);
+  readonly portfolioThesisDialogOpen = signal(false);
+  readonly portfolioThesisDialogReason = signal<string | null>(null);
+  readonly portfolioThesisConfigurationId = signal<string | null>(null);
+  readonly portfolioThesisSaveConsent = signal(false);
+  readonly portfolioThesisApiKey = new FormControl('', {
+    nonNullable: true,
+    validators: [Validators.maxLength(16_384), Validators.pattern(/^[^\u0000-\u001F\u007F]*$/)]
+  });
+  readonly portfolioThesisModel = new FormControl('gemini-3.8-flash', {
+    nonNullable: true,
+    validators: [Validators.required, Validators.maxLength(200)]
+  });
+  private readonly portfolioThesisCache = new Map<string, PortfolioThesisResponse>();
 
   ngOnInit(): void {
     this.store.dispatch(loadPortfolio());
@@ -698,13 +728,338 @@ export class DashboardComponent implements OnInit {
     return `Last sync: ${timestamp}`;
   }
 
-  requestPortfolioThesis(): void {
+  async requestPortfolioThesis(): Promise<void> {
     if (!this.canRequestPortfolioThesis()) {
+      this.portfolioThesisError.set(
+        'Add at least one equity holding before requesting a Portfolio AI Thesis.'
+      );
       return;
     }
-    this.portfolioThesisFeedback.set(
-      'AI analysis is disabled in this environment. No provider request was sent.'
+    if (this.localStorageScopeKey() !== 'local') {
+      this.portfolioThesisError.set(
+        'Portfolio AI Thesis is available only in the local application mode.'
+      );
+      return;
+    }
+    this.portfolioThesisError.set(null);
+    this.portfolioThesisFeedback.set(null);
+    this.portfolioThesisLoading.set(true);
+    try {
+      const preferences = await this.settingsStorage.getPreferences();
+      const geminiProfile = (preferences.aiProviderProfiles ?? [])
+        .find(profile => profile.providerId === 'GEMINI');
+      if (!geminiProfile) {
+        this.openPortfolioThesisDialog(
+          'Gemini is not configured in User Settings. Enter a key for this request only, '
+          + 'or explicitly consent to encrypted local storage for future sessions.'
+        );
+        return;
+      }
+      const status = await firstValueFrom(
+        this.intelligenceApi.credentialStatus(geminiProfile.id, 'GEMINI')
+      );
+      if (!status.configured) {
+        this.openPortfolioThesisDialog(
+          status.expired
+            ? 'The saved Gemini key has expired. Enter a replacement key.'
+            : 'No saved Gemini key is available. Enter a key for this request only, '
+              + 'or explicitly consent to encrypted local storage for future sessions.',
+          geminiProfile
+        );
+        return;
+      }
+      await this.runPortfolioThesis(
+        this.buildPortfolioThesisPayload(),
+        geminiProfile.model,
+        geminiProfile.id
+      );
+    } catch {
+      this.portfolioThesisError.set(
+        'Could not verify Gemini settings or run the Portfolio AI Thesis.'
+      );
+    } finally {
+      this.portfolioThesisLoading.set(false);
+    }
+  }
+
+  useGeminiOnce(): void {
+    const apiKey = this.portfolioThesisApiKey.value.trim();
+    const model = this.portfolioThesisModel.value.trim();
+    if (!apiKey || this.portfolioThesisApiKey.invalid || this.portfolioThesisModel.invalid) {
+      this.portfolioThesisApiKey.markAsTouched();
+      this.portfolioThesisModel.markAsTouched();
+      this.portfolioThesisError.set('Enter a valid Gemini API key and model.');
+      return;
+    }
+    const configurationId = this.portfolioThesisConfigurationId() ?? 'one-time';
+    this.closePortfolioThesisDialog();
+    void this.runPortfolioThesis(
+      this.buildPortfolioThesisPayload(),
+      model,
+      configurationId,
+      apiKey
     );
+  }
+
+  async saveGeminiKeyAndRun(): Promise<void> {
+    const apiKey = this.portfolioThesisApiKey.value.trim();
+    const model = this.portfolioThesisModel.value.trim();
+    if (!apiKey || this.portfolioThesisApiKey.invalid || this.portfolioThesisModel.invalid) {
+      this.portfolioThesisApiKey.markAsTouched();
+      this.portfolioThesisModel.markAsTouched();
+      this.portfolioThesisError.set('Enter a valid Gemini API key and model.');
+      return;
+    }
+    if (!this.portfolioThesisSaveConsent()) {
+      this.portfolioThesisError.set(
+        'Explicit consent is required before saving this key in the encrypted local vault.'
+      );
+      return;
+    }
+    if (!this.canPersistAiCredentials()) {
+      this.portfolioThesisError.set(
+        'Encrypted AI credential storage is available only in local mode with the vault enabled.'
+      );
+      return;
+    }
+    const scopeKey = this.localStorageScopeKey();
+    if (scopeKey !== 'local') {
+      this.portfolioThesisError.set(
+        'AI credentials can be saved only in the verified local storage scope.'
+      );
+      return;
+    }
+    this.portfolioThesisLoading.set(true);
+    this.portfolioThesisError.set(null);
+    try {
+      const preferences = await this.settingsStorage.getPreferences();
+      const existing = (preferences.aiProviderProfiles ?? [])
+        .find(profile => profile.providerId === 'GEMINI');
+      const profileId = existing?.id ?? this.createAiConfigurationId();
+      if (!profileId) {
+        this.portfolioThesisError.set(
+          'Secure random identifiers are unavailable in this browser.'
+        );
+        return;
+      }
+      const profile: AiProviderProfilePreference = {
+        id: profileId,
+        providerId: 'GEMINI',
+        name: 'Gemini',
+        model,
+        baseUrl: ''
+      };
+      const profiles = [
+        ...(preferences.aiProviderProfiles ?? []).filter(item => item.id !== profileId),
+        profile
+      ];
+      const nextPreferences = {
+        ...preferences,
+        brokerCredentialStorageConsent: true,
+        aiProviderProfiles: profiles,
+        activeAiProviderProfileId: preferences.activeAiProviderProfileId ?? profileId
+      };
+      await this.settingsStorage.savePreferences(nextPreferences, scopeKey);
+      await firstValueFrom(this.intelligenceApi.saveCredential({
+        configurationId: profileId,
+        providerId: 'GEMINI',
+        apiKey,
+        consentToStoreCredentials: true
+      }));
+      this.closePortfolioThesisDialog();
+      await this.runPortfolioThesis(
+        this.buildPortfolioThesisPayload(),
+        model,
+        profileId
+      );
+    } catch {
+      this.portfolioThesisError.set(
+        'Could not save the Gemini key or run the Portfolio AI Thesis.'
+      );
+    } finally {
+      this.portfolioThesisApiKey.reset('');
+      this.portfolioThesisLoading.set(false);
+    }
+  }
+
+  closePortfolioThesisDialog(): void {
+    this.portfolioThesisDialogOpen.set(false);
+    this.portfolioThesisApiKey.reset('');
+    this.portfolioThesisSaveConsent.set(false);
+    this.portfolioThesisDialogReason.set(null);
+    this.portfolioThesisConfigurationId.set(null);
+  }
+
+  setPortfolioThesisSaveConsent(event: Event): void {
+    if (event.target instanceof HTMLInputElement) {
+      this.portfolioThesisSaveConsent.set(event.target.checked);
+    }
+  }
+
+  canPersistAiCredentials(): boolean {
+    return this.localStorageScopeKey() === 'local'
+      && this.brokers().some(broker => broker.credentialStorageAvailable);
+  }
+
+  private openPortfolioThesisDialog(
+    reason: string,
+    profile?: AiProviderProfilePreference
+  ): void {
+    this.portfolioThesisDialogReason.set(reason);
+    this.portfolioThesisConfigurationId.set(profile?.id ?? null);
+    this.portfolioThesisModel.setValue(profile?.model ?? 'gemini-3.8-flash');
+    this.portfolioThesisApiKey.reset('');
+    this.portfolioThesisSaveConsent.set(false);
+    this.portfolioThesisDialogOpen.set(true);
+  }
+
+  private async runPortfolioThesis(
+    payload: Record<string, unknown>,
+    model: string,
+    configurationId: string,
+    apiKey?: string
+  ): Promise<void> {
+    this.portfolioThesisLoading.set(true);
+    this.portfolioThesisError.set(null);
+    this.portfolioThesisFeedback.set(null);
+    try {
+      const cacheKey = await this.portfolioThesisCacheKey(
+        payload,
+        model,
+        configurationId,
+        apiKey
+      );
+      const cached = cacheKey === null
+        ? undefined
+        : this.portfolioThesisCache.get(cacheKey);
+      if (cached) {
+        this.portfolioThesisResponse.set(cached);
+        this.portfolioThesisFeedback.set('Portfolio AI Thesis loaded from this session cache.');
+        return;
+      }
+      const response = await firstValueFrom(this.intelligenceApi.portfolioThesis({
+        ...(configurationId === 'one-time' ? {} : { configurationId }),
+        providerId: 'GEMINI',
+        model,
+        ...(apiKey ? { apiKey } : {}),
+        portfolioPayload: payload
+      }));
+      if (cacheKey !== null) {
+        this.portfolioThesisCache.set(cacheKey, response);
+      }
+      this.portfolioThesisResponse.set(response);
+      this.portfolioThesisFeedback.set('Portfolio AI Thesis completed.');
+    } catch {
+      this.portfolioThesisError.set(
+        'Portfolio AI Thesis could not be completed. Check the key, model, and provider status.'
+      );
+    } finally {
+      if (apiKey) {
+        this.portfolioThesisApiKey.reset('');
+      }
+      this.portfolioThesisLoading.set(false);
+    }
+  }
+
+  private buildPortfolioThesisPayload(): Record<string, unknown> {
+    const allHoldings = this.holdings();
+    const equityHoldings = allHoldings.filter(holding =>
+      holding.assetType === undefined || holding.assetType === 'Equity'
+    );
+    const tradingPositions = allHoldings.filter(
+      holding => holding.assetType === 'Trading'
+    );
+    const mutualFunds = allHoldings.filter(
+      holding => holding.assetType === 'Mutual fund'
+    );
+    const summary = this.summary();
+    const sync = this.selectedBrokerSync();
+    const gaps = [
+      'Sector classification and scanner research are unavailable in the Java portfolio snapshot.',
+      'Derivatives holdings and provider-specific research are unavailable unless included in a synchronized snapshot.'
+    ];
+    if (sync === null) {
+      gaps.push('No broker snapshot is available for this review.');
+    }
+    return {
+      holdings: equityHoldings.map(holding => this.thesisHolding(holding)),
+      trading_positions: tradingPositions.map(holding => this.thesisHolding(holding)),
+      mutual_funds: mutualFunds.map(holding => this.thesisHolding(holding)),
+      available_cash: sync?.availableCash ?? null,
+      portfolio_totals: {
+        gross_exposure: summary.grossExposure,
+        net_market_value: summary.netMarketValue,
+        invested_value: summary.investedValue,
+        profit_loss: summary.profitLoss,
+        return_percentage: summary.returnPercentage
+      },
+      portfolio_metrics: {},
+      broker_snapshot: sync === null
+        ? null
+        : {
+            broker: this.selectedBroker()?.id ?? null,
+              fetched_at: sync.fetchedAt
+          },
+      data_gap_warnings: gaps
+    };
+  }
+
+  private thesisHolding(holding: CalculatedHolding): Record<string, unknown> {
+    return {
+      symbol: holding.symbol,
+      quantity: holding.quantity,
+      average_cost: holding.averageCost,
+      market_price: holding.marketPrice,
+      market_value: holding.marketValue,
+      profit_loss: holding.profitLoss,
+      return_percentage: holding.returnPercentage,
+      allocation_percentage: holding.allocationPercentage,
+      asset_type: holding.assetType ?? 'Equity'
+    };
+  }
+
+  private async portfolioThesisCacheKey(
+    payload: Record<string, unknown>,
+    model: string,
+    configurationId: string,
+    apiKey?: string
+  ): Promise<string | null> {
+    let credentialScope = configurationId;
+    if (apiKey) {
+      if (typeof crypto === 'undefined' || !crypto.subtle) {
+        return null;
+      }
+      const encoded = new TextEncoder().encode(apiKey);
+      try {
+        const digest = new Uint8Array(
+          await crypto.subtle.digest('SHA-256', encoded)
+        );
+        credentialScope = Array.from(digest, byte =>
+          byte.toString(16).padStart(2, '0')
+        ).join('');
+        digest.fill(0);
+      } catch {
+        return null;
+      } finally {
+        encoded.fill(0);
+      }
+    }
+    return JSON.stringify([payload, model, credentialScope]);
+  }
+
+  private localStorageScopeKey(): string | null {
+    const state = this.authentication.state();
+    return state.status === 'authenticated'
+      && state.mode === 'local'
+      && state.storageScope?.kind === 'local'
+      ? 'local'
+      : null;
+  }
+
+  private createAiConfigurationId(): string | null {
+    return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : null;
   }
 
   portfolioCashLabel(): string {

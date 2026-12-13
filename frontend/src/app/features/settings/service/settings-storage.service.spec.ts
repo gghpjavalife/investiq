@@ -64,7 +64,9 @@ describe('SettingsStorageService', () => {
         { broker: 'ZERODHA', active: true },
         { broker: 'ANGEL_ONE', active: true },
         { broker: 'DHAN', active: true }
-      ]
+      ],
+      aiProviderProfiles: [],
+      activeAiProviderProfileId: null
     });
   });
 
@@ -90,7 +92,9 @@ describe('SettingsStorageService', () => {
         { broker: 'ZERODHA', active: true },
         { broker: 'ANGEL_ONE', active: true },
         { broker: 'DHAN', active: true }
-      ]
+      ],
+      aiProviderProfiles: [],
+      activeAiProviderProfileId: null
     });
   });
 
@@ -121,6 +125,35 @@ describe('SettingsStorageService', () => {
     );
     expect(JSON.stringify(store.values.get('settings:application-preferences')))
       .not.toContain('never-index-this');
+  });
+
+  it('keeps AI provider metadata but strips API keys from IndexedDB preferences', async () => {
+    const preferences = {
+      ...DEFAULT_APPLICATION_PREFERENCES,
+      aiProviderProfiles: [{
+        id: '00000000-0000-4000-8000-000000000001',
+        providerId: 'GEMINI' as const,
+        name: 'Gemini',
+        model: 'gemini-3.8-flash',
+        baseUrl: ''
+      }],
+      aiApiKeys: {
+        GEMINI: 'never-index-this-ai-key'
+      }
+    };
+
+    await service.savePreferences(preferences, 'local');
+
+    const stored = store.values.get('settings:application-preferences');
+    expect(stored).toMatchObject({
+      aiProviderProfiles: [{
+        id: '00000000-0000-4000-8000-000000000001',
+        providerId: 'GEMINI',
+        model: 'gemini-3.8-flash'
+      }],
+      activeAiProviderProfileId: null
+    });
+    expect(JSON.stringify(stored)).not.toContain('never-index-this-ai-key');
   });
 
   it('rejects malformed saved data rather than silently replacing it with defaults', async () => {

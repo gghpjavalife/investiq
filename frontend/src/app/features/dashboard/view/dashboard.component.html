@@ -216,14 +216,56 @@
           mat-flat-button
           color="primary"
           type="button"
-          [disabled]="!canRequestPortfolioThesis()"
-          title="Run a full-portfolio AI review. Provider calls are disabled in this environment."
+          [disabled]="!canRequestPortfolioThesis() || portfolioThesisLoading()"
+          title="Run a Gemini full-portfolio review using the configured or one-request key."
           (click)="requestPortfolioThesis()"
         >
-          Portfolio AI Thesis
+          {{ portfolioThesisLoading() ? 'Reviewing portfolio...' : 'Portfolio AI Thesis' }}
         </button>
+        @if (portfolioThesisLoading()) {
+          <p class="credential-status" role="status">Preparing the portfolio review…</p>
+        }
         @if (portfolioThesisFeedback(); as feedback) {
           <p class="credential-status" role="status">{{ feedback }}</p>
+        }
+        @if (portfolioThesisError(); as error) {
+          <p class="credential-status" data-status="error" role="alert">{{ error }}</p>
+        }
+        @if (portfolioThesisResponse(); as thesis) {
+          <article class="portfolio-thesis-result" aria-label="Portfolio AI Thesis result">
+            <h2>Portfolio health</h2>
+            <p>{{ thesis.portfolio_health_summary }}</p>
+            <p>Top-three concentration: {{ thesis.top3_concentration_pct }}%</p>
+            @if (thesis.sector_exposure.length > 0) {
+              <h3>Sector exposure</h3>
+              <ul>
+                @for (sector of thesis.sector_exposure; track sector.sector) {
+                  <li>{{ sector.sector }} — {{ sector.weight_pct }}%</li>
+                }
+              </ul>
+            }
+            <h3>Cash deployment guidance</h3>
+            <p>{{ thesis.cash_deployment_guidance }}</p>
+            <h3>Equity action plan</h3>
+            <ul>
+              @for (action of thesis.action_plan; track action.symbol) {
+                <li>
+                  <strong>{{ action.symbol }}: {{ action.action }}</strong>
+                  ({{ action.confidence_pct }}% confidence) — {{ action.rationale }}
+                  @if (action.target_price !== null) {
+                    <span> Target: {{ action.target_price }}</span>
+                  }
+                  @if (action.trailing_stop !== null) {
+                    <span> Trailing stop: {{ action.trailing_stop }}</span>
+                  }
+                </li>
+              }
+            </ul>
+            <p class="credential-safety-note">
+              Informational only; not personalized investment advice. Verify all facts and
+              prices before making decisions.
+            </p>
+          </article>
         }
       </section>
 
@@ -460,5 +502,90 @@
     </div>
   </section>
     </section>
+  }
+  @if (portfolioThesisDialogOpen()) {
+    <div class="portfolio-thesis-dialog-backdrop">
+      <section
+        class="portfolio-thesis-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="portfolio-thesis-dialog-title">
+        <h2 id="portfolio-thesis-dialog-title">Configure Gemini for Portfolio AI Thesis</h2>
+        @if (portfolioThesisDialogReason(); as reason) {
+          <p>{{ reason }}</p>
+        }
+        <p>
+          The Portfolio AI Thesis workflow currently supports Gemini only. A key used once
+          is sent directly to the backend for this request and is not saved.
+        </p>
+        <label class="broker-credential-field">
+          Gemini model
+          <input
+            type="text"
+            [formControl]="portfolioThesisModel"
+            maxlength="200"
+            autocomplete="off" />
+        </label>
+        <label class="broker-credential-field">
+          Gemini API key
+          <input
+            type="password"
+            [formControl]="portfolioThesisApiKey"
+            autocomplete="new-password"
+            spellcheck="false" />
+        </label>
+        @if (portfolioThesisSaveConsent()) {
+          <p class="credential-safety-note">
+            The key will be encrypted in the existing local backend vault. It will not be
+            returned to Angular or stored in IndexedDB or NgRx.
+          </p>
+        }
+        <label class="thesis-consent">
+          <input
+            type="checkbox"
+            [checked]="portfolioThesisSaveConsent()"
+            [disabled]="!canPersistAiCredentials()"
+            (change)="setPortfolioThesisSaveConsent($event)" />
+          I explicitly consent to saving this key in the encrypted local vault for future sessions.
+        </label>
+        @if (!canPersistAiCredentials()) {
+          <p class="credential-safety-note">
+            Persistent storage is unavailable in this mode. You can still use the key once.
+          </p>
+        }
+        @if (portfolioThesisError(); as error) {
+          <p class="credential-status" data-status="error" role="alert">{{ error }}</p>
+        }
+        <div class="thesis-dialog-actions">
+          <button
+            mat-button
+            type="button"
+            [disabled]="portfolioThesisLoading()"
+            (click)="useGeminiOnce()">
+            Use once
+          </button>
+          <button
+            mat-flat-button
+            color="primary"
+            type="button"
+            [disabled]="!portfolioThesisSaveConsent()
+              || !canPersistAiCredentials()
+              || portfolioThesisLoading()"
+            (click)="saveGeminiKeyAndRun()">
+            Save key and run
+          </button>
+          <button
+            mat-button
+            type="button"
+            [disabled]="portfolioThesisLoading()"
+            (click)="closePortfolioThesisDialog()">
+            Cancel
+          </button>
+        </div>
+        <a routerLink="/settings" (click)="closePortfolioThesisDialog()">
+          Manage AI provider settings
+        </a>
+      </section>
+    </div>
   }
 </main>

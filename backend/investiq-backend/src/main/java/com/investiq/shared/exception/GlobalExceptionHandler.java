@@ -6,6 +6,7 @@ import com.investiq.brokers.exception.BrokerConfigurationValidationException;
 import com.investiq.brokers.exception.BrokerIntegrationUnavailableException;
 import com.investiq.brokers.service.CredentialVaultException;
 import com.investiq.intelligence.exception.AiResponseException;
+import com.investiq.intelligence.service.AiConfigurationValidationException;
 import com.investiq.mutualfunds.exception.MutualFundValidationException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
@@ -31,6 +32,20 @@ public class GlobalExceptionHandler {
         return response(
             HttpStatus.BAD_GATEWAY,
             "AI_RESPONSE_INVALID",
+            exception.getMessage(),
+            List.of(),
+            request
+        );
+    }
+
+    @ExceptionHandler(AiConfigurationValidationException.class)
+    ResponseEntity<ApiError> handleAiConfigurationValidation(
+        AiConfigurationValidationException exception,
+        HttpServletRequest request
+    ) {
+        return response(
+            HttpStatus.BAD_REQUEST,
+            "AI_CONFIGURATION_INVALID",
             exception.getMessage(),
             List.of(),
             request

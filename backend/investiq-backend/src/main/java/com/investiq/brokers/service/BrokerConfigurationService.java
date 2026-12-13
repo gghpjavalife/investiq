@@ -126,6 +126,7 @@ public class BrokerConfigurationService {
         for (BrokerId broker : CONFIGURABLE_BROKERS) {
             vault.delete(owner, broker);
         }
+        vault.deleteByPrefix(owner, "AI_PROVIDER:");
         return statuses(owner);
     }
 

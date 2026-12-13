@@ -1,6 +1,5 @@
 package com.investiq.brokers.service;
 
-import com.investiq.brokers.model.BrokerId;
 import com.investiq.brokers.service.AesGcmCredentialCipher.EncryptedCredential;
 import com.investiq.brokers.service.BrokerCredentialVault.BrokerSecret;
 import com.investiq.security.VerifiedOwnerScope;
@@ -44,8 +43,8 @@ final class LocalEncryptedBrokerCredentialVault implements BrokerCredentialVault
     }
 
     @Override
-    public Optional<BrokerSecret> load(VerifiedOwnerScope owner, BrokerId broker) {
-        validateScope(owner, broker);
+    public Optional<BrokerSecret> load(VerifiedOwnerScope owner, String credentialId) {
+        validateScope(owner, credentialId);
         String ownerId = owner.value();
         try {
             List<StoredCredential> rows = jdbc.query(
@@ -61,7 +60,7 @@ final class LocalEncryptedBrokerCredentialVault implements BrokerCredentialVault
                     result.wasNull()
                 ),
                 ownerId,
-                broker.name()
+                credentialId
             );
             if (rows.isEmpty()) {
                 return Optional.empty();
@@ -73,7 +72,7 @@ final class LocalEncryptedBrokerCredentialVault implements BrokerCredentialVault
             }
             return Optional.of(cipher.decrypt(
                 ownerId,
-                broker,
+                credentialId,
                 stored.nonce(),
                 stored.ciphertext(),
                 expiryMillis
@@ -88,8 +87,8 @@ final class LocalEncryptedBrokerCredentialVault implements BrokerCredentialVault
     }
 
     @Override
-    public CredentialMetadata metadata(VerifiedOwnerScope owner, BrokerId broker) {
-        validateScope(owner, broker);
+    public CredentialMetadata metadata(VerifiedOwnerScope owner, String credentialId) {
+        validateScope(owner, credentialId);
         try {
             List<CredentialMetadata> rows = jdbc.query(
                 """
@@ -105,7 +104,7 @@ final class LocalEncryptedBrokerCredentialVault implements BrokerCredentialVault
                     );
                 },
                 owner.value(),
-                broker.name()
+                credentialId
             );
             return rows.isEmpty() ? new CredentialMetadata(false, null) : rows.get(0);
         } catch (RuntimeException exception) {
@@ -116,13 +115,13 @@ final class LocalEncryptedBrokerCredentialVault implements BrokerCredentialVault
     }
 
     @Override
-    public void store(VerifiedOwnerScope owner, BrokerId broker, BrokerSecret secret) {
-        validateScope(owner, broker);
+    public void store(VerifiedOwnerScope owner, String credentialId, BrokerSecret secret) {
+        validateScope(owner, credentialId);
         if (secret == null) {
-            throw new IllegalArgumentException("A broker credential record is required.");
+            throw new IllegalArgumentException("A credential record is required.");
         }
         String ownerId = owner.value();
-        EncryptedCredential encrypted = cipher.encrypt(ownerId, broker, secret);
+        EncryptedCredential encrypted = cipher.encrypt(ownerId, credentialId, secret);
         try {
             jdbc.update(
                 """
@@ -136,7 +135,7 @@ final class LocalEncryptedBrokerCredentialVault implements BrokerCredentialVault
                         updated_at = excluded.updated_at
                     """,
                 ownerId,
-                broker.name(),
+                    credentialId,
                 encrypted.nonce(),
                 encrypted.ciphertext(),
                 encrypted.expiryMillis() < 0 ? null : encrypted.expiryMillis(),
@@ -144,23 +143,43 @@ final class LocalEncryptedBrokerCredentialVault implements BrokerCredentialVault
             );
         } catch (RuntimeException exception) {
             throw new CredentialVaultException(
-                "The local credential vault could not store this broker record."
+                "The local credential vault could not store this record."
             );
         }
     }
 
     @Override
-    public void delete(VerifiedOwnerScope owner, BrokerId broker) {
-        validateScope(owner, broker);
+    public void delete(VerifiedOwnerScope owner, String credentialId) {
+        validateScope(owner, credentialId);
         try {
             jdbc.update(
                 "DELETE FROM broker_credentials WHERE owner_id = ? AND broker_id = ?",
                 owner.value(),
-                broker.name()
+                credentialId
             );
         } catch (RuntimeException exception) {
             throw new CredentialVaultException(
-                "The local credential vault could not revoke this broker record."
+                "The local credential vault could not revoke this record."
+            );
+        }
+    }
+
+    @Override
+    public void deleteByPrefix(VerifiedOwnerScope owner, String credentialIdPrefix) {
+        validateScope(owner, credentialIdPrefix);
+        try {
+            jdbc.update(
+                """
+                    DELETE FROM broker_credentials
+                    WHERE owner_id = ? AND substr(broker_id, 1, ?) = ?
+                    """,
+                owner.value(),
+                credentialIdPrefix.length(),
+                credentialIdPrefix
+            );
+        } catch (RuntimeException exception) {
+            throw new CredentialVaultException(
+                "The local credential vault could not revoke these records."
             );
         }
     }
@@ -298,9 +317,10 @@ final class LocalEncryptedBrokerCredentialVault implements BrokerCredentialVault
         }
     }
 
-    private void validateScope(VerifiedOwnerScope owner, BrokerId broker) {
-        if (owner == null || owner.value().length() > 1024 || broker == null) {
-            throw new IllegalArgumentException("A verified owner and broker are required.");
+    private void validateScope(VerifiedOwnerScope owner, String credentialId) {
+        if (owner == null || owner.value().length() > 1024
+            || credentialId == null || !credentialId.matches("[A-Za-z0-9_.:-]{1,128}")) {
+            throw new IllegalArgumentException("A verified owner and credential namespace are required.");
         }
     }
 

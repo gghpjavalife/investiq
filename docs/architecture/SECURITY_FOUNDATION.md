@@ -257,12 +257,31 @@ endpoint paths.
 
 ## AI integration boundary
 
-The Intelligence API is protected by the existing `/api/**` authentication
-policy and currently runs only a local fixture adapter. It accepts no prompt
-or API key and makes no external AI requests. `AiCredentialProvider` is an
-interface only; no credential storage or credential-bearing frontend state
-exists. Provider-specific prompts, integrations, and secure shared credential
-storage must be reviewed and implemented separately before any live AI access.
+AI credential and Portfolio Thesis endpoints are protected by the existing
+`/api/**` authentication policy and resolve the owner from the authenticated
+principal. The existing local encrypted credential vault stores AI provider
+keys under a separate namespace; it does not introduce another credential
+store or change broker record identifiers. Saved AI credentials are available
+only for the verified local owner, require explicit consent, and are not
+returned by REST, written to IndexedDB, or placed in Angular/NgRx state.
+Credential status responses contain configuration/storage status and expiry
+metadata only. Removing a provider configuration or withdrawing sensitive
+credential consent deletes the corresponding owner-scoped vault records.
+
+The Portfolio Thesis path currently supports Gemini, preserves the Python
+request/schema normalization behavior, and uses the existing portfolio
+calculation data. A key can be supplied for one request or resolved from the
+vault. The provider endpoint is fixed HTTPS and the API key is sent in a
+request header; upstream error bodies and credentials are not returned to
+callers or logged. Angular retains only a session-memory cache. Provider
+responses and credential lifecycle are covered with mocked tests; no live AI
+provider behavior or credential validity has been verified. Shared/OIDC
+credential storage remains disabled, and the general Intelligence analysis
+endpoint remains fixture-backed. Do not treat mocked tests as evidence of live
+provider readiness. This workflow's validation completed with Maven
+`clean verify` (163 tests, 0 failures, 1 skipped), Angular unit tests (99 tests
+across 29 files), and an Angular production build. These checks used mocked
+provider behavior only.
 
 ## Mutual-fund data boundary
 

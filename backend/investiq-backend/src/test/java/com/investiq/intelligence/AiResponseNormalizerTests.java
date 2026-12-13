@@ -133,6 +133,60 @@ class AiResponseNormalizerTests {
         assertThat(excluded.rejectedTargetCount()).isEqualTo(1);
     }
 
+    @Test
+    void portfolioThesisNormalizesEveryEquityActionAndOverridesAuthoritativeMetrics()
+        throws IOException {
+        var result = normalizer.normalizePortfolioThesis("""
+            {
+              "portfolio_health_summary":"Review supplied holdings only.",
+              "top3_concentration_pct":91,
+              "sector_exposure":[{"sector":"Generated","weight_pct":90}],
+              "cash_deployment_guidance":"Retain cash until reviewed.",
+              "action_plan":[
+                {"symbol":"abc","action":"HOLD","confidence_pct":75,"rationale":"Supplied data only."}
+              ]
+            }
+            """, new ObjectMapper().readTree("""
+                {
+                  "holdings":[{"symbol":"ABC"}],
+                  "portfolio_metrics":{
+                    "top3_concentration_pct":42.345,
+                    "sector_exposure":[{"sector":"Unclassified","weight_pct":100}]
+                  }
+                }
+                """));
+
+        assertThat(result.path("top3_concentration_pct").doubleValue()).isEqualTo(42.34);
+        assertThat(result.path("sector_exposure").get(0).path("sector").textValue())
+            .isEqualTo("Unclassified");
+        assertThat(result.path("action_plan").get(0).path("symbol").textValue())
+            .isEqualTo("ABC");
+        assertThat(result.path("action_plan").get(0).path("target_price").isNull()).isTrue();
+    }
+
+    @Test
+    void portfolioThesisRejectsMissingOrDuplicateHoldingActions() throws IOException {
+        String response = """
+            {
+              "portfolio_health_summary":"Review",
+              "top3_concentration_pct":0,
+              "sector_exposure":[],
+              "cash_deployment_guidance":"Wait.",
+              "action_plan":[
+                {"symbol":"ABC","action":"HOLD","confidence_pct":75,"rationale":"Review."}
+              ]
+            }
+            """;
+
+        assertThatThrownBy(() -> normalizer.normalizePortfolioThesis(
+            response,
+            new ObjectMapper().readTree("""
+                {"holdings":[{"symbol":"ABC"},{"symbol":"XYZ"}]}
+                """)
+        )).isInstanceOf(AiResponseException.class)
+            .hasMessageContaining("did not cover each holding exactly once");
+    }
+
     private String fixture(String path) throws IOException {
         try (var input = new ClassPathResource(path).getInputStream()) {
             return new String(input.readAllBytes(), StandardCharsets.UTF_8);

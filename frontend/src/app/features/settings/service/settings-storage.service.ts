@@ -71,7 +71,17 @@ export class SettingsStorageService {
       brokerCredentialStorageConsent:
         value.brokerCredentialStorageConsent ?? false,
       brokerProfiles: (value.brokerProfiles ?? DEFAULT_APPLICATION_PREFERENCES.brokerProfiles)
-        .map(profile => ({ broker: profile.broker, active: profile.active }))
+        .map(profile => ({ broker: profile.broker, active: profile.active })),
+      aiProviderProfiles: (value.aiProviderProfiles
+        ?? DEFAULT_APPLICATION_PREFERENCES.aiProviderProfiles ?? [])
+        .map(profile => ({
+          id: profile.id,
+          providerId: profile.providerId,
+          name: profile.name,
+          model: profile.model,
+          baseUrl: profile.baseUrl
+        })),
+      activeAiProviderProfileId: value.activeAiProviderProfileId ?? null
     };
   }
 

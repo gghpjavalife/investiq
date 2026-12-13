@@ -40,3 +40,42 @@ export interface IntelligenceResponse {
   analyzedAt: string;
   validationWarnings: string[];
 }
+
+export interface AiCredentialStatus {
+  configurationId: string;
+  providerId: string;
+  configured: boolean;
+  credentialStorageAvailable: boolean;
+  expired: boolean;
+  expiresAt: string | null;
+}
+
+export interface AiCredentialSaveRequest {
+  configurationId: string;
+  providerId: string;
+  apiKey: string;
+  consentToStoreCredentials: boolean;
+}
+
+export interface PortfolioThesisRequest {
+  configurationId?: string;
+  providerId: 'GEMINI';
+  model: string;
+  apiKey?: string;
+  portfolioPayload: Record<string, unknown>;
+}
+
+export interface PortfolioThesisResponse {
+  portfolio_health_summary: string;
+  top3_concentration_pct: number;
+  sector_exposure: { sector: string; weight_pct: number }[];
+  cash_deployment_guidance: string;
+  action_plan: {
+    symbol: string;
+    action: 'ADD' | 'HOLD' | 'TRIM';
+    confidence_pct: number;
+    target_price: number | null;
+    trailing_stop: number | null;
+    rationale: string;
+  }[];
+}

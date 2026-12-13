@@ -10,13 +10,31 @@ import java.util.Optional;
 import java.util.Set;
 
 public interface BrokerCredentialVault {
-    Optional<BrokerSecret> load(VerifiedOwnerScope owner, BrokerId broker);
+    Optional<BrokerSecret> load(VerifiedOwnerScope owner, String credentialId);
 
-    CredentialMetadata metadata(VerifiedOwnerScope owner, BrokerId broker);
+    CredentialMetadata metadata(VerifiedOwnerScope owner, String credentialId);
 
-    void store(VerifiedOwnerScope owner, BrokerId broker, BrokerSecret secret);
+    void store(VerifiedOwnerScope owner, String credentialId, BrokerSecret secret);
 
-    void delete(VerifiedOwnerScope owner, BrokerId broker);
+    void delete(VerifiedOwnerScope owner, String credentialId);
+
+    void deleteByPrefix(VerifiedOwnerScope owner, String credentialIdPrefix);
+
+    default Optional<BrokerSecret> load(VerifiedOwnerScope owner, BrokerId broker) {
+        return load(owner, broker.name());
+    }
+
+    default CredentialMetadata metadata(VerifiedOwnerScope owner, BrokerId broker) {
+        return metadata(owner, broker.name());
+    }
+
+    default void store(VerifiedOwnerScope owner, BrokerId broker, BrokerSecret secret) {
+        store(owner, broker.name(), secret);
+    }
+
+    default void delete(VerifiedOwnerScope owner, BrokerId broker) {
+        delete(owner, broker.name());
+    }
 
     default void revoke(VerifiedOwnerScope owner, BrokerId broker) {
         delete(owner, broker);

@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.investiq.brokers.model.BrokerConfigurationRequest;
 import com.investiq.brokers.model.BrokerId;
+import com.investiq.brokers.service.BrokerCredentialVault.BrokerSecret;
 import com.investiq.security.AuthenticatedOwnerResolver;
 import com.investiq.security.VerifiedOwnerScope;
 import java.nio.charset.StandardCharsets;
@@ -105,12 +106,26 @@ class BrokerConfigurationServiceTests {
                 "api_key", "synthetic-dhan-key",
                 "api_secret", "synthetic-dhan-secret"
             )));
+        BrokerSecret aiCredential = new BrokerSecret(Map.of(
+            "api_key", "synthetic-ai-key".toCharArray(),
+            "provider_id", "GEMINI".toCharArray()
+        ), null);
+        vault.store(
+            localOwner,
+            "AI_PROVIDER:00000000-0000-4000-8000-000000000001",
+            aiCredential
+        );
+        aiCredential.close();
 
         assertThat(service.remove(localOwner, BrokerId.UPSTOX).configured()).isFalse();
         var withdrawn = service.withdrawConsent(localOwner);
 
         assertThat(withdrawn).allSatisfy(status -> assertThat(status.configured()).isFalse());
         assertThat(vault.metadata(localOwner, BrokerId.DHAN).present()).isFalse();
+        assertThat(vault.metadata(
+            localOwner,
+            "AI_PROVIDER:00000000-0000-4000-8000-000000000001"
+        ).present()).isFalse();
     }
 
     @Test

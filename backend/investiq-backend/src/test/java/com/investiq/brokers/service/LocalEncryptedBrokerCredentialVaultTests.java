@@ -118,6 +118,7 @@ class LocalEncryptedBrokerCredentialVaultTests {
             assertThat(new String(updated.credential("access_token")))
                 .isEqualTo("new-synthetic-token");
         }
+
         vault.revoke(owner("owner-a"), BrokerId.ANGEL_ONE);
         assertThat(vault.load(owner("owner-a"), BrokerId.ANGEL_ONE)).isEmpty();
         try (BrokerSecret other = vault.load(
@@ -126,6 +127,50 @@ class LocalEncryptedBrokerCredentialVaultTests {
         ).orElseThrow()) {
             assertThat(new String(other.credential("access_token")))
                 .isEqualTo("other-owner-token");
+        }
+    }
+
+    @Test
+    void aiCredentialsUseTheEncryptedNamespaceAndWithdrawWithoutTouchingBrokerRows()
+        throws Exception {
+        Path database = tempDirectory.resolve("ai-credential-namespace.sqlite3");
+        var vault = vault(database, testKey(18), fixedClock());
+        String aiCredentialId = "AI_PROVIDER:00000000-0000-4000-8000-000000000001";
+        BrokerSecret aiCredential = new BrokerSecret(Map.of(
+            "api_key", "synthetic-gemini-api-key".toCharArray(),
+            "provider_id", "GEMINI".toCharArray()
+        ), null);
+        vault.store(owner("owner-a"), aiCredentialId, aiCredential);
+        aiCredential.close();
+        BrokerSecret brokerCredential = credentials("synthetic-broker-token", null);
+        vault.store(owner("owner-a"), BrokerId.UPSTOX, brokerCredential);
+        brokerCredential.close();
+        BrokerSecret otherOwnerCredential = new BrokerSecret(Map.of(
+            "api_key", "other-owner-synthetic-key".toCharArray(),
+            "provider_id", "GEMINI".toCharArray()
+        ), null);
+        vault.store(owner("owner-b"), aiCredentialId, otherOwnerCredential);
+        otherOwnerCredential.close();
+
+        assertThat(Files.readString(
+            database,
+            java.nio.charset.StandardCharsets.ISO_8859_1
+        )).doesNotContain("synthetic-gemini-api-key");
+        try (BrokerSecret stored = vault.load(owner("owner-a"), aiCredentialId).orElseThrow()) {
+            assertThat(new String(stored.credential("api_key")))
+                .isEqualTo("synthetic-gemini-api-key");
+        }
+
+        vault.deleteByPrefix(owner("owner-a"), "AI_PROVIDER:");
+
+        assertThat(vault.load(owner("owner-a"), aiCredentialId)).isEmpty();
+        try (BrokerSecret storedBroker = vault.load(owner("owner-a"), BrokerId.UPSTOX).orElseThrow()) {
+            assertThat(new String(storedBroker.credential("access_token")))
+                .isEqualTo("synthetic-broker-token");
+        }
+        try (BrokerSecret otherOwner = vault.load(owner("owner-b"), aiCredentialId).orElseThrow()) {
+            assertThat(new String(otherOwner.credential("api_key")))
+                .isEqualTo("other-owner-synthetic-key");
         }
     }
 

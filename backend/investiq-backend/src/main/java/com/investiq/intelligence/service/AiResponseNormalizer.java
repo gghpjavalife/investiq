@@ -1,5 +1,8 @@
 package com.investiq.intelligence.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -19,6 +22,20 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class AiResponseNormalizer {
+    private static final Set<String> PORTFOLIO_THESIS_FIELDS = Set.of(
+        "portfolio_health_summary",
+        "top3_concentration_pct",
+        "sector_exposure",
+        "cash_deployment_guidance",
+        "action_plan"
+    );
+    private static final Set<String> SECTOR_EXPOSURE_FIELDS = Set.of("sector", "weight_pct");
+    private static final Set<String> HOLDING_ACTION_FIELDS = Set.of(
+        "symbol", "action", "confidence_pct", "target_price", "trailing_stop", "rationale"
+    );
+    private static final Set<String> REQUIRED_HOLDING_ACTION_FIELDS = Set.of(
+        "symbol", "action", "confidence_pct", "rationale"
+    );
     private static final Set<String> TOP_LEVEL_FIELDS = Set.of(
         "analysis", "assessment", "cash_deployment_list"
     );
@@ -53,6 +70,7 @@ public class AiResponseNormalizer {
         if (content == null || content.isEmpty()) {
             throw error(provider, "returned an empty analysis response.");
         }
+
         Object parsed;
         try {
             parsed = objectMapper.readValue(content, new TypeReference<>() { });
@@ -169,6 +187,208 @@ public class AiResponseNormalizer {
             new IntelligenceAnalysis(analysis, assessment, List.copyOf(normalizedTargets)),
             rejectedTargets
         );
+    }
+
+    public ObjectNode normalizePortfolioThesis(String content, JsonNode portfolioPayload) {
+        Set<String> holdings = portfolioHoldingSymbols(portfolioPayload);
+        JsonNode parsed;
+        try {
+            parsed = objectMapper.readTree(content);
+        } catch (JsonProcessingException exception) {
+            throw new AiResponseException(
+                "Gemini returned invalid portfolio thesis JSON.",
+                exception
+            );
+        }
+        if (parsed == null || !parsed.isObject()
+            || !PORTFOLIO_THESIS_FIELDS.equals(stringKeys(parsed))) {
+            throw new AiResponseException(
+                "Gemini returned a portfolio thesis with invalid fields."
+            );
+        }
+
+        JsonNode summary = parsed.get("portfolio_health_summary");
+        JsonNode guidance = parsed.get("cash_deployment_guidance");
+        if (!summary.isTextual() || !guidance.isTextual()) {
+            throw new AiResponseException(
+                "Gemini returned invalid portfolio thesis summaries."
+            );
+        }
+
+        double concentration = boundedNumber(
+            parsed.get("top3_concentration_pct"),
+            0,
+            100,
+            "top-three concentration"
+        );
+        ArrayNode exposures = normalizeSectorExposure(parsed.get("sector_exposure"));
+        ArrayNode actions = normalizeHoldingActions(parsed.get("action_plan"), holdings);
+        JsonNode metrics = portfolioPayload.get("portfolio_metrics");
+        if (metrics != null && metrics.isObject()) {
+            JsonNode suppliedConcentration = metrics.get("top3_concentration_pct");
+            if (isFiniteNumber(suppliedConcentration)) {
+                concentration = Math.rint(
+                    Math.max(0, Math.min(100, suppliedConcentration.doubleValue())) * 100
+                ) / 100;
+            }
+            JsonNode suppliedExposures = metrics.get("sector_exposure");
+            if (suppliedExposures != null && suppliedExposures.isArray()) {
+                exposures = normalizeSectorExposure(suppliedExposures);
+            }
+        }
+
+        ObjectNode result = objectMapper.createObjectNode();
+        result.put("portfolio_health_summary", summary.textValue());
+        result.put("top3_concentration_pct", concentration);
+        result.set("sector_exposure", exposures);
+        result.put("cash_deployment_guidance", guidance.textValue());
+        result.set("action_plan", actions);
+        return result;
+    }
+
+    private Set<String> portfolioHoldingSymbols(JsonNode portfolioPayload) {
+        JsonNode holdings = portfolioPayload == null ? null : portfolioPayload.get("holdings");
+        if (holdings == null || !holdings.isArray() || holdings.isEmpty()
+            || holdings.size() > 1_000) {
+            throw new AiConfigurationValidationException(
+                "Portfolio equity holdings must be a non-empty list."
+            );
+        }
+        Set<String> symbols = new LinkedHashSet<>();
+        for (JsonNode holding : holdings) {
+            JsonNode symbolNode = holding == null ? null : holding.get("symbol");
+            if (symbolNode == null || !symbolNode.isTextual()) {
+                throw new AiConfigurationValidationException(
+                    "Portfolio holdings must have unique, non-empty symbols."
+                );
+            }
+            String symbol = symbolNode.textValue().strip().toUpperCase(Locale.ROOT);
+            if (symbol.isEmpty() || symbol.length() > 64 || !symbols.add(symbol)) {
+                throw new AiConfigurationValidationException(
+                    "Portfolio holdings must have unique, non-empty symbols."
+                );
+            }
+        }
+        return symbols;
+    }
+
+    private ArrayNode normalizeSectorExposure(JsonNode value) {
+        if (value == null || !value.isArray() || value.size() > 100) {
+            throw new AiResponseException("Gemini returned invalid sector exposure.");
+        }
+        ArrayNode result = objectMapper.createArrayNode();
+        for (JsonNode sector : value) {
+            if (sector == null || !sector.isObject()
+                || !SECTOR_EXPOSURE_FIELDS.equals(stringKeys(sector))) {
+                throw new AiResponseException("Gemini returned invalid sector exposure.");
+            }
+            JsonNode name = sector.get("sector");
+            if (name == null || !name.isTextual()) {
+                throw new AiResponseException("Gemini returned invalid sector exposure.");
+            }
+            ObjectNode normalized = objectMapper.createObjectNode();
+            normalized.put("sector", name.textValue());
+            normalized.put(
+                "weight_pct",
+                boundedNumber(sector.get("weight_pct"), 0, 100, "sector weight")
+            );
+            result.add(normalized);
+        }
+        return result;
+    }
+
+    private ArrayNode normalizeHoldingActions(JsonNode value, Set<String> holdings) {
+        if (value == null || !value.isArray() || value.size() != holdings.size()) {
+            throw new AiResponseException(
+                "Gemini portfolio thesis did not cover each holding exactly once."
+            );
+        }
+        ArrayNode result = objectMapper.createArrayNode();
+        Set<String> seen = new LinkedHashSet<>();
+        for (JsonNode action : value) {
+            Set<String> fields = action != null && action.isObject()
+                ? stringKeys(action)
+                : Set.of();
+            if (!HOLDING_ACTION_FIELDS.containsAll(fields)
+                || !fields.containsAll(REQUIRED_HOLDING_ACTION_FIELDS)) {
+                throw new AiResponseException("Gemini returned an invalid holding action.");
+            }
+            JsonNode symbolValue = action.get("symbol");
+            JsonNode actionValue = action.get("action");
+            JsonNode rationale = action.get("rationale");
+            if (symbolValue == null || !symbolValue.isTextual()
+                || actionValue == null || !actionValue.isTextual()
+                || rationale == null || !rationale.isTextual()) {
+                throw new AiResponseException("Gemini returned an invalid holding action.");
+            }
+            String symbol = symbolValue.textValue().strip().toUpperCase(Locale.ROOT);
+            String decision = actionValue.textValue();
+            if (!holdings.contains(symbol) || !seen.add(symbol)
+                || !Set.of("ADD", "HOLD", "TRIM").contains(decision)) {
+                throw new AiResponseException(
+                    "Gemini portfolio thesis did not cover each holding exactly once."
+                );
+            }
+            double confidence = boundedNumber(
+                action.get("confidence_pct"),
+                0,
+                100,
+                "holding confidence"
+            );
+            ObjectNode normalized = objectMapper.createObjectNode();
+            normalized.put("symbol", symbol);
+            normalized.put("action", decision);
+            normalized.put("confidence_pct", confidence);
+            normalized.set(
+                "target_price",
+                optionalPositiveNumber(action.get("target_price"), "target price")
+            );
+            normalized.set(
+                "trailing_stop",
+                optionalPositiveNumber(action.get("trailing_stop"), "trailing stop")
+            );
+            normalized.put("rationale", rationale.textValue());
+            result.add(normalized);
+        }
+        if (!seen.equals(holdings)) {
+            throw new AiResponseException(
+                "Gemini portfolio thesis did not cover each holding exactly once."
+            );
+        }
+        return result;
+    }
+
+    private JsonNode optionalPositiveNumber(JsonNode value, String label) {
+        if (value == null || value.isNull()) {
+            return objectMapper.getNodeFactory().nullNode();
+        }
+        double parsed = boundedNumber(value, 0, Double.MAX_VALUE, label);
+        if (parsed <= 0) {
+            throw new AiResponseException("Gemini returned an invalid " + label + ".");
+        }
+        return objectMapper.valueToTree(parsed);
+    }
+
+    private double boundedNumber(JsonNode value, double minimum, double maximum, String label) {
+        if (!isFiniteNumber(value)) {
+            throw new AiResponseException("Gemini returned an invalid " + label + ".");
+        }
+        double parsed = value.doubleValue();
+        if (parsed < minimum || parsed > maximum) {
+            throw new AiResponseException("Gemini returned an invalid " + label + ".");
+        }
+        return parsed;
+    }
+
+    private boolean isFiniteNumber(JsonNode value) {
+        return value != null && value.isNumber()
+            && Double.isFinite(value.doubleValue());
+    }
+
+    private Set<String> stringKeys(JsonNode node) {
+        Set<String> keys = new LinkedHashSet<>();
+        node.fieldNames().forEachRemaining(keys::add);
+        return keys;
     }
 
     private AnalysisAssessment normalizeAssessment(Object value, String provider) {
