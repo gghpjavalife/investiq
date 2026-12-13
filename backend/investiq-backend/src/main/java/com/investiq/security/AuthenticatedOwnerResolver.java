@@ -17,4 +17,8 @@ public class AuthenticatedOwnerResolver {
     public String resolve(Authentication authentication) {
         return AuthenticationStorageScope.resolve(mode, authentication);
     }
+
+    public VerifiedOwnerScope resolveScope(Authentication authentication) {
+        return new VerifiedOwnerScope(resolve(authentication));
+    }
 }

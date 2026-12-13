@@ -156,16 +156,55 @@ the repository.
 
 The H2 development database is isolated in memory and is not Turso.
 
+The optional local broker credential vault is disabled by default. To enable
+it, set `INVESTIQ_BROKER_VAULT_ENABLED=true` and provide
+`INVESTIQ_BROKER_VAULT_KEY_BASE64` as a Base64-encoded 32-byte key from an
+external secret manager or OS-protected environment. A missing or malformed
+key fails application startup when the vault is enabled; no key is generated
+or stored automatically. `INVESTIQ_BROKER_VAULT_DATABASE_PATH` optionally
+selects its dedicated SQLite file; the default is
+`${user.home}/.investiq/broker-vault.sqlite3`. For local provisioning, generate
+the key with a cryptographically secure generator (for example,
+`openssl rand -base64 32`) and put it directly in an OS-protected environment
+or secret manager; never save it in the repository or logs. This vault is
+local-profile-only. The key is never stored in the database, and replacing it
+makes existing records undecryptable; key backup and rotation must be planned
+externally.
+
 ## Broker integration
 
-Broker API routes remain behind the existing authentication policy. Read
-operations receive the authenticated principal's owner identifier; broker
+Broker API routes remain behind the existing authentication policy. The
+authenticated principal is resolved to an owner scope for reads. Broker
 credentials and tokens are never returned by REST or put in Angular/NgRx.
 The local principal is the single local user; shared owner isolation uses the
 authenticated OIDC principal. Broker OAuth state and provider authorization
 remain separate from application authentication.
-The credential-vault interface is not backed by a storage implementation in
-this step, and the default read-only client performs no network requests.
+
+`BrokerCredentialVault` has one local implementation backed by an isolated
+SQLite file using the verified Xerial SQLite JDBC `3.49.1.0` driver. Credential
+field payloads are encrypted with AES-256-GCM using a fresh 96-bit nonce; the
+owner, broker, format version, and expiry are authenticated as associated
+metadata. Expired records are not returned; updates replace one owner/broker
+record, and revocation deletes it. The vault requires a `VerifiedOwnerScope`
+created by `AuthenticatedOwnerResolver`, not a request-supplied owner ID.
+Credentials are not exposed through a REST controller. The vault is opt-in
+and does not activate broker flows.
+
+SQLite application/schema identifiers prevent initialization inside a
+non-empty database belonging to another application. POSIX file permissions
+are restricted to the owner where supported. Other operating systems inherit
+the configured directory's ACL, which must be restricted to the local user.
+Python GGHP databases and credentials are not read or migrated. SQLite/JPA
+behavior was verified separately by the isolated persistence POC; this vault
+uses the same SQLite JDBC driver through a dedicated JDBC store, not JPA, and
+does not change the application's in-memory H2 database. The vault interface
+is the boundary for a future storage implementation. Remote Turso compatibility
+remains unverified and is not used by this local vault.
+
+The default read-only broker client still performs no network requests.
+Provider OAuth exchange, token refresh, and live synchronization remain
+disabled until configured provider clients are implemented and separately
+validated.
 
 OAuth state is 256-bit random data. Only its SHA-256 digest is stored, scoped
 to broker and authenticated owner, with a five-minute expiry and atomic

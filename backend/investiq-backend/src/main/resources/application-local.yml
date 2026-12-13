@@ -8,3 +8,7 @@ investiq:
     allowed-origins:
       - http://localhost:4200
       - http://127.0.0.1:4200
+  brokers:
+    vault:
+      database-path: ${INVESTIQ_BROKER_VAULT_DATABASE_PATH:${user.home}/.investiq/broker-vault.sqlite3}
+      key-base64: ${INVESTIQ_BROKER_VAULT_KEY_BASE64:}

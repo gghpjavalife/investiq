@@ -29,6 +29,9 @@ server:
   port: 8080
 
 investiq:
+  brokers:
+    vault:
+      enabled: ${INVESTIQ_BROKER_VAULT_ENABLED:false}
   market-data:
     quote-ttl-seconds: 180
   scheduling:
