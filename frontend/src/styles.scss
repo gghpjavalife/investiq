@@ -6,6 +6,10 @@ html {
   --gghp-gold: #c9a227;
   --gghp-gold-bright: #e6b800;
   --gghp-gold-soft: rgb(201 162 39 / 16%);
+  --gghp-positive: #22c55e;
+  --gghp-negative: #f87171;
+  --gghp-neutral: #b5bfce;
+  --gghp-font-family: "Source Sans Pro", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mat-sys-background: #0b1220;
   --mat-sys-on-background: #e6eaf2;
   --mat-sys-surface: #101827;
@@ -30,6 +34,8 @@ html {
   --mat-sys-outline: #c9a227;
   --mat-sys-outline-variant: rgb(201 162 39 / 32%);
   --mat-sys-shadow: #000;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 html,
@@ -39,15 +45,23 @@ body {
 
 body {
   margin: 0;
-  font-family: system-ui, sans-serif;
+  font-family: var(--gghp-font-family);
   background:
     radial-gradient(130% 90% at 50% -20%, rgb(230 184 0 / 9%), transparent 62%),
     #0b1220;
   color: #e6eaf2;
 }
 
+app-dashboard button,
+app-dashboard input,
+app-dashboard select,
+app-dashboard .mat-mdc-button-base {
+  font-family: inherit;
+}
+
 app-dashboard .portfolio-metric mat-card {
-  min-height: 5.5rem;
+  min-height: 6rem;
+  padding: 1rem;
   border: 2px solid var(--gghp-gold);
   border-top-width: 3px;
   background: linear-gradient(180deg, var(--gghp-gold-soft), transparent 60%);
@@ -55,26 +69,146 @@ app-dashboard .portfolio-metric mat-card {
 }
 
 app-dashboard .portfolio-metric mat-card-title {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.35rem;
   color: #b5bfce;
-  font-size: 0.82rem;
-  font-family: system-ui, sans-serif;
+  font-size: 0.875rem;
+  font-family: inherit;
+  line-height: 1.35;
+}
+
+app-dashboard .metric-card-icon {
+  width: 1.125rem;
+  height: 1.125rem;
+  flex: none;
+  fill: currentColor;
 }
 
 app-dashboard .portfolio-metric mat-card-content {
   color: #f2c94c;
-  font-size: 1.15rem;
-  font-weight: 750;
+  font-size: 1.5rem;
+  font-weight: 650;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  app-dashboard .portfolio-metric mat-card-content {
+    font-size: 1.25rem;
+  }
 }
 
 app-dashboard .portfolio-thesis > button {
   width: 100%;
+  font-family: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+app-dashboard .mat-mdc-button-base .mdc-button__label {
+  font: inherit;
+}
+
+app-dashboard .broker-status-grid > button {
+  display: inline-flex;
+  min-height: 2.25rem;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  padding: 0.35rem 0.55rem;
+  border: 1px solid rgb(201 162 39 / 38%);
+  border-radius: 0.55rem;
+  background: rgb(201 162 39 / 8%);
+  color: #f2c94c;
+  font: inherit;
+  font-weight: 600;
+}
+
+app-dashboard .broker-status-grid > button:disabled {
+  opacity: 0.45;
+}
+
+app-dashboard .broker-control-icon {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+  fill: currentColor;
+}
+
+app-dashboard .broker-refresh-button .mdc-button__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  white-space: nowrap;
+}
+
+app-dashboard .broker-status-grid > .broker-disconnect-button {
+  width: 2.5rem;
+  padding: 0.35rem;
+}
+
+app-dashboard .broker-status-grid > .broker-disconnect-button .broker-control-icon {
+  width: 1.2rem;
+  height: 1.2rem;
+}
+
+app-dashboard .holdings-table-card {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  border: 2px solid #c9a227;
+  border-radius: 14px;
+}
+
+app-dashboard .table-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 0.9rem;
+  padding: 0.7rem 0.9rem;
+  border-bottom: 1px solid rgb(201 162 39 / 32%);
+  background: rgb(201 162 39 / 10%);
+}
+
+app-dashboard .table-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+app-dashboard .table-toolbar button,
+app-dashboard .table-footer-export button,
+app-dashboard .pagination-controls button {
+  min-height: 2rem;
+  padding: 0.25rem 0.65rem;
+  border: 1px solid var(--gghp-gold);
+  border-radius: 8px;
+  background: transparent;
+  color: #e6eaf2;
+  font: inherit;
+  font-size: 0.875rem;
+}
+
+app-dashboard .table-toolbar button:hover:not(:disabled),
+app-dashboard .table-footer-export button:hover:not(:disabled),
+app-dashboard .pagination-controls button:hover:not(:disabled) {
+  background: rgb(201 162 39 / 25%);
+}
+
+app-dashboard .table-toolbar button:disabled,
+app-dashboard .table-footer-export button:disabled,
+app-dashboard .pagination-controls button:disabled {
+  opacity: 0.35;
 }
 
 app-dashboard .table-container {
   max-width: 100%;
   overflow-x: auto;
-  border: 2px solid #c9a227;
-  border-radius: 14px;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x;
 }
 
 app-dashboard .holdings-table {
@@ -82,6 +216,7 @@ app-dashboard .holdings-table {
   min-width: max-content;
   border-collapse: separate;
   border-spacing: 0;
+  font-family: inherit;
   font-size: 0.875rem;
   line-height: 1.45;
   font-variant-numeric: tabular-nums;
@@ -92,51 +227,119 @@ app-dashboard .holdings-table th,
 app-dashboard .holdings-table td {
   padding: 0.55rem 0.8rem;
   border-bottom: 1px solid rgb(201 162 39 / 18%);
+  vertical-align: middle;
+}
+
+app-dashboard .holdings-table th {
   white-space: nowrap;
 }
 
 app-dashboard .holdings-table thead th {
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   background: #141c2b;
   color: #f2c94c;
   border-bottom: 2px solid var(--gghp-gold);
-  font-weight: 700;
+  font-weight: 650;
   text-align: left;
-  vertical-align: bottom;
-}
-
-app-dashboard .holdings-table th:nth-child(3) { min-width: 7.5rem; }
-app-dashboard .holdings-table th:nth-child(4) { min-width: 8rem; }
-app-dashboard .holdings-table th:nth-child(5) { min-width: 7rem; }
-app-dashboard .holdings-table th:nth-child(6) { min-width: 7rem; }
-app-dashboard .holdings-table th:nth-child(7) { min-width: 7rem; }
-app-dashboard .holdings-table th:nth-child(8),
-app-dashboard .holdings-table th:nth-child(9),
-app-dashboard .holdings-table th:nth-child(10) { min-width: 6rem; }
-app-dashboard .holdings-table th:nth-child(11),
-app-dashboard .holdings-table th:nth-child(12) { min-width: 7rem; }
-app-dashboard .holdings-table th:nth-child(13) { min-width: 8rem; }
-app-dashboard .holdings-table th:nth-child(14) { min-width: 9.25rem; }
-app-dashboard .holdings-table th:nth-child(15) { min-width: 7.5rem; }
-app-dashboard .holdings-table th:nth-child(16) { min-width: 10rem; }
-app-dashboard .holdings-table th:nth-child(17) { min-width: 7rem; }
-
-app-dashboard .holdings-table th button {
-  min-height: 1.75rem;
-  padding: 0 0.25rem;
 }
 
 app-dashboard .holdings-table .horizon-column {
   min-width: 9.25rem;
 }
 
+app-dashboard .column-filter-row th {
+  padding: 0.4rem 0.8rem;
+  border-bottom: 2px solid var(--gghp-gold);
+  background: rgb(201 162 39 / 8%);
+}
+
+app-dashboard .column-filter-row .column-filter {
+  margin: 0;
+}
+
+app-dashboard .selection-cell {
+  width: 2.5rem;
+  min-width: 2.5rem;
+  padding-right: 0.5rem !important;
+  padding-left: 0.5rem !important;
+  text-align: center;
+}
+
+app-dashboard .financial-column,
+app-dashboard .financial-cell {
+  text-align: right !important;
+  font-variant-numeric: tabular-nums;
+}
+
+app-dashboard .financial-cell {
+  white-space: nowrap;
+}
+
+app-dashboard .holdings-table th button {
+  display: inline-flex;
+  width: 100%;
+  min-height: 1.75rem;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 0;
+  color: #f2c94c;
+  font: inherit;
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-align: left;
+  white-space: nowrap;
+}
+
+app-dashboard .holdings-table th.financial-column button {
+  justify-content: flex-end;
+  text-align: right;
+}
+
+app-dashboard .column-filter-details > summary {
+  width: fit-content;
+  color: #b5bfce;
+  cursor: pointer;
+  font-size: 0.78rem;
+  list-style: none;
+}
+
+app-dashboard .column-filter-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+app-dashboard .column-filter-details > summary::after {
+  content: " ▾";
+  color: #f2c94c;
+}
+
+app-dashboard .column-filter-details[open] > summary::after {
+  content: " ▴";
+}
+
+app-dashboard .column-filter-details[open] .column-filter {
+  margin-top: 0.4rem;
+}
+
+app-dashboard .column-filter-row .financial-column .column-filter-details {
+  width: 100%;
+  text-align: right;
+}
+
+app-dashboard .column-filter-row .financial-column .column-filter-details > summary {
+  margin-left: auto;
+}
+
 app-dashboard .holdings-table tbody tr:not(.holding-details-row):hover > td {
   background: rgb(201 162 39 / 12%);
 }
 
-app-dashboard .table-toolbar button,
+app-dashboard .holdings-table tbody tr[data-selected="true"] > td,
+app-dashboard .holdings-table tbody tr[data-selected="true"]:hover > td {
+  background: rgb(201 162 39 / 18%);
+}
+
 app-dashboard .pagination button {
   min-height: 2rem;
   padding: 0.35rem 0.65rem;
@@ -162,12 +365,14 @@ app-dashboard .page-size select {
 
 app-dashboard .column-filter {
   display: flex;
+  min-width: 0;
   gap: 0.25rem;
   margin-top: 0.35rem;
 }
 
 app-dashboard .column-filter input {
-  width: 100%;
+  width: 0;
+  flex: 1 1 0;
   min-width: 0;
   padding: 0.25rem 0.35rem;
   border: 1px solid rgb(201 162 39 / 32%);
@@ -175,35 +380,11 @@ app-dashboard .column-filter input {
   background: #101827;
   color: #e6eaf2;
   font: inherit;
-  font-size: 0.78rem;
-}
-
-app-dashboard .holdings-table thead th,
-app-dashboard .holdings-table td {
-  text-align: left;
-  vertical-align: middle;
-}
-
-app-dashboard .holdings-table th button {
-  justify-content: flex-start;
-  width: 100%;
-  padding: 0;
-  color: #f2c94c;
-  font-size: 0.72rem;
-  letter-spacing: 0.08em;
-  text-align: left;
-}
-
-app-dashboard .holdings-table td {
-  padding-top: 0.55rem;
-  padding-bottom: 0.55rem;
-  line-height: 1.45;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  font-size: 0.82rem;
 }
 
 app-dashboard .ticker-cell {
-  font-weight: 650;
+  font-weight: 600;
 }
 
 app-dashboard .exchange-badge,
@@ -214,7 +395,7 @@ app-dashboard .fno-badge {
   border: 1px solid rgb(181 191 206 / 45%);
   border-radius: 999px;
   color: #b5bfce;
-  font-size: 0.65rem;
+  font-size: 0.7rem;
   font-weight: 700;
   vertical-align: middle;
   white-space: nowrap;
@@ -226,25 +407,41 @@ app-dashboard .fno-badge {
 }
 
 app-dashboard .holdings-table td[data-action] {
-  font-weight: 700;
+  font-weight: 600;
 }
 
 app-dashboard .holdings-table td[data-action="ADD / STRONG BUY"],
 app-dashboard .holdings-table td[data-action="STRONG BUY"],
 app-dashboard .holdings-table td[data-action="BUY"] {
-  color: #86efac;
+  color: var(--gghp-positive);
 }
 
-app-dashboard .holdings-table td[data-action="WATCH"],
-app-dashboard .holdings-table td[data-action="HOLD"] {
-  color: #facc15;
+app-dashboard .holdings-table td[data-action="WATCH"] {
+  color: #eab308;
+}
+
+app-dashboard .holdings-table td[data-action="HOLD"],
+app-dashboard .holdings-table td[data-action="NOT RATED"] {
+  color: #b5bfce;
 }
 
 app-dashboard .holdings-table td[data-action="TRIM / EXIT"],
 app-dashboard .holdings-table td[data-action="REJECTED"],
 app-dashboard .holdings-table td[data-action="SELL"],
 app-dashboard .holdings-table td[data-action="STRONG SELL"] {
-  color: #fca5a5;
+  color: var(--gghp-negative);
+}
+
+app-dashboard .holdings-table td[data-financial-sign="positive"] {
+  color: var(--gghp-positive);
+}
+
+app-dashboard .holdings-table td[data-financial-sign="negative"] {
+  color: var(--gghp-negative);
+}
+
+app-dashboard .holdings-table td[data-financial-sign="neutral"] {
+  color: var(--gghp-neutral);
 }
 
 app-dashboard .technical-score-meter {
@@ -254,11 +451,25 @@ app-dashboard .technical-score-meter {
   gap: 0.4rem;
 }
 
-app-dashboard .technical-score-meter > span {
-  max-width: 3.5rem;
+app-dashboard .technical-score-track {
+  display: block;
+  min-width: 0;
+  flex: 1 1 auto;
   height: 7px;
+  overflow: hidden;
   border-radius: 999px;
-  background: #22c55e;
+  background: rgb(181 191 206 / 28%);
+}
+
+app-dashboard .technical-score-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--gghp-gold-bright), var(--gghp-positive));
+}
+
+app-dashboard .technical-score-value {
+  flex: none;
 }
 
 app-dashboard .holdings-table td[data-gate="All Gates Passed"] {
@@ -278,19 +489,16 @@ app-dashboard .holdings-table td[data-gate*="Jev Gate"] {
 }
 
 app-dashboard .holdings-table-footer {
-  display: grid;
-  grid-template-columns: auto minmax(16rem, 1fr) auto auto;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.75rem 1rem;
+  gap: 0.6rem 1rem;
   padding: 0.6rem 0.9rem;
-  border: 1px solid rgb(201 162 39 / 32%);
   border-top: 2px solid #c9a227;
-  border-radius: 0 0 14px 14px;
   background: rgb(201 162 39 / 10%);
-  font-size: 0.82rem;
+  font-size: 0.85rem;
 }
 
-app-dashboard .table-footer-actions,
 app-dashboard .table-footer-export,
 app-dashboard .pagination-controls {
   display: flex;
@@ -298,12 +506,7 @@ app-dashboard .pagination-controls {
   gap: 0.45rem;
 }
 
-app-dashboard .table-footer-actions {
-  margin-right: auto;
-}
-
 app-dashboard .table-footer-export {
-  justify-self: end;
   margin-left: auto;
 }
 

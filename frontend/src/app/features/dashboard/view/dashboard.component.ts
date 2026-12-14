@@ -128,6 +128,19 @@ interface ColumnFilter {
   max: string;
 }
 
+const ACTION_SORT_RANK: Readonly<Record<string, number>> = {
+  'ADD / STRONG BUY': 5,
+  'STRONG BUY': 4,
+  BUY: 3,
+  WATCH: 2,
+  HOLD: 2,
+  SELL: 1,
+  'STRONG SELL': 0,
+  'NOT RATED': -1,
+  REJECTED: -2,
+  'TRIM / EXIT': -2
+};
+
 interface PortfolioThesisExecutionContext {
   payload: Record<string, unknown>;
   holdings: CalculatedHolding[];
@@ -357,9 +370,10 @@ export class DashboardComponent implements OnInit {
   );
   readonly page = signal(1);
   readonly pageSize = signal(10);
+  readonly filtersExpanded = signal(false);
   readonly sort = signal<{ key: PortfolioColumnKey; direction: 1 | -1 }>({
-    key: 'symbol',
-    direction: 1
+    key: 'action',
+    direction: -1
   });
   readonly columnFilters = signal<Partial<Record<PortfolioColumnKey, ColumnFilter>>>({});
   readonly selectedHoldingKeys = signal<ReadonlySet<string>>(new Set());
@@ -385,13 +399,7 @@ export class DashboardComponent implements OnInit {
       ))
     );
     const order = this.sort();
-    return rows.sort((left, right) => {
-      const leftValue = this.valueFor(left, order.key);
-      const rightValue = this.valueFor(right, order.key);
-      if (leftValue === null) return rightValue === null ? 0 : 1;
-      if (rightValue === null) return -1;
-      return this.compareValues(leftValue, rightValue) * order.direction;
-    });
+    return rows.sort((left, right) => this.compareHoldings(left, right, order));
   });
   readonly pageCount = computed(() =>
     Math.max(1, Math.ceil(this.filteredHoldings().length / this.pageSize()))
@@ -779,14 +787,40 @@ export class DashboardComponent implements OnInit {
     this.page.set(1);
   }
 
+  toggleColumnFilters(): void {
+    this.filtersExpanded.update(expanded => !expanded);
+  }
+
+  clearColumnFilters(): void {
+    this.columnFilters.set({});
+    this.page.set(1);
+  }
+
   sortBy(column: PortfolioColumn): void {
     if (column.sortable === false) {
       return;
     }
     this.sort.update(current => ({
       key: column.key,
-      direction: current.key === column.key && current.direction === 1 ? -1 : 1
+      direction: current.key === column.key
+        ? current.direction === 1 ? -1 : 1
+        : column.key === 'symbol' ? 1 : -1
     }));
+  }
+
+  financialSign(
+    holding: CalculatedHolding,
+    key: PortfolioColumnKey
+  ): 'positive' | 'negative' | 'neutral' | null {
+    const value = key === 'profitLoss'
+      ? holding.profitLoss
+      : key === 'returnPercentage'
+        ? holding.returnPercentage
+        : null;
+    if (value === null || !Number.isFinite(value)) {
+      return null;
+    }
+    return value > 0 ? 'positive' : value < 0 ? 'negative' : 'neutral';
   }
 
   isSortedBy(column: PortfolioColumn): boolean {
@@ -2128,6 +2162,36 @@ export class DashboardComponent implements OnInit {
       numeric: true,
       sensitivity: 'base'
     });
+  }
+
+  private compareHoldings(
+    left: CalculatedHolding,
+    right: CalculatedHolding,
+    order: { key: PortfolioColumnKey; direction: 1 | -1 }
+  ): number {
+    if (order.key === 'action' || order.key === 'signal') {
+      const leftAction = String(this.valueFor(left, order.key) ?? 'NOT RATED').toUpperCase();
+      const rightAction = String(this.valueFor(right, order.key) ?? 'NOT RATED').toUpperCase();
+      const rankDifference = (
+        (ACTION_SORT_RANK[leftAction] ?? -1)
+        - (ACTION_SORT_RANK[rightAction] ?? -1)
+      ) * order.direction;
+      if (rankDifference !== 0) {
+        return rankDifference;
+      }
+
+      const leftScore = left.positiveChecks ?? left.enrichment?.positiveChecks ?? 0;
+      const rightScore = right.positiveChecks ?? right.enrichment?.positiveChecks ?? 0;
+      const scoreDifference = (leftScore - rightScore) * order.direction;
+      return scoreDifference
+        || this.compareValues(left.symbol, right.symbol) * order.direction;
+    }
+
+    const leftValue = this.valueFor(left, order.key);
+    const rightValue = this.valueFor(right, order.key);
+    if (leftValue === null) return rightValue === null ? 0 : 1;
+    if (rightValue === null) return -1;
+    return this.compareValues(leftValue, rightValue) * order.direction;
   }
 
   private csvValue(value: string | number | null): string {

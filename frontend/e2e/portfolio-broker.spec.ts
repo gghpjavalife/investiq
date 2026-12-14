@@ -60,6 +60,9 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
   await expect(page.locator('.metric-grid app-metric-card')).toHaveCount(4);
   await expect(page.getByRole('tab')).toHaveCount(4);
   await expect(page.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+  await page.getByRole('switch', { name: 'Auto' }).uncheck();
+  await expect(page.getByRole('switch', { name: 'Auto' })).not.toBeChecked();
+  await page.getByRole('switch', { name: 'Auto' }).check();
   await page.getByRole('button', { name: 'Refresh' }).click();
   await expect(page.locator('.broker-account-label'))
     .toContainText('Synthetic E2E Account');
@@ -71,23 +74,124 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
   await expect(page.locator('.exchange-badge')).toHaveText('NSE');
   await expect(page.getByRole('button', { name: 'Portfolio AI Thesis' })).toBeEnabled();
   const thesisButton = page.getByRole('button', { name: 'Portfolio AI Thesis' });
-  const thesisButtonWidth = await thesisButton.evaluate(element =>
-    getComputedStyle(element).width
-  );
-  const thesisSectionWidth = await page.locator('.portfolio-thesis').evaluate(element =>
-    getComputedStyle(element).width
-  );
-  expect(thesisButtonWidth).toBe(thesisSectionWidth);
+  await expect(thesisButton.locator('.mdc-button__label'))
+    .toHaveCSS('font-family', /Source Sans Pro/);
+  const expectThesisButtonAlignment = async () => {
+    const placement = await thesisButton.evaluate(button => {
+      const section = button.closest('.portfolio-thesis');
+      if (!(section instanceof HTMLElement)) {
+        throw new Error('Portfolio AI Thesis section was not found.');
+      }
+      const buttonBounds = button.getBoundingClientRect();
+      const sectionBounds = section.getBoundingClientRect();
+      return {
+        buttonWidth: buttonBounds.width,
+        sectionWidth: sectionBounds.width,
+        rightGap: Math.abs(sectionBounds.right - buttonBounds.right)
+      };
+    });
+    expect(placement.buttonWidth).toBe(placement.sectionWidth);
+    expect(placement.rightGap).toBeLessThanOrEqual(1);
+  };
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expectThesisButtonAlignment();
+  const desktopPageWidth = await page.evaluate(() => ({
+    documentWidth: document.documentElement.scrollWidth,
+    viewportWidth: window.innerWidth
+  }));
+  expect(desktopPageWidth.documentWidth).toBeLessThanOrEqual(desktopPageWidth.viewportWidth);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expectThesisButtonAlignment();
+  const mobileTableLayout = await page.evaluate(() => {
+    const table = document.querySelector('.table-container');
+    return {
+      documentWidth: document.documentElement.scrollWidth,
+      viewportWidth: window.innerWidth,
+      tableWidth: table?.clientWidth ?? 0,
+      tableScrollWidth: table?.scrollWidth ?? 0
+    };
+  });
+  expect(mobileTableLayout.documentWidth).toBeLessThanOrEqual(mobileTableLayout.viewportWidth);
+  expect(mobileTableLayout.tableScrollWidth).toBeGreaterThan(mobileTableLayout.tableWidth);
   if (process.env.INVESTIQ_CAPTURE_PORTFOLIO_SCREENSHOT === '1') {
     await page.setViewportSize({ width: 1440, height: 900 });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect(page.getByRole('heading', { name: 'GGHP' })).toBeInViewport();
     await page.screenshot({
       path: 'test-results/playwright/portfolio-connected-1440x900.png'
     });
     await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect(page.getByRole('heading', { name: 'GGHP' })).toBeInViewport();
     await page.screenshot({
       path: 'test-results/playwright/portfolio-connected-390x844.png'
     });
   }
+  await expect(page.getByRole('button', {
+    name: 'Disconnect this broker and connect another account'
+  })).toBeEnabled();
+  const metricTypography = await page.locator('.portfolio-metric').first().evaluate(card => {
+    const label = card.querySelector('mat-card-title');
+    const value = card.querySelector('mat-card-content');
+    if (!label || !value) {
+      throw new Error('Portfolio metric label and value were not rendered.');
+    }
+    return {
+      label: Number.parseFloat(getComputedStyle(label).fontSize),
+      value: Number.parseFloat(getComputedStyle(value).fontSize),
+      valueWhiteSpace: getComputedStyle(value).whiteSpace
+    };
+  });
+  expect(metricTypography.label).toBeGreaterThanOrEqual(14);
+  expect(metricTypography.value).toBeGreaterThanOrEqual(18);
+  expect(metricTypography.valueWhiteSpace).toBe('nowrap');
+  await expect(page.locator('.holdings-table')).toHaveCSS(
+    'font-family',
+    /Source Sans Pro/
+  );
+  await expect(page.locator('.holdings-table tbody td.financial-cell').first())
+    .toHaveCSS('text-align', 'right');
+  await expect(page.locator('.holdings-table tbody td[data-action]').first())
+    .toHaveCSS('text-align', 'left');
+  const tableHeaderTypography = await page.locator('.holdings-table thead th')
+    .first().evaluate(header => ({
+      size: Number.parseFloat(getComputedStyle(header).fontSize),
+      weight: Number.parseInt(getComputedStyle(header).fontWeight, 10)
+    }));
+  expect(tableHeaderTypography.size).toBeGreaterThanOrEqual(12);
+  expect(tableHeaderTypography.weight).toBeLessThanOrEqual(700);
+  await expect(page.locator(
+    '.holdings-table tbody td[data-financial-sign="positive"]'
+  )).toHaveCount(2);
+  await expect(page.locator(
+    '.holdings-table tbody td[data-financial-sign="positive"]'
+  ).first()).toHaveCSS('color', 'rgb(34, 197, 94)');
+  await page.getByRole('checkbox', { name: 'Select E2E' }).check();
+  const selectedHoldingRow = page.locator('.holdings-table tbody tr[data-selected="true"]');
+  await expect(selectedHoldingRow).toHaveCount(1);
+  await expect(selectedHoldingRow.locator('td').first())
+    .toHaveCSS('background-color', 'rgba(201, 162, 39, 0.18)');
+
+  await page.getByRole('button', { name: 'Add filters' }).click();
+  const tickerFilterSummary = page.locator('summary[aria-label="Filter TICKER"]');
+  const tickerFilterInput = page.getByRole('searchbox', { name: 'Filter TICKER' });
+  await expect(tickerFilterInput).toBeHidden();
+  await tickerFilterSummary.click();
+  await expect(tickerFilterInput).toBeVisible();
+  await tickerFilterInput.fill('e2e');
+  await expect(page.locator('.holdings-table tbody')).toContainText('E2E');
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await expect(tickerFilterInput).toHaveValue('');
+  await tickerFilterInput.fill('no-matching-holding');
+  await expect(page.getByText('No holdings match the current filters.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Clear filters' })).toBeVisible();
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await expect(page.locator('.holdings-table tbody')).toContainText('E2E');
+  await tickerFilterSummary.click();
+  await expect(tickerFilterInput).toBeHidden();
+  await page.getByRole('button', { name: 'Hide filters' }).click();
+  await expect(page.locator('#holdings-column-filters')).toBeHidden();
+
   await page.getByRole('button', { name: 'Expand details for E2E' }).click();
   await expect(page.getByRole('region', { name: 'Details for E2E' })).toBeVisible();
   await page.getByRole('tab', { name: 'Technicals & Gate' }).click();
@@ -110,6 +214,10 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
   expect(browserStorage.databaseValues).not.toContain('e2e-synthetic-secret');
   await assertNoBrowserTokenExposure(page, browserRequestUrls);
   expect(browserRequestUrls.some(url => new URL(url).pathname === '/token')).toBe(false);
+  await page.getByRole('button', {
+    name: 'Disconnect this broker and connect another account'
+  }).click();
+  await expect(page.locator('.connection-status[data-status="connected"]')).toHaveCount(0);
 });
 
 test('shows missing broker fields inline without exposing values to persistent browser state', async ({

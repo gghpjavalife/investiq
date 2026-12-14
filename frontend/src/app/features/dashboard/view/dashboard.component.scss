@@ -1,5 +1,6 @@
 .dashboard {
   min-width: 0;
+  font: 14px/1.45 var(--gghp-font-family);
 }
 
 .account-context {
@@ -236,7 +237,7 @@
 
 .broker-status-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  grid-template-columns: minmax(0, 6fr) minmax(4rem, 1fr) minmax(6rem, 1.3fr) minmax(2.5rem, 0.55fr);
   align-items: center;
   gap: 0.5rem;
 }
@@ -487,6 +488,10 @@
     flex: 0 0 auto;
     white-space: nowrap;
   }
+
+  .holdings-table-footer {
+    justify-content: flex-start;
+  }
 }
 
 @media (max-width: 640px) {
@@ -516,19 +521,16 @@
   .holding-detail-panel dl {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-}
 
-@media (max-width: 900px) {
   .holdings-table-footer {
-    grid-template-columns: 1fr auto;
+    align-items: flex-start;
   }
 
-  .holdings-table-footer .pagination {
-    grid-column: 1 / -1;
-    grid-row: 2;
+  .pagination {
+    justify-content: flex-start;
   }
 
-  .holdings-table-footer .table-footer-export {
-    grid-column: 2;
+  .table-footer-export {
+    margin-left: 0;
   }
 }

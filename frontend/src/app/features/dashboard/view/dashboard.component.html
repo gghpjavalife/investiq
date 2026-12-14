@@ -203,15 +203,20 @@
               Auto
             </label>
             <button
+              class="broker-refresh-button"
               mat-button
               type="button"
               [disabled]="brokersLoading()"
               title="Refresh broker account data."
               (click)="refreshBroker()"
             >
+              <svg class="broker-control-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.96-.7 2.8l1.46 1.46A7.95 7.95 0 0 0 20 12c0-4.42-3.58-8-8-8zm-6 8c0-1.01.25-1.96.7-2.8L5.24 7.74A7.95 7.95 0 0 0 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3c-3.31 0-6-2.69-6-6z" />
+              </svg>
               Refresh
             </button>
             <button
+              class="broker-disconnect-button"
               mat-button
               type="button"
               [disabled]="brokersLoading()"
@@ -219,7 +224,9 @@
               title="Disconnect this broker and connect another account."
               (click)="disconnectSelectedBroker()"
             >
-              Disconnect
+              <svg class="broker-control-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M16 17.01V14H8v-4h8V6.99L21.01 12 16 17.01zM3 12l5.01 5.01V14h8v-4H8V6.99L3 12z" />
+              </svg>
             </button>
           </div>
           @if (autoRefreshStatus(); as autoStatus) {
@@ -259,21 +266,25 @@
     <app-metric-card
       class="portfolio-metric"
       label="Invested"
+      icon="savings"
       [value]="portfolioInvestedLabel()"
     />
     <app-metric-card
       class="portfolio-metric"
       label="Total portfolio"
+      icon="account_balance_wallet"
       [value]="portfolioValueLabel()"
     />
     <app-metric-card
       class="portfolio-metric"
       label="Available cash"
+      icon="payments"
       [value]="portfolioCashLabel()"
     />
     <app-metric-card
       class="portfolio-metric"
       label="Combined P&amp;L"
+      icon="trending_up"
       [value]="portfolioProfitLossLabel()"
     />
   </section>
@@ -417,254 +428,309 @@
         }
         @if (filteredHoldings().length === 0) {
           <p class="empty" role="status">No holdings match the current filters.</p>
-        } @else {
-          <div class="table-container">
-            <table class="holdings-table" aria-label="Saved portfolio holdings">
-              <thead>
-                <tr>
-                  <th scope="col" class="expansion-cell" aria-label="Holding details"></th>
-                  <th scope="col" class="selection-cell">
-                    <input
-                      type="checkbox"
-                      aria-label="Select all filtered holdings"
-                      [checked]="allFilteredSelected()"
-                      [indeterminate]="someFilteredSelected()"
-                      (change)="toggleFilteredSelection($event)"
-                    />
-                  </th>
-                  @for (column of tableColumns(); track column.key) {
-                    <th
-                      scope="col"
-                      [attr.aria-sort]="sortIndicator(column) || null"
-                      [class.horizon-column]="column.key === 'horizon'"
-                    >
-                      @if (column.sortable !== false) {
-                        <button
-                          mat-button
-                          type="button"
-                          (click)="sortBy(column)"
-                          [attr.aria-label]="'Sort by ' + column.label"
-                        >
-                          {{ column.label }}
-                          @if (isSortedBy(column)) {
-                            <span aria-hidden="true">{{ sort().direction === 1 ? '▲' : '▼' }}</span>
-                          }
-                        </button>
-                      } @else {
-                        {{ column.label }}
-                      }
-                      @if (column.filterable) {
-                        <div class="column-filter">
-                          @if (column.kind === 'text') {
-                            <input
-                              type="search"
-                              [attr.aria-label]="'Filter ' + column.label"
-                              [value]="columnFilters()[column.key]?.text ?? ''"
-                              (input)="filterText(column, $event)"
-                            />
-                          } @else {
-                            <input
-                              type="number"
-                              inputmode="decimal"
-                              placeholder="Min"
-                              [attr.aria-label]="'Minimum ' + column.label"
-                              [value]="columnFilters()[column.key]?.min ?? ''"
-                              (input)="filterBound(column, 'min', $event)"
-                            />
-                            <input
-                              type="number"
-                              inputmode="decimal"
-                              placeholder="Max"
-                              [attr.aria-label]="'Maximum ' + column.label"
-                              [value]="columnFilters()[column.key]?.max ?? ''"
-                              (input)="filterBound(column, 'max', $event)"
-                            />
-                          }
-                        </div>
-                      }
-                    </th>
-                  }
-                </tr>
-              </thead>
-              <tbody>
-                @for (holding of pageHoldings(); track holding.assetType + ':' + holding.symbol) {
+        }
+        <div class="holdings-table-card">
+            <div class="table-toolbar">
+              <div class="table-toolbar-actions">
+                <button
+                  mat-flat-button
+                  color="primary"
+                  type="button"
+                  (click)="addSelectedToCart()"
+                  [disabled]="!canAddSelectedToCart()"
+                >
+                  {{ addingToCart() ? 'Adding…' : 'Add to cart' }}
+                </button>
+                <span class="selection-count" aria-live="polite">
+                  {{ selectedCount() }} selected
+                </span>
+                <button
+                  mat-button
+                  type="button"
+                  [attr.aria-expanded]="filtersExpanded()"
+                  aria-controls="holdings-column-filters"
+                  [attr.aria-label]="filtersExpanded() ? 'Hide filters' : 'Add filters'"
+                  (click)="toggleColumnFilters()"
+                >
+                  {{ filtersExpanded() ? 'Hide filters' : 'Add filters' }}
+                </button>
+                <button
+                  mat-button
+                  type="button"
+                  aria-label="Clear filters"
+                  (click)="clearColumnFilters()"
+                >
+                  Clear filters
+                </button>
+              </div>
+            </div>
+            <div class="table-container">
+              <table class="holdings-table" aria-label="Saved portfolio holdings">
+                <thead>
                   <tr>
-                    <td class="expansion-cell">
-                      <button
-                        type="button"
-                        class="expansion-toggle"
-                        [attr.aria-expanded]="isHoldingExpanded(holding)"
-                        [attr.aria-controls]="holdingDetailsId(holding)"
-                        [attr.aria-label]="(isHoldingExpanded(holding) ? 'Collapse' : 'Expand') + ' details for ' + holding.symbol"
-                        (click)="toggleHoldingExpansion(holding)"
-                      >
-                        <span aria-hidden="true">{{ isHoldingExpanded(holding) ? '▾' : '▸' }}</span>
-                      </button>
-                    </td>
-                    <td class="selection-cell">
+                    <th scope="col" class="expansion-cell" aria-label="Holding details"></th>
+                    <th scope="col" class="selection-cell">
                       <input
                         type="checkbox"
-                        [attr.aria-label]="'Select ' + holding.symbol"
-                        [checked]="isHoldingSelected(holding)"
-                        (change)="toggleHoldingSelection(holding, $event)"
+                        aria-label="Select all filtered holdings"
+                        [checked]="allFilteredSelected()"
+                        [indeterminate]="someFilteredSelected()"
+                        (change)="toggleFilteredSelection($event)"
                       />
-                    </td>
+                    </th>
                     @for (column of tableColumns(); track column.key) {
-                      <td
-                        [class.ticker-cell]="column.key === 'symbol'"
+                      <th
+                        scope="col"
+                        [attr.aria-sort]="sortIndicator(column) || null"
                         [class.horizon-column]="column.key === 'horizon'"
-                        [attr.data-action]="column.key === 'action'
-                          ? formatPortfolioValue(holding, column)
-                          : null"
-                        [attr.data-gate]="column.key === 'gateReason'
-                          ? formatPortfolioValue(holding, column)
-                          : null"
+                        [class.financial-column]="column.kind === 'currency'
+                          || column.kind === 'percent'
+                          || column.kind === 'number'"
                       >
-                        @if (column.key === 'symbol') {
-                          {{ formatPortfolioValue(holding, column) }}
-                          @if (holding.exchange) {
-                            <span
-                              class="exchange-badge"
-                              [attr.aria-label]="holding.exchange + ' exchange'"
-                            >
-                              {{ holding.exchange }}
-                            </span>
-                          }
-                          @if (holding.fno ?? holding.enrichment?.fno) {
-                            <span class="fno-badge" aria-label="F&O eligible">F&amp;O</span>
-                          }
-                        } @else if (column.key === 'technicalScore') {
-                          @if (formatPortfolioValue(holding, column) !== 'Unavailable') {
-                            <span class="technical-score-meter" aria-label="Technical score">
-                              <span
-                                aria-hidden="true"
-                                [style.width.%]="(((holding.positiveChecks ?? holding.enrichment?.positiveChecks ?? 0) / 22) * 100)"
-                              ></span>
-                              {{ formatPortfolioValue(holding, column) }}
-                            </span>
-                          } @else {
-                            <span class="missing-value">—/22</span>
-                          }
+                        @if (column.sortable !== false) {
+                          <button
+                            mat-button
+                            type="button"
+                            (click)="sortBy(column)"
+                            [attr.aria-label]="'Sort by ' + column.label"
+                          >
+                            {{ column.label }}
+                            @if (isSortedBy(column)) {
+                              <span aria-hidden="true">{{ sort().direction === 1 ? '▲' : '▼' }}</span>
+                            }
+                          </button>
                         } @else {
-                          {{ formatPortfolioValue(holding, column) }}
+                          {{ column.label }}
                         }
-                      </td>
+                      </th>
                     }
                   </tr>
-                  @if (isHoldingExpanded(holding)) {
-                    <tr class="holding-details-row" [id]="holdingDetailsId(holding)">
-                      <td [attr.colspan]="tableColumns().length + 2">
-                        <section
-                          class="holding-detail"
-                          role="region"
-                          [attr.aria-label]="'Details for ' + holding.symbol"
-                        >
-                          <h3>{{ holding.symbol }} · Holding details</h3>
-                          <div class="holding-detail-tabs" role="tablist" [attr.aria-label]="'Holding detail categories for ' + holding.symbol">
-                            @for (tab of holdingDetailTabs; track tab) {
-                              <button
-                                type="button"
-                                role="tab"
-                                [id]="holdingDetailTabId(holding, tab)"
-                                [attr.aria-controls]="holdingDetailsId(holding) + '-panel'"
-                                [attr.aria-selected]="selectedHoldingDetailTab(holding) === tab"
-                                [attr.tabindex]="selectedHoldingDetailTab(holding) === tab ? 0 : -1"
-                                (click)="selectHoldingDetailTab(holding, tab)"
-                                (keydown)="onTabKeydown($event)"
-                              >
-                                {{ tab }}
-                              </button>
-                            }
-                          </div>
-                          <div
-                            class="holding-detail-panel"
-                            [id]="holdingDetailsId(holding) + '-panel'"
-                            role="tabpanel"
-                            [attr.aria-labelledby]="holdingDetailTabId(holding, selectedHoldingDetailTab(holding))"
-                            tabindex="0"
-                          >
-                            <dl>
-                              @for (field of holdingDetailFields(selectedHoldingDetailTab(holding)); track field.label) {
-                                <div>
-                                  <dt>{{ field.label }}</dt>
-                                  <dd>{{ formatHoldingDetailValue(holding, field) }}</dd>
-                                </div>
-                              }
-                            </dl>
-                            <p>
-                              @if (holding.researchStatus === 'VERIFIED') {
-                                Research values come from the active Turso scanner batch.
-                                <span>
-                                  Batch {{ holding.researchBatchId ?? holding.enrichment?.researchBatchId ?? 'unavailable' }};
-                                  updated {{ holding.researchUpdatedAt ?? holding.enrichment?.researchUpdatedAt ?? 'timestamp unavailable' }}.
-                                </span>
-                              } @else if (holding.researchStatus === 'LOOKUP_FAILED') {
-                                Research lookup failed; no research values are fabricated.
-                              } @else if (holding.researchStatus === 'NO_RECORD') {
-                                No matching research record was found for this holding.
+                  <tr
+                    id="holdings-column-filters"
+                    class="column-filter-row"
+                    aria-label="Filter holdings"
+                    [hidden]="!filtersExpanded()"
+                  >
+                    <th class="expansion-cell"></th>
+                    <th class="selection-cell"></th>
+                    @for (column of tableColumns(); track column.key) {
+                      <th
+                        [class.horizon-column]="column.key === 'horizon'"
+                        [class.financial-column]="column.kind === 'currency'
+                          || column.kind === 'percent'
+                          || column.kind === 'number'"
+                      >
+                        @if (column.filterable) {
+                          <details class="column-filter-details">
+                            <summary [attr.aria-label]="'Filter ' + column.label">Filter</summary>
+                            <div class="column-filter">
+                              @if (column.kind === 'text') {
+                                <input
+                                  type="search"
+                                  [attr.aria-label]="'Filter ' + column.label"
+                                  [value]="columnFilters()[column.key]?.text ?? ''"
+                                  (input)="filterText(column, $event)"
+                                />
                               } @else {
-                                Research and enrichment fields are unavailable; no provider request was made.
+                                <input
+                                  type="number"
+                                  inputmode="decimal"
+                                  placeholder="Min"
+                                  [attr.aria-label]="'Minimum ' + column.label"
+                                  [value]="columnFilters()[column.key]?.min ?? ''"
+                                  (input)="filterBound(column, 'min', $event)"
+                                />
+                                <input
+                                  type="number"
+                                  inputmode="decimal"
+                                  placeholder="Max"
+                                  [attr.aria-label]="'Maximum ' + column.label"
+                                  [value]="columnFilters()[column.key]?.max ?? ''"
+                                  (input)="filterBound(column, 'max', $event)"
+                                />
                               }
-                            </p>
-                          </div>
-                        </section>
+                            </div>
+                          </details>
+                        }
+                      </th>
+                    }
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (holding of pageHoldings(); track holding.assetType + ':' + holding.symbol) {
+                    <tr [attr.data-selected]="isHoldingSelected(holding) ? 'true' : null">
+                      <td class="expansion-cell">
+                        <button
+                          type="button"
+                          class="expansion-toggle"
+                          [attr.aria-expanded]="isHoldingExpanded(holding)"
+                          [attr.aria-controls]="holdingDetailsId(holding)"
+                          [attr.aria-label]="(isHoldingExpanded(holding) ? 'Collapse' : 'Expand') + ' details for ' + holding.symbol"
+                          (click)="toggleHoldingExpansion(holding)"
+                        >
+                          <span aria-hidden="true">{{ isHoldingExpanded(holding) ? '▾' : '▸' }}</span>
+                        </button>
                       </td>
+                      <td class="selection-cell">
+                        <input
+                          type="checkbox"
+                          [attr.aria-label]="'Select ' + holding.symbol"
+                          [checked]="isHoldingSelected(holding)"
+                          (change)="toggleHoldingSelection(holding, $event)"
+                        />
+                      </td>
+                      @for (column of tableColumns(); track column.key) {
+                        <td
+                          [class.ticker-cell]="column.key === 'symbol'"
+                          [class.horizon-column]="column.key === 'horizon'"
+                          [class.financial-cell]="column.kind === 'currency'
+                            || column.kind === 'percent'
+                            || column.kind === 'number'"
+                          [attr.data-action]="column.key === 'action'
+                            ? formatPortfolioValue(holding, column)
+                            : null"
+                          [attr.data-gate]="column.key === 'gateReason'
+                            ? formatPortfolioValue(holding, column)
+                            : null"
+                          [attr.data-financial-sign]="financialSign(holding, column.key)"
+                        >
+                          @if (column.key === 'symbol') {
+                            {{ formatPortfolioValue(holding, column) }}
+                            @if (holding.exchange) {
+                              <span
+                                class="exchange-badge"
+                                [attr.aria-label]="holding.exchange + ' exchange'"
+                              >
+                                {{ holding.exchange }}
+                              </span>
+                            }
+                            @if (holding.fno ?? holding.enrichment?.fno) {
+                              <span class="fno-badge" aria-label="F&O eligible">F&amp;O</span>
+                            }
+                          } @else if (column.key === 'technicalScore') {
+                            @if (formatPortfolioValue(holding, column) !== 'Unavailable') {
+                              <span class="technical-score-meter" aria-label="Technical score">
+                                <span class="technical-score-track" aria-hidden="true">
+                                  <span
+                                    class="technical-score-fill"
+                                    [style.width.%]="(((holding.positiveChecks ?? holding.enrichment?.positiveChecks ?? 0) / 22) * 100)"
+                                  ></span>
+                                </span>
+                                <span class="technical-score-value">
+                                  {{ formatPortfolioValue(holding, column) }}
+                                </span>
+                              </span>
+                            } @else {
+                              <span class="missing-value">—/22</span>
+                            }
+                          } @else {
+                            {{ formatPortfolioValue(holding, column) }}
+                          }
+                        </td>
+                      }
                     </tr>
+                    @if (isHoldingExpanded(holding)) {
+                      <tr class="holding-details-row" [id]="holdingDetailsId(holding)">
+                        <td [attr.colspan]="tableColumns().length + 2">
+                          <section
+                            class="holding-detail"
+                            role="region"
+                            [attr.aria-label]="'Details for ' + holding.symbol"
+                          >
+                            <h3>{{ holding.symbol }} · Holding details</h3>
+                            <div class="holding-detail-tabs" role="tablist" [attr.aria-label]="'Holding detail categories for ' + holding.symbol">
+                              @for (tab of holdingDetailTabs; track tab) {
+                                <button
+                                  type="button"
+                                  role="tab"
+                                  [id]="holdingDetailTabId(holding, tab)"
+                                  [attr.aria-controls]="holdingDetailsId(holding) + '-panel'"
+                                  [attr.aria-selected]="selectedHoldingDetailTab(holding) === tab"
+                                  [attr.tabindex]="selectedHoldingDetailTab(holding) === tab ? 0 : -1"
+                                  (click)="selectHoldingDetailTab(holding, tab)"
+                                  (keydown)="onTabKeydown($event)"
+                                >
+                                  {{ tab }}
+                                </button>
+                              }
+                            </div>
+                            <div
+                              class="holding-detail-panel"
+                              [id]="holdingDetailsId(holding) + '-panel'"
+                              role="tabpanel"
+                              [attr.aria-labelledby]="holdingDetailTabId(holding, selectedHoldingDetailTab(holding))"
+                              tabindex="0"
+                            >
+                              <dl>
+                                @for (field of holdingDetailFields(selectedHoldingDetailTab(holding)); track field.label) {
+                                  <div>
+                                    <dt>{{ field.label }}</dt>
+                                    <dd>{{ formatHoldingDetailValue(holding, field) }}</dd>
+                                  </div>
+                                }
+                              </dl>
+                              <p>
+                                @if (holding.researchStatus === 'VERIFIED') {
+                                  Research values come from the active Turso scanner batch.
+                                  <span>
+                                    Batch {{ holding.researchBatchId ?? holding.enrichment?.researchBatchId ?? 'unavailable' }};
+                                    updated {{ holding.researchUpdatedAt ?? holding.enrichment?.researchUpdatedAt ?? 'timestamp unavailable' }}.
+                                  </span>
+                                } @else if (holding.researchStatus === 'LOOKUP_FAILED') {
+                                  Research lookup failed; no research values are fabricated.
+                                } @else if (holding.researchStatus === 'NO_RECORD') {
+                                  No matching research record was found for this holding.
+                                } @else {
+                                  Research and enrichment fields are unavailable; no provider request was made.
+                                }
+                              </p>
+                            </div>
+                          </section>
+                        </td>
+                      </tr>
+                    }
                   }
-                }
-              </tbody>
-            </table>
-          </div>
-          <footer class="holdings-table-footer">
-            <div class="table-footer-actions">
-              <button
-                mat-flat-button
-                color="primary"
-                type="button"
-                (click)="addSelectedToCart()"
-                [disabled]="!canAddSelectedToCart()"
-              >
-                {{ addingToCart() ? 'Adding…' : 'Add to cart' }}
-              </button>
-              <span class="selection-count" aria-live="polite">
-                {{ selectedCount() }} selected
-              </span>
+                </tbody>
+              </table>
             </div>
-            <div class="pagination" aria-label="Portfolio table pagination">
-              <div class="pagination-range">
-                <span>
-                  Showing {{ pageRangeStart() }}–{{ pageRangeEnd() }} of {{ filteredHoldings().length }}
-                </span>
-                <span>Page {{ displayedPage() }} of {{ pageCount() }}</span>
+          @if (filteredHoldings().length > 0) {
+            <footer class="holdings-table-footer">
+              <div class="pagination" aria-label="Portfolio table pagination">
+                <div class="pagination-range">
+                  <span>
+                    Showing {{ pageRangeStart() }}–{{ pageRangeEnd() }} of {{ filteredHoldings().length }}
+                  </span>
+                  <span>Page {{ displayedPage() }} of {{ pageCount() }}</span>
+                </div>
+                <div class="pagination-controls">
+                  <button mat-button type="button" (click)="changePage(-1)" [disabled]="displayedPage() <= 1">
+                    Previous
+                  </button>
+                  <button mat-button type="button" (click)="changePage(1)" [disabled]="displayedPage() >= pageCount()">
+                    Next
+                  </button>
+                </div>
               </div>
-              <div class="pagination-controls">
-                <button mat-button type="button" (click)="changePage(-1)" [disabled]="displayedPage() <= 1">
-                  Previous
+              <label class="page-size">
+                Records per page
+                <select [value]="pageSize()" (change)="setPageSize($event)">
+                  <option value="10">10</option>
+                  <option value="25">25</option>
+                  <option value="50">50</option>
+                  <option value="100">100</option>
+                </select>
+              </label>
+              <div class="table-footer-export">
+                <button mat-button type="button" (click)="copyPortfolioPage()" [disabled]="pageHoldings().length === 0">
+                  Copy page
                 </button>
-                <button mat-button type="button" (click)="changePage(1)" [disabled]="displayedPage() >= pageCount()">
-                  Next
+                <button mat-button type="button" (click)="downloadPortfolioCsv()">
+                  Download CSV
                 </button>
               </div>
-            </div>
-            <label class="page-size">
-              Records per page
-              <select [value]="pageSize()" (change)="setPageSize($event)">
-                <option value="10">10</option>
-                <option value="25">25</option>
-                <option value="50">50</option>
-                <option value="100">100</option>
-              </select>
-            </label>
-            <div class="table-footer-export">
-              <button mat-button type="button" (click)="copyPortfolioPage()" [disabled]="pageHoldings().length === 0">
-                Copy page
-              </button>
-              <button mat-button type="button" (click)="downloadPortfolioCsv()">
-                Download CSV
-              </button>
-            </div>
-          </footer>
-        }
+            </footer>
+          }
+        </div>
       }
     </div>
   </section>

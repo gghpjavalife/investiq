@@ -180,6 +180,16 @@ Reference details to preserve during later work:
   badges, technical-score bars, action/gate colors, and horizontal overflow.
   Copy page, CSV, Add to Cart, sorting, filtering, row selection, pagination,
   and records-per-page controls remain in the existing Dashboard.
+- **Portfolio visual alignment update:** The existing Dashboard now presents
+  its filter controls in a dedicated header row, groups the Add to cart toolbar,
+  horizontally scrollable table, and pagination/export footer in one GGHP-style
+  card, uses content-sized columns, renders the technical score with a muted
+  track and gold-to-green fill, and keeps Portfolio AI Thesis full-width like
+  the active Python rendering. A genuine connected Python Portfolio was
+  inspected at 67% browser zoom; the available Python view was not at either
+  requested reference viewport. The workspace still contains only watermarked
+  synthetic captures at 1440x900 and 390x844, so exact screenshot parity at
+  those dimensions remains unverified.
 - **Research-data dependency:** Python Home matches holdings to the active
   `equity_scanner_features` batch and reads `batch_id`, `universe_key`,
   `instrument_key`, `ticker`, `exchange`, `sector`, `is_fno`, `ltp`,

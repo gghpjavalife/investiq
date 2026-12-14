@@ -743,6 +743,7 @@ describe('DashboardComponent', () => {
     expect(page.textContent).toContain('Upstox connected');
     expect(page.textContent).not.toContain('Synthetic broker status.');
     expect(page.querySelectorAll('app-metric-card')).toHaveLength(4);
+    expect(page.querySelectorAll('.metric-card-icon')).toHaveLength(4);
     expect(page.textContent.match(/Not synced/g)).toHaveLength(2);
     expect(page.textContent).toContain('No equity holdings were returned by the connected broker.');
     expect(page.querySelector('.oauth-guidance')).toBeNull();
@@ -1674,15 +1675,26 @@ describe('DashboardComponent', () => {
     expect(page.textContent).toContain('WEIGHT %');
     expect(page.textContent).toContain('AI REVIEW');
     expect(page.querySelectorAll('.holdings-table tbody tr')).toHaveLength(10);
+    const filterRow = page.querySelector('.holdings-table thead .column-filter-row');
+    expect(filterRow).not.toBeNull();
+    expect((filterRow as HTMLTableRowElement).hidden).toBe(true);
+    expect(page.querySelector('.table-toolbar .table-toolbar-actions')).not.toBeNull();
+    expect(page.querySelector('button[aria-label="Clear filters"]')).not.toBeNull();
+
+    const filterToggle = page.querySelector('button[aria-label="Add filters"]') as HTMLButtonElement;
+    filterToggle.click();
+    fixture.detectChanges();
+    expect((filterRow as HTMLTableRowElement).hidden).toBe(false);
+    expect(filterToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(page.querySelector('details.column-filter-details')).not.toBeNull();
 
     (page.querySelector('button[aria-label="Sort by TICKER"]') as HTMLButtonElement).click();
     fixture.detectChanges();
-    expect(page.querySelector('.holdings-table tbody tr')?.textContent).toContain('STOCK-12');
-
+    expect(page.querySelector('.holdings-table tbody tr')?.textContent).toContain('STOCK-01');
     (Array.from(page.querySelectorAll('button'))
       .find(button => button.textContent?.trim() === 'Next') as HTMLButtonElement).click();
     fixture.detectChanges();
-    expect(page.querySelector('.holdings-table tbody tr')?.textContent).toContain('STOCK-02');
+    expect(page.querySelector('.holdings-table tbody tr')?.textContent).toContain('STOCK-11');
 
     const tickerFilter = page.querySelector('input[aria-label="Filter TICKER"]') as HTMLInputElement;
     tickerFilter.value = 'stock-1';
@@ -1692,6 +1704,79 @@ describe('DashboardComponent', () => {
     expect(page.textContent).toContain('STOCK-11');
     expect(page.textContent).not.toContain('STOCK-02');
     expect(page.textContent).toContain('Showing 1–3 of 3');
+
+    (page.querySelector('button[aria-label="Clear filters"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect((page.querySelector('input[aria-label="Filter TICKER"]') as HTMLInputElement).value).toBe('');
+    expect(page.textContent).toContain('Showing 1–10 of 12');
+
+    const refreshedTickerFilter = page.querySelector('input[aria-label="Filter TICKER"]') as HTMLInputElement;
+    refreshedTickerFilter.value = 'no-matching-holding';
+    refreshedTickerFilter.dispatchEvent(new Event('input', { bubbles: true }));
+    fixture.detectChanges();
+    expect(page.textContent).toContain('No holdings match the current filters.');
+    expect(page.querySelector('.table-toolbar button[aria-label="Clear filters"]')).not.toBeNull();
+    (page.querySelector('button[aria-label="Clear filters"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(page.textContent).toContain('Showing 1–10 of 12');
+
+    (page.querySelector('button[aria-label="Hide filters"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect((page.querySelector('.column-filter-row') as HTMLTableRowElement).hidden).toBe(true);
+    expect(page.querySelector('button[aria-expanded="false"][aria-label="Add filters"]')).not.toBeNull();
+  });
+
+  it('orders holdings by GGHP action priority and colors numeric P&L and returns by sign', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    loadHoldings([
+      {
+        ...holding('EXIT'),
+        action: 'TRIM / EXIT',
+        positiveChecks: 20,
+        profitLoss: -10,
+        returnPercentage: -5
+      },
+      {
+        ...holding('WATCH'),
+        action: 'WATCH',
+        positiveChecks: 9,
+        profitLoss: 0,
+        returnPercentage: 0
+      },
+      {
+        ...holding('BUY-LOW'),
+        action: 'BUY',
+        positiveChecks: 12,
+        profitLoss: 15,
+        returnPercentage: 7.5
+      },
+      {
+        ...holding('BUY-HIGH'),
+        action: 'BUY',
+        positiveChecks: 18,
+        profitLoss: -5,
+        returnPercentage: -2
+      }
+    ]);
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    const actionHeader = page.querySelector('th[aria-sort="descending"]');
+    expect(actionHeader?.textContent).toContain('ACTION');
+    const rows = Array.from(page.querySelectorAll('.holdings-table tbody tr'));
+    expect(rows.map(row => row.querySelector('.ticker-cell')?.textContent?.trim()))
+      .toEqual(['BUY-HIGH', 'BUY-LOW', 'WATCH', 'EXIT']);
+    expect(Array.from(rows[0].querySelectorAll('[data-financial-sign]'))
+      .map(cell => cell.getAttribute('data-financial-sign')))
+      .toEqual(['negative', 'negative']);
+    expect(Array.from(rows[1].querySelectorAll('[data-financial-sign]'))
+      .map(cell => cell.getAttribute('data-financial-sign')))
+      .toEqual(['positive', 'positive']);
+    expect(Array.from(rows[2].querySelectorAll('[data-financial-sign]'))
+      .map(cell => cell.getAttribute('data-financial-sign')))
+      .toEqual(['neutral', 'neutral']);
   });
 
   it('renders verified Turso-style enrichment and keeps missing fields unavailable', () => {
@@ -1749,6 +1834,8 @@ describe('DashboardComponent', () => {
     expect(page.querySelector('[data-action="BUY"]')).not.toBeNull();
     expect(page.querySelector('[data-action="TRIM / EXIT"]')).not.toBeNull();
     expect(page.querySelectorAll('.technical-score-meter')).toHaveLength(2);
+    expect(page.querySelectorAll('.technical-score-track')).toHaveLength(2);
+    expect(page.querySelectorAll('.technical-score-fill')).toHaveLength(2);
     expect(page.querySelector('.holdings-table-footer')).not.toBeNull();
     expect(page.textContent).toContain('Records per page');
     expect(page.textContent).toContain('Copy page');
@@ -1768,8 +1855,10 @@ describe('DashboardComponent', () => {
     const tickerCells = Array.from(
       (fixture.nativeElement as HTMLElement).querySelectorAll('.holdings-table .ticker-cell')
     );
-    expect(tickerCells[0].querySelector('.exchange-badge')?.textContent?.trim()).toBe('NSE');
-    expect(tickerCells[1].querySelector('.exchange-badge')).toBeNull();
+    const exchangeTickerCell = tickerCells.find(cell => cell.textContent?.includes('ABC'));
+    const plainTickerCell = tickerCells.find(cell => cell.textContent?.includes('NOEXCHANGE'));
+    expect(exchangeTickerCell?.querySelector('.exchange-badge')?.textContent?.trim()).toBe('NSE');
+    expect(plainTickerCell?.querySelector('.exchange-badge')).toBeNull();
   });
 
   it('expands a holding into source-matched detail tabs without changing row selection', () => {
