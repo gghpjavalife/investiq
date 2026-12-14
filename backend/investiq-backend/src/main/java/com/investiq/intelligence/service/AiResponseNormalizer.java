@@ -12,6 +12,8 @@ import com.investiq.intelligence.dto.IntelligenceAnalysis;
 import com.investiq.intelligence.dto.TradeTarget;
 import com.investiq.intelligence.exception.AiResponseException;
 import com.investiq.risk.service.RiskAssessmentService;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -32,6 +34,15 @@ public class AiResponseNormalizer {
     private static final Set<String> SECTOR_EXPOSURE_FIELDS = Set.of("sector", "weight_pct");
     private static final Set<String> HOLDING_ACTION_FIELDS = Set.of(
         "symbol", "action", "confidence_pct", "target_price", "trailing_stop", "rationale"
+    );
+    private static final Set<String> EQUITY_THESIS_FIELDS = Set.of(
+        "symbol", "stance", "confidence_score", "time_horizon", "entry_price",
+        "stop_loss", "target_price", "risk_reward_ratio", "executive_thesis",
+        "bull_catalysts", "bear_risks", "data_gap_warnings"
+    );
+    private static final Set<String> REQUIRED_EQUITY_THESIS_FIELDS = Set.of(
+        "symbol", "stance", "confidence_score", "time_horizon",
+        "executive_thesis", "bull_catalysts", "bear_risks", "data_gap_warnings"
     );
     private static final Set<String> REQUIRED_HOLDING_ACTION_FIELDS = Set.of(
         "symbol", "action", "confidence_pct", "rationale"
@@ -243,6 +254,209 @@ public class AiResponseNormalizer {
         result.set("sector_exposure", exposures);
         result.put("cash_deployment_guidance", guidance.textValue());
         result.set("action_plan", actions);
+        return result;
+    }
+
+    public ObjectNode normalizeEquityThesis(String content, JsonNode governedPayload) {
+        JsonNode parsed;
+        try {
+            parsed = objectMapper.readTree(content);
+        } catch (JsonProcessingException exception) {
+            throw new AiResponseException("Gemini returned invalid equity thesis JSON.", exception);
+        }
+        if (parsed == null || !parsed.isObject()) {
+            throw new AiResponseException("Gemini returned an invalid equity thesis.");
+        }
+        Set<String> fields = stringKeys(parsed);
+        if (!EQUITY_THESIS_FIELDS.containsAll(fields)
+            || !fields.containsAll(REQUIRED_EQUITY_THESIS_FIELDS)) {
+            throw new AiResponseException("Gemini returned an equity thesis with invalid fields.");
+        }
+
+        String expectedSymbol = governedPayload.path("symbol").asText("").strip()
+            .toUpperCase(Locale.ROOT);
+        JsonNode symbolNode = parsed.get("symbol");
+        String symbol = symbolNode != null && symbolNode.isTextual()
+            ? symbolNode.textValue().strip().toUpperCase(Locale.ROOT)
+            : "";
+        if (expectedSymbol.isEmpty() || !expectedSymbol.equals(symbol)) {
+            throw new AiResponseException("Gemini returned a thesis for a different stock symbol.");
+        }
+
+        JsonNode stanceNode = parsed.get("stance");
+        String stance = stanceNode != null && stanceNode.isTextual()
+            ? stanceNode.textValue()
+            : "";
+        if (!Set.of("STRONG_BUY", "BUY", "HOLD", "AVOID", "SELL").contains(stance)) {
+            throw new AiResponseException("Gemini returned an unsupported equity stance.");
+        }
+        JsonNode horizonNode = parsed.get("time_horizon");
+        String horizon = horizonNode != null && horizonNode.isTextual()
+            ? horizonNode.textValue()
+            : "";
+        if (!Set.of("INTRADAY", "SWING_1_5D", "POSITIONAL_2_6W").contains(horizon)) {
+            throw new AiResponseException("Gemini returned an unsupported equity time horizon.");
+        }
+        JsonNode thesisNode = parsed.get("executive_thesis");
+        if (thesisNode == null || !thesisNode.isTextual()
+            || thesisNode.textValue().strip().isEmpty()) {
+            throw new AiResponseException("Gemini returned an empty executive thesis.");
+        }
+
+        JsonNode quotePrice = governedPayload.path("live_quote").get("last_price");
+        double spot = boundedNumber(quotePrice, 0, Double.MAX_VALUE, "published quote price");
+        if (spot <= 0) {
+            throw new AiResponseException("The published quote price is invalid.");
+        }
+        double entry = optionalEquityPrice(parsed.get("entry_price"), spot, "entry price");
+        Double stop = nullableEquityPrice(parsed.get("stop_loss"), "stop-loss");
+        Double target = nullableEquityPrice(parsed.get("target_price"), "target price");
+        Double riskReward = null;
+        List<String> geometryWarnings = new ArrayList<>();
+
+        if ("STRONG_BUY".equals(stance) || "BUY".equals(stance)) {
+            if (stop != null && stop >= entry) {
+                stop = null;
+                geometryWarnings.add("INVALID_BULLISH_STOP_LOSS_REMOVED");
+            }
+            if (target != null && target <= entry) {
+                target = null;
+                geometryWarnings.add("INVALID_BULLISH_TARGET_REMOVED");
+            }
+            if (stop != null && target != null) {
+                riskReward = roundedRatio(target - entry, entry - stop);
+            }
+        } else if ("SELL".equals(stance)) {
+            if (stop != null && stop <= entry) {
+                stop = null;
+                geometryWarnings.add("INVALID_BEARISH_STOP_LOSS_REMOVED");
+            }
+            if (target != null && target >= entry) {
+                target = null;
+                geometryWarnings.add("INVALID_BEARISH_TARGET_REMOVED");
+            }
+            if (stop != null && target != null) {
+                riskReward = roundedRatio(entry - target, stop - entry);
+            }
+        } else if ("AVOID".equals(stance)) {
+            stop = null;
+            target = null;
+        } else if (stop != null && target != null && entry > stop && target > entry) {
+            riskReward = roundedRatio(target - entry, entry - stop);
+        }
+
+        List<String> dataGaps = stringArray(parsed.get("data_gap_warnings"), "data-gap warnings");
+        List<String> caveats = stringArray(
+            governedPayload.get("missing_data_caveats"),
+            "published data-gap warnings"
+        );
+        double confidence = isFiniteNumber(parsed.get("confidence_score"))
+            ? parsed.get("confidence_score").doubleValue()
+            : 0;
+        confidence = Math.max(0, Math.min(1, confidence));
+        if (caveats.size() >= 2
+            || caveats.stream().anyMatch(value -> value.contains("STAGE1_QUOTE_STALE"))) {
+            confidence = Math.min(confidence, 0.65);
+        }
+        List<String> warnings = new ArrayList<>();
+        for (String warning : List.of(caveats, geometryWarnings, dataGaps)
+            .stream()
+            .flatMap(List::stream)
+            .toList()) {
+            if (!warning.isBlank() && !warnings.contains(warning)) {
+                warnings.add(warning);
+            }
+        }
+
+        ObjectNode result = objectMapper.createObjectNode();
+        result.put("symbol", expectedSymbol);
+        result.put("stance", stance);
+        result.put("confidence_score", rounded(confidence, 3));
+        result.put("time_horizon", horizon);
+        result.put("entry_price", rounded(entry, 2));
+        if (stop == null) {
+            result.putNull("stop_loss");
+        } else {
+            result.put("stop_loss", rounded(stop, 2));
+        }
+        if (target == null) {
+            result.putNull("target_price");
+        } else {
+            result.put("target_price", rounded(target, 2));
+        }
+        if (riskReward == null) {
+            result.putNull("risk_reward_ratio");
+        } else {
+            result.put("risk_reward_ratio", riskReward);
+        }
+        result.put("executive_thesis", thesisNode.textValue().strip());
+        result.set("bull_catalysts", stringArrayNode(
+            parsed.get("bull_catalysts"), "bull catalysts", 5
+        ));
+        result.set("bear_risks", stringArrayNode(
+            parsed.get("bear_risks"), "bear risks", 5
+        ));
+        result.set("data_gap_warnings", objectMapper.valueToTree(warnings));
+        return result;
+    }
+
+    private double optionalEquityPrice(JsonNode value, double fallback, String label) {
+        return value == null || value.isNull()
+            ? fallback
+            : positiveEquityPrice(value, label);
+    }
+
+    private Double nullableEquityPrice(JsonNode value, String label) {
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        try {
+            return positiveEquityPrice(value, label);
+        } catch (AiResponseException exception) {
+            return null;
+        }
+    }
+
+    private double positiveEquityPrice(JsonNode value, String label) {
+        double parsed = boundedNumber(value, 0, Double.MAX_VALUE, label);
+        if (parsed <= 0) {
+            throw new AiResponseException("Gemini returned an invalid " + label + ".");
+        }
+        return parsed;
+    }
+
+    private Double roundedRatio(double reward, double risk) {
+        if (!Double.isFinite(reward) || !Double.isFinite(risk) || risk <= 0) {
+            return null;
+        }
+        double ratio = reward / risk;
+        return Double.isFinite(ratio) ? rounded(ratio, 2) : null;
+    }
+
+    private double rounded(double value, int scale) {
+        return BigDecimal.valueOf(value).setScale(scale, RoundingMode.HALF_EVEN).doubleValue();
+    }
+
+    private List<String> stringArray(JsonNode value, String label) {
+        if (value == null || !value.isArray() || value.size() > 1_000) {
+            throw new AiResponseException("Gemini returned invalid " + label + ".");
+        }
+        List<String> entries = new ArrayList<>();
+        for (JsonNode entry : value) {
+            if (!entry.isTextual()) {
+                throw new AiResponseException("Gemini returned invalid " + label + ".");
+            }
+            String text = entry.textValue().strip();
+            if (!text.isEmpty()) {
+                entries.add(text);
+            }
+        }
+        return List.copyOf(entries);
+    }
+
+    private ArrayNode stringArrayNode(JsonNode value, String label, int limit) {
+        ArrayNode result = objectMapper.createArrayNode();
+        stringArray(value, label).stream().limit(limit).forEach(result::add);
         return result;
     }
 

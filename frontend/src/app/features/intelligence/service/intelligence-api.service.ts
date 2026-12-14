@@ -10,6 +10,10 @@ import {
   PortfolioThesisRequest,
   PortfolioThesisResponse
 } from '../model/intelligence.models';
+import {
+  EquityThesisBatchRequest,
+  EquityThesisBatchResponse
+} from '../../equities/model/equity-scanner.models';
 
 interface ApiEnvelope<T> {
   success: true;
@@ -57,6 +61,15 @@ export class IntelligenceApiService {
   portfolioThesis(request: PortfolioThesisRequest): Observable<PortfolioThesisResponse> {
     return this.http.post<ApiEnvelope<PortfolioThesisResponse>>(
       `${this.endpoint}/portfolio-thesis`,
+      request
+    ).pipe(map(response => response.data));
+  }
+
+  equityThesisBatch(
+    request: EquityThesisBatchRequest
+  ): Observable<EquityThesisBatchResponse> {
+    return this.http.post<ApiEnvelope<EquityThesisBatchResponse>>(
+      `${this.endpoint}/equity-thesis/batch`,
       request
     ).pipe(map(response => response.data));
   }

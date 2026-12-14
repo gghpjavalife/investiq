@@ -51,7 +51,7 @@ export class App {
     { label: 'Equities', path: '/equities', icon: 'chart' },
     { label: 'Debts', path: '/debts', icon: 'bank' },
     { label: 'F&O', path: '/derivatives', icon: 'query' },
-    { label: 'Mutual Funds', path: '/mutual-funds', icon: 'savings' }
+    { label: 'Mutual Funds', path: '/explore/mutual-funds', icon: 'savings' }
   ];
   protected isExploreRoute(): boolean {
     const path = this.router.url.split(/[?#]/)[0] ?? '';

@@ -1,88 +1,653 @@
 <main class="equities">
-  <header>
-    <h1>Equity Scanner</h1>
-    <a mat-button routerLink="/watchlists-cart">Open watchlist and research cart</a>
+  <header class="page-header">
+    <div>
+      <p class="eyebrow">Explore · Equities</p>
+      <h1>Equity Scanner</h1>
+      <p class="intro">
+        Published GGHP scanner results, governed by source data and JEV decisions.
+      </p>
+    </div>
+    <a mat-button routerLink="/watchlists-cart">Open research Cart</a>
   </header>
 
-  <mat-card class="filters" aria-label="Scanner filters">
-    <mat-card-title>Filters</mat-card-title>
-    <mat-card-content>
-      <button mat-raised-button color="primary" (click)="scan()">Run scanner</button>
-      <button mat-raised-button (click)="runPipeline()">Run Stage 0–4 pipeline</button>
-    </mat-card-content>
-  </mat-card>
+  <section class="snapshot-status" aria-label="Published scanner status">
+    <div class="snapshot-copy">
+      <strong>Published scanner</strong>
+      @if (catalog(); as snapshot) {
+        <span>{{ snapshot.status }} · {{ snapshot.totalSymbols.toLocaleString() }} symbols</span>
+        @if (snapshot.publishedAt) {
+          <span>Published {{ snapshot.publishedAt }}</span>
+        }
+        @if (snapshot.message) {
+          <span>{{ snapshot.message }}</span>
+        }
+      } @else {
+        <span>Waiting for published snapshot metadata…</span>
+      }
+    </div>
+    <button mat-button type="button" (click)="reloadCatalog()">Refresh published data</button>
+  </section>
 
-  <app-loading [visible]="loading()" />
-  <app-error-message [message]="error()" />
+  <app-loading [visible]="snapshotLoading()" />
+  <app-error-message [message]="snapshotError()" />
   <app-error-message [message]="workspaceError()" />
   @if (workspaceMessage()) {
-    <p role="status">{{ workspaceMessage() }}</p>
+    <p class="notice" role="status">{{ workspaceMessage() }}</p>
   }
-  @if (pipeline()) {
-    <section class="pipeline" aria-label="Scanner pipeline status">
-      @for (stage of pipeline()!.stages; track stage.stage) {
-        <article [class]="'stage ' + stage.status.toLowerCase()">
-          <strong>Stage {{ stage.stage }} · {{ stage.name }}</strong>
-          <span>{{ stage.status }} · {{ stage.itemCount }} items</span>
-        </article>
+
+  <section class="scanner-toolbar" aria-label="Scanner universe and filters">
+    <label class="universe-control">
+      <span>Universe</span>
+      <select [value]="universe()" (change)="selectUniverse($any($event.target).value)">
+        <option value="portfolio">Portfolio holdings</option>
+        <option value="all">All published equities</option>
+        <option value="nse">NSE</option>
+        <option value="bse">BSE</option>
+        <option value="individual">Select individual stocks</option>
+        <option value="select">Choose a universe…</option>
+      </select>
+    </label>
+    <div class="universe-count">
+      <strong>{{ activeInstrumentKeys().length }}</strong>
+      <span>symbols selected</span>
+    </div>
+    @if (universe() === 'portfolio' && activeInstrumentKeys().length === 0) {
+      <p class="universe-note">No portfolio holdings match the published equity catalog.</p>
+    }
+    @if (universe() === 'individual') {
+      <div class="individual-picker">
+        <label class="search-control">
+          <span>Find a published equity</span>
+          <input
+            type="search"
+            [value]="searchText()"
+            (input)="updateSearch($event)"
+            placeholder="Ticker or sector"
+          />
+        </label>
+        <div class="picker-list" aria-label="Select individual equities">
+          @for (listing of filteredListings(); track listing.instrumentKey) {
+            <label class="picker-option">
+              <input
+                type="checkbox"
+                [checked]="isIndividualSelected(listing.instrumentKey)"
+                (change)="handleIndividualSelectionChange(listing, $event)"
+              />
+              <span
+                ><strong>{{ listing.ticker }}</strong> · {{ listing.exchange }}</span
+              >
+            </label>
+          }
+          @if (filteredListings().length === 0) {
+            <span class="muted">No published equities match.</span>
+          }
+        </div>
+      </div>
+    }
+  </section>
+
+  <section class="pipeline" aria-label="Scanner stages">
+    @for (stage of stageSummary(); track stage.name; let index = $index) {
+      <article
+        class="pipeline-stage"
+        [class.stage-ready]="stage.status === 'ready'"
+        [class.stage-partial]="stage.status === 'partial'"
+        [class.stage-idle]="stage.status === 'idle'"
+        [class.stage-loading]="stage.status === 'loading'"
+        [class.stage-unavailable]="stage.status === 'unavailable'"
+      >
+        <span class="stage-index">{{ index + 1 }}</span>
+        <div class="stage-copy">
+          <strong>{{ stage.name }}</strong>
+          <span class="stage-count"
+            >{{ stage.count }}<small> / {{ stage.total }}</small></span
+          >
+          <span class="stage-detail">{{ stage.detail }}</span>
+        </div>
+      </article>
+    }
+  </section>
+
+  @if (catalog()?.status === 'UNAVAILABLE' || catalog()?.status === 'NO_SNAPSHOT') {
+    <section class="empty-state" aria-live="polite">
+      <h2>Published scanner data unavailable</h2>
+      <p>{{ catalog()?.message || 'No published snapshot is available for this universe.' }}</p>
+    </section>
+  } @else if (universe() === 'select') {
+    <section class="empty-state" aria-live="polite">
+      <h2>Choose a research universe</h2>
+      <p>Select Portfolio holdings, NSE, BSE, all published equities, or specific stocks.</p>
+    </section>
+  } @else if (activeInstrumentKeys().length === 0 && !snapshotLoading()) {
+    <section class="empty-state" aria-live="polite">
+      @if (universe() === 'portfolio') {
+        <h2>No matching portfolio equities</h2>
+        <p>
+          Portfolio holdings are matched to the published catalog. Choose another source-supported
+          universe to continue.
+        </p>
+      } @else if (universe() === 'individual') {
+        <h2>Select published equities</h2>
+        <p>Choose one or more symbols above to load their published scanner results.</p>
+      } @else {
+        <h2>No published equities in this universe</h2>
+        <p>Refresh the published snapshot or select another universe.</p>
       }
     </section>
   }
-  @if (stale()) {
-    <p class="stale" role="status">Stale scanner results</p>
+
+  @if (publishedRows().length > 0) {
+    <section class="results-section" aria-labelledby="published-results-title">
+      <div class="results-heading">
+        <div>
+          <p class="eyebrow">Research results</p>
+          <h2 id="published-results-title">Published scanner results</h2>
+          <p>
+            {{ publishedRows().length }} source rows · snapshot
+            {{ publishedRowsBatchId() || 'unavailable' }}
+          </p>
+        </div>
+        <div class="result-actions">
+          <button mat-button type="button" (click)="copyPage()">Copy page</button>
+          <button mat-button type="button" (click)="downloadCsv()">Export CSV</button>
+          <button mat-button type="button" (click)="selectAllVisible()">Select page</button>
+          <button mat-button type="button" (click)="clearRowSelection()">Clear selection</button>
+          <button
+            mat-raised-button
+            color="primary"
+            type="button"
+            [disabled]="selectedVisibleRows().length === 0"
+            (click)="addSelectedToCart()"
+          >
+            Add {{ selectedVisibleRows().length || '' }} to Cart
+          </button>
+          <button
+            mat-raised-button
+            color="primary"
+            type="button"
+            [disabled]="
+              thesisLoading() || eligibleSelectedRows().length === 0 || !aiCredentialReady()
+            "
+            (click)="runStageFour()"
+          >
+            {{ thesisLoading() ? 'Researching…' : 'AI Thesis' }}
+          </button>
+        </div>
+      </div>
+
+      <div class="quick-filters" role="group" aria-label="Scanner quick filters">
+        <span class="toolbar-label">Quick filters</span>
+        <button
+          type="button"
+          [class.active]="quickFilter() === 'passed'"
+          (click)="setQuickFilter('passed')"
+        >
+          All Passed
+        </button>
+        <button
+          type="button"
+          [class.active]="quickFilter() === 'ready-ai'"
+          (click)="setQuickFilter('ready-ai')"
+        >
+          Ready for AI
+        </button>
+        <button
+          type="button"
+          [class.active]="quickFilter() === 'volume'"
+          (click)="setQuickFilter('volume')"
+        >
+          High-Volume Breakouts
+        </button>
+        <button
+          type="button"
+          [class.active]="quickFilter() === 'compounders'"
+          (click)="setQuickFilter('compounders')"
+        >
+          Long-Term Compounders
+        </button>
+        <span class="filter-count">{{ filteredRows().length }} matching rows</span>
+      </div>
+
+      <details class="column-filter-panel">
+        <summary>Add Filters <span>Expand to narrow the published results</span></summary>
+        <div class="filter-grid">
+          <label
+            ><span>Stock / ticker</span
+            ><input
+              type="search"
+              placeholder="Contains"
+              [value]="columnFilters().ticker"
+              (input)="updateColumnFilter($event, 'ticker')"
+          /></label>
+          <label
+            ><span>Exchange</span
+            ><select
+              [value]="columnFilters().exchange"
+              (change)="updateColumnFilter($event, 'exchange')"
+            >
+              <option value="">All</option>
+              <option value="NSE">NSE</option>
+              <option value="BSE">BSE</option>
+            </select></label
+          >
+          <label
+            ><span>F&amp;O</span
+            ><select [value]="columnFilters().fno" (change)="updateColumnFilter($event, 'fno')">
+              <option value="">All</option>
+              <option value="true">Yes</option>
+              <option value="false">No</option>
+            </select></label
+          >
+          <label
+            ><span>Verdict</span
+            ><input
+              type="search"
+              placeholder="Exact verdict"
+              [value]="columnFilters().recommendation"
+              (input)="updateColumnFilter($event, 'recommendation')"
+          /></label>
+          <label
+            ><span>Horizon</span
+            ><input
+              type="search"
+              placeholder="Contains"
+              [value]="columnFilters().horizon"
+              (input)="updateColumnFilter($event, 'horizon')"
+          /></label>
+          <label
+            ><span>Fundamental grade</span
+            ><input
+              type="search"
+              placeholder="Exact grade"
+              [value]="columnFilters().grade"
+              (input)="updateColumnFilter($event, 'grade')"
+          /></label>
+          <label
+            ><span>Price min</span
+            ><input
+              type="number"
+              min="0"
+              [value]="columnFilters().priceMin"
+              (input)="updateColumnFilter($event, 'priceMin')"
+          /></label>
+          <label
+            ><span>Price max</span
+            ><input
+              type="number"
+              min="0"
+              [value]="columnFilters().priceMax"
+              (input)="updateColumnFilter($event, 'priceMax')"
+          /></label>
+          <label
+            ><span>1D return ≥ %</span
+            ><input
+              type="number"
+              step="0.1"
+              [value]="columnFilters().dayChange"
+              (input)="updateColumnFilter($event, 'dayChange')"
+          /></label>
+          <label
+            ><span>1M return ≥ %</span
+            ><input
+              type="number"
+              step="0.1"
+              [value]="columnFilters().oneMonthChange"
+              (input)="updateColumnFilter($event, 'oneMonthChange')"
+          /></label>
+          <label
+            ><span>3M return ≥ %</span
+            ><input
+              type="number"
+              step="0.1"
+              [value]="columnFilters().threeMonthChange"
+              (input)="updateColumnFilter($event, 'threeMonthChange')"
+          /></label>
+          <label
+            ><span>Relative volume ≥</span
+            ><input
+              type="number"
+              min="0"
+              step="0.1"
+              [value]="columnFilters().relativeVolume"
+              (input)="updateColumnFilter($event, 'relativeVolume')"
+          /></label>
+          <label
+            ><span>RSI max</span
+            ><input
+              type="number"
+              min="0"
+              max="100"
+              [value]="columnFilters().rsi"
+              (input)="updateColumnFilter($event, 'rsi')"
+          /></label>
+          <label class="gate-filter"
+            ><span>JEV gate contains</span
+            ><input
+              type="search"
+              [value]="columnFilters().gate"
+              (input)="updateColumnFilter($event, 'gate')"
+          /></label>
+          <button class="clear-filters" type="button" (click)="clearFilters()">
+            Clear Filters
+          </button>
+        </div>
+      </details>
+
+      <div class="table-scroll" role="region" aria-label="Published research table" tabindex="0">
+        <table class="scanner-table" aria-label="Published equity research">
+          <thead>
+            <tr>
+              <th class="select-column">
+                <input
+                  type="checkbox"
+                  aria-label="Select current page"
+                  [checked]="isPageFullySelected()"
+                  (change)="$any($event.target).checked ? selectAllVisible() : clearRowSelection()"
+                />
+              </th>
+              <th><button (click)="toggleSort('ticker')">Stock / ticker</button></th>
+              <th><button (click)="toggleSort('exchange')">Exchange</button></th>
+              <th>F&amp;O</th>
+              <th><button (click)="toggleSort('recommendation')">Verdict</button></th>
+              <th><button (click)="toggleSort('horizon')">Horizon</button></th>
+              <th><button (click)="toggleSort('technical')">Tech score</button></th>
+              <th><button (click)="toggleSort('fundGrade')">Fund grade</button></th>
+              <th class="numeric"><button (click)="toggleSort('price')">Price</button></th>
+              <th class="numeric"><button (click)="toggleSort('dailyChangePct')">1D</button></th>
+              <th class="numeric"><button (click)="toggleSort('oneMonthChangePct')">1M</button></th>
+              <th class="numeric">
+                <button (click)="toggleSort('threeMonthChangePct')">3M</button>
+              </th>
+              <th class="numeric">
+                <button (click)="toggleSort('relativeVolume')">Rel. vol.</button>
+              </th>
+              <th class="numeric"><button (click)="toggleSort('rsi14')">RSI</button></th>
+              <th><button (click)="toggleSort('gateReason')">JEV gate</button></th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of pageRows(); track row.instrumentKey) {
+              <tr>
+                <td>
+                  <input
+                    type="checkbox"
+                    [attr.aria-label]="'Select ' + row.ticker"
+                    [checked]="isRowSelected(row.instrumentKey)"
+                    (change)="setRowSelected(row, $any($event.target).checked)"
+                  />
+                </td>
+                <td class="stock-cell">
+                  <strong>{{ row.ticker }}</strong>
+                  <small>{{ row.instrument['name'] || row.sector || '—' }}</small>
+                </td>
+                <td>
+                  <span class="exchange-badge">{{ row.exchange }}</span>
+                </td>
+                <td>
+                  @if (row.isFno === true) {
+                    <span class="fno-badge">F&amp;O</span>
+                  } @else {
+                    <span class="muted">—</span>
+                  }
+                </td>
+                <td>
+                  <span
+                    class="verdict"
+                    [class.positive]="signalClass(row) === 'positive'"
+                    [class.negative]="signalClass(row) === 'negative'"
+                    [class.neutral]="signalClass(row) === 'neutral'"
+                    >{{ row.recommendation || '—' }}</span
+                  >
+                </td>
+                <td>{{ row.horizon || '—' }}</td>
+                <td>
+                  @if (row.positiveChecks !== null) {
+                    <span class="tech-score">{{ row.positiveChecks }}/22</span>
+                    <span class="score-track"
+                      ><span [style.width.%]="technicalWidth(row)"></span
+                    ></span>
+                  } @else {
+                    <span class="muted">—</span>
+                  }
+                </td>
+                <td>
+                  <span class="fund-grade">{{ row.fundGrade || '—' }}</span>
+                </td>
+                <td class="numeric">{{ price(row.price) }}</td>
+                <td
+                  class="numeric"
+                  [class.positive]="row.dailyChangePct !== null && row.dailyChangePct > 0"
+                  [class.negative]="row.dailyChangePct !== null && row.dailyChangePct < 0"
+                  [class.neutral]="row.dailyChangePct === null || row.dailyChangePct === 0"
+                >
+                  {{ percent(row.dailyChangePct) }}
+                </td>
+                <td
+                  class="numeric"
+                  [class.positive]="row.oneMonthChangePct !== null && row.oneMonthChangePct > 0"
+                  [class.negative]="row.oneMonthChangePct !== null && row.oneMonthChangePct < 0"
+                  [class.neutral]="row.oneMonthChangePct === null || row.oneMonthChangePct === 0"
+                >
+                  {{ percent(row.oneMonthChangePct) }}
+                </td>
+                <td
+                  class="numeric"
+                  [class.positive]="row.threeMonthChangePct !== null && row.threeMonthChangePct > 0"
+                  [class.negative]="row.threeMonthChangePct !== null && row.threeMonthChangePct < 0"
+                  [class.neutral]="
+                    row.threeMonthChangePct === null || row.threeMonthChangePct === 0
+                  "
+                >
+                  {{ percent(row.threeMonthChangePct) }}
+                </td>
+                <td class="numeric">
+                  {{ row.relativeVolume === null ? '—' : row.relativeVolume.toFixed(2) + '×' }}
+                </td>
+                <td class="numeric">{{ row.rsi14 === null ? '—' : row.rsi14.toFixed(1) }}</td>
+                <td
+                  class="gate-cell"
+                  [class.positive]="row.stage2Passed === true"
+                  [class.negative]="row.stage2Passed === false"
+                  [class.neutral]="row.stage2Passed === null"
+                >
+                  {{
+                    row.gateReason ||
+                      (row.stage2Passed === true
+                        ? 'Passed'
+                        : row.stage2Passed === false
+                          ? 'Rejected'
+                          : 'Unavailable')
+                  }}
+                </td>
+              </tr>
+            }
+            @if (pageRows().length === 0) {
+              <tr>
+                <td class="no-results" colspan="15">
+                  No rows match the active quick and column filters.
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+
+      <footer class="table-footer">
+        <span>
+          Showing {{ filteredRows().length === 0 ? 0 : (page() - 1) * pageSize() + 1 }}–{{
+            (page() - 1) * pageSize() + pageRows().length
+          }}
+          of {{ filteredRows().length }} rows · {{ selectedVisibleRows().length }} selected
+        </span>
+        <div class="pagination-controls">
+          <label
+            >Rows
+            <select [value]="pageSize()" (change)="setPageSize($any($event.target).value)">
+              <option value="10">10</option>
+              <option value="25">25</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+            </select>
+          </label>
+          <button
+            type="button"
+            [disabled]="page() <= 1"
+            (click)="setPage(1)"
+            aria-label="First page"
+          >
+            «
+          </button>
+          <button
+            type="button"
+            [disabled]="page() <= 1"
+            (click)="setPage(page() - 1)"
+            aria-label="Previous page"
+          >
+            ‹
+          </button>
+          <span>Page {{ page() }} of {{ pageCount() }}</span>
+          <button
+            type="button"
+            [disabled]="page() >= pageCount()"
+            (click)="setPage(page() + 1)"
+            aria-label="Next page"
+          >
+            ›
+          </button>
+          <button
+            type="button"
+            [disabled]="page() >= pageCount()"
+            (click)="setPage(pageCount())"
+            aria-label="Last page"
+          >
+            »
+          </button>
+        </div>
+      </footer>
+    </section>
+  } @else if (!snapshotLoading() && activeInstrumentKeys().length > 0) {
+    <section class="empty-state" aria-live="polite">
+      <h2>No published scanner rows</h2>
+      <p>
+        {{
+          publishedRowsMessage() || 'The selected universe has no matching published research rows.'
+        }}
+      </p>
+    </section>
   }
 
-  @if (results().length === 0 && !loading() && !error()) {
-    <section class="empty" aria-live="polite">
-      <h2>No scanner results</h2>
-      <p>Market-data providers are not connected in this step.</p>
+  @if (publishedRows().length > 0 && aiCredentialReady() !== true) {
+    <p class="eligibility">
+      Stage 4 is manual and only available for selected rows that passed Stage 2 JEV with technical
+      features.
+      <a routerLink="/settings">Configure Gemini in Settings</a>
+    </p>
+  }
+  <app-error-message [message]="thesisError()" />
+  @if (thesisFailures().length > 0) {
+    <section class="failures" aria-label="Stage 4 failures">
+      <h2>Research items needing attention</h2>
+      @for (failure of thesisFailures(); track failure.instrumentKey) {
+        <p>
+          <strong>{{ failure.instrumentKey }}</strong> · {{ failure.message }}
+        </p>
+      }
     </section>
-  } @else {
-    <div class="table-container">
-      <table mat-table [dataSource]="results()" class="scanner-table">
-        <ng-container matColumnDef="rank">
-          <th mat-header-cell *matHeaderCellDef>Rank</th>
-          <td mat-cell *matCellDef="let row; let i = index">{{ i + 1 }}</td>
-        </ng-container>
-        <ng-container matColumnDef="ticker">
-          <th mat-header-cell *matHeaderCellDef>Ticker</th>
-          <td mat-cell *matCellDef="let row">{{ row.ticker }}</td>
-        </ng-container>
-        <ng-container matColumnDef="recommendation">
-          <th mat-header-cell *matHeaderCellDef>Recommendation</th>
-          <td mat-cell *matCellDef="let row">{{ row.recommendation }}</td>
-        </ng-container>
-        <ng-container matColumnDef="price">
-          <th mat-header-cell *matHeaderCellDef>Price</th>
-          <td mat-cell *matCellDef="let row">{{ row.price ?? 'Unavailable' }}</td>
-        </ng-container>
-        <ng-container matColumnDef="rsi">
-          <th mat-header-cell *matHeaderCellDef>RSI</th>
-          <td mat-cell *matCellDef="let row">{{ row.rsi14 ?? 'Unavailable' }}</td>
-        </ng-container>
-        <ng-container matColumnDef="positive">
-          <th mat-header-cell *matHeaderCellDef>Positive checks</th>
-          <td mat-cell *matCellDef="let row">{{ row.positiveSignals }}</td>
-        </ng-container>
-        <ng-container matColumnDef="score">
-          <th mat-header-cell *matHeaderCellDef>Score</th>
-          <td mat-cell *matCellDef="let row">{{ row.signalScore }}</td>
-        </ng-container>
-        <ng-container matColumnDef="passes">
-          <th mat-header-cell *matHeaderCellDef>Filters</th>
-          <td mat-cell *matCellDef="let row">{{ row.passesFilters ? 'Passed' : 'Rejected' }}</td>
-        </ng-container>
-        <ng-container matColumnDef="research">
-          <th mat-header-cell *matHeaderCellDef>Research</th>
-          <td mat-cell *matCellDef="let row">
-            <button mat-button type="button" (click)="addToWatchlist(row)">Watchlist</button>
-            <button mat-button type="button" (click)="addToCart(row)">Add to cart</button>
-          </td>
-        </ng-container>
-
-        <tr mat-header-row *matHeaderRowDef="columns"></tr>
-        <tr mat-row *matRowDef="let row; columns: columns"></tr>
-      </table>
-    </div>
+  }
+  @if (thesisResults().length > 0) {
+    <section class="results-section thesis-section" aria-labelledby="thesis-title">
+      <div class="results-heading">
+        <div>
+          <p class="eyebrow">Stage 4 · Per-equity research</p>
+          <h2 id="thesis-title">AI research shortlist</h2>
+          <p>Server-provided thesis results ranked by confidence.</p>
+        </div>
+        <button
+          mat-raised-button
+          color="primary"
+          type="button"
+          [disabled]="highConfidenceBuyResults().length === 0"
+          (click)="addHighConfidenceToCart()"
+        >
+          Add HIGH-confidence BUYs to Cart
+        </button>
+      </div>
+      <div class="table-scroll" role="region" aria-label="Stage 4 shortlist" tabindex="0">
+        <table class="scanner-table thesis-table" aria-label="Stage 4 equity thesis results">
+          <thead>
+            <tr>
+              <th>Symbol</th>
+              <th>Stance</th>
+              <th>Confidence</th>
+              <th>Horizon</th>
+              <th>Entry</th>
+              <th>Stop</th>
+              <th>Target</th>
+              <th>Cache</th>
+              <th>Analyzed</th>
+              <th>Thesis</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (result of rankedThesisResults(); track result.instrumentKey) {
+              <tr>
+                <td class="stock-cell">
+                  <strong>{{ result.thesis.symbol }}</strong
+                  ><small>{{ result.instrumentKey }}</small>
+                </td>
+                <td>{{ result.thesis.stance }}</td>
+                <td>
+                  {{ confidenceTier(result.thesis.confidence_score) }} ·
+                  {{ (result.thesis.confidence_score * 100).toFixed(0) }}%
+                </td>
+                <td>{{ result.thesis.time_horizon }}</td>
+                <td class="numeric">{{ price(result.thesis.entry_price) }}</td>
+                <td class="numeric">
+                  {{ result.thesis.stop_loss === null ? '—' : price(result.thesis.stop_loss) }}
+                </td>
+                <td class="numeric">
+                  {{
+                    result.thesis.target_price === null ? '—' : price(result.thesis.target_price)
+                  }}
+                </td>
+                <td>
+                  {{ result.cacheSource }}
+                  @if (result.cacheWarning) {
+                    <small class="cache-warning">{{ result.cacheWarning }}</small>
+                  }
+                </td>
+                <td>{{ result.createdAt }}</td>
+                <td>
+                  <details>
+                    <summary>Read thesis</summary>
+                    <p>{{ result.thesis.executive_thesis }}</p>
+                    <strong>Bull catalysts</strong>
+                    <ul>
+                      @for (item of result.thesis.bull_catalysts; track item) {
+                        <li>{{ item }}</li>
+                      }
+                    </ul>
+                    <strong>Bear risks</strong>
+                    <ul>
+                      @for (item of result.thesis.bear_risks; track item) {
+                        <li>{{ item }}</li>
+                      }
+                    </ul>
+                    @if (result.thesis.data_gap_warnings.length > 0) {
+                      <strong>Data caveats</strong>
+                      <ul>
+                        @for (item of result.thesis.data_gap_warnings; track item) {
+                          <li>{{ item }}</li>
+                        }
+                      </ul>
+                    }
+                  </details>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    </section>
   }
 </main>

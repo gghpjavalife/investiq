@@ -26,6 +26,7 @@ export interface ScannerRow {
 
 export interface ScannerResult extends ScannerRow {
   passesFilters: boolean;
+  equityThesis?: EquityThesis;
 }
 
 export interface ScannerStageResult {
@@ -39,4 +40,104 @@ export interface ScannerStageResult {
 export interface ScannerPipelineResponse {
   stages: ScannerStageResult[];
   rankedResults: ScannerResult[];
+}
+
+export interface PublishedEquityScannerListing {
+  ticker: string;
+  instrumentKey: string;
+  exchange: string;
+  sector: string;
+  isFno: boolean | null;
+}
+
+export interface PublishedEquityScannerCatalog {
+  status: 'AVAILABLE' | 'PARTIAL' | 'UNAVAILABLE' | 'NO_SNAPSHOT' | string;
+  batchId: string | null;
+  publishedAt: string | null;
+  totalSymbols: number;
+  stats: Record<string, unknown>;
+  listings: PublishedEquityScannerListing[];
+  message: string | null;
+}
+
+export interface PublishedEquityScannerRow {
+  ticker: string;
+  instrumentKey: string;
+  exchange: string;
+  sector: string;
+  isFno: boolean | null;
+  price: number | null;
+  dailyChangePct: number | null;
+  oneMonthChangePct: number | null;
+  threeMonthChangePct: number | null;
+  relativeVolume: number | null;
+  rsi14: number | null;
+  positiveChecks: number | null;
+  signalScore: number | null;
+  recommendation: string;
+  horizon: string;
+  fundGrade: string;
+  piotroskiF: number | null;
+  gateReason: string;
+  stage2Passed: boolean | null;
+  isLocked: boolean | null;
+  historyBars: number | null;
+  updatedAt: string | null;
+  instrument: Record<string, unknown>;
+  quote: Record<string, unknown>;
+  features: Record<string, unknown>;
+  fundamentals: Record<string, unknown>;
+  decision: Record<string, unknown>;
+  enrichment: Record<string, unknown>;
+  macro: Record<string, unknown>;
+  macroFetchedAt: string | number | null;
+}
+
+export interface PublishedEquityScannerRowsResponse {
+  status: string;
+  batchId: string | null;
+  rows: PublishedEquityScannerRow[];
+  message: string | null;
+}
+
+export type ExploreUniverse = 'portfolio' | 'all' | 'nse' | 'bse' | 'individual' | 'select';
+
+export type ExploreQuickFilter = 'passed' | 'ready-ai' | 'volume' | 'compounders';
+
+export interface EquityThesis {
+  symbol: string;
+  stance: 'STRONG_BUY' | 'BUY' | 'HOLD' | 'AVOID' | 'SELL';
+  confidence_score: number;
+  time_horizon: 'INTRADAY' | 'SWING_1_5D' | 'POSITIONAL_2_6W';
+  entry_price: number;
+  stop_loss: number | null;
+  target_price: number | null;
+  risk_reward_ratio: number | null;
+  executive_thesis: string;
+  bull_catalysts: string[];
+  bear_risks: string[];
+  data_gap_warnings: string[];
+}
+
+export interface EquityThesisBatchRequest {
+  instrumentKeys: string[];
+  requestedInstrumentKeys: string[];
+  configurationId: string;
+  providerId: 'GEMINI';
+  model: string;
+}
+
+export interface EquityThesisBatchResult {
+  instrumentKey: string;
+  cacheSource: 'CACHE' | 'LIVE_LLM';
+  createdAt: string;
+  cacheWarning: string | null;
+  thesis: EquityThesis;
+}
+
+export interface EquityThesisBatchResponse {
+  results: EquityThesisBatchResult[];
+  failures: { instrumentKey: string; message: string }[];
+  total: number;
+  completed: number;
 }

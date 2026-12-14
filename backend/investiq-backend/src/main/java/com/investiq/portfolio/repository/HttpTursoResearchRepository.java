@@ -2,8 +2,14 @@ package com.investiq.portfolio.repository;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.investiq.portfolio.model.HoldingResearchEnrichment;
 import com.investiq.portfolio.model.HoldingResearchIdentity;
+import com.investiq.portfolio.model.PublishedEquityScannerCatalog;
+import com.investiq.portfolio.model.PublishedEquityScannerListing;
+import com.investiq.portfolio.model.PublishedEquityScannerRow;
+import com.investiq.portfolio.model.PublishedEquityScannerRows;
+import com.investiq.portfolio.model.CachedEquityThesis;
 import com.investiq.portfolio.service.TursoResearchProperties;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import java.math.BigDecimal;
@@ -17,6 +23,9 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -25,6 +34,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -38,6 +48,10 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
     private static final String SCANNER_FEATURES_QUERY = "scanner-features";
     private static final String STOCK_ENRICHMENT_QUERY = "stock-enrichment";
     private static final String AI_THESIS_QUERY = "ai-thesis";
+    private static final String SCANNER_UNIVERSE_KEY = "ALL_NSE_BSE";
+    private static final int SCANNER_PAGE_SIZE = 1_000;
+    private static final int SCANNER_KEY_BATCH_SIZE = 400;
+    private static final int MAX_SCANNER_ROWS = 10_000;
 
     private final TursoResearchProperties properties;
     private final ObjectMapper objectMapper;
@@ -192,6 +206,520 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
             );
             return failedLookups(identities);
         }
+    }
+
+    @Override
+    public PublishedEquityScannerCatalog findPublishedEquityScannerCatalog() {
+        String configurationFailure = missingConfigurationCode();
+        if (configurationFailure != null) {
+            logFailure("MISSING_CONFIGURATION", null, ACTIVE_BATCH_QUERY, configurationFailure);
+            return PublishedEquityScannerCatalog.unavailable(
+                "The published equity scanner source is not configured."
+            );
+        }
+        try {
+            JsonNode metadata = activeScannerMetadata();
+            if (metadata == null) {
+                return PublishedEquityScannerCatalog.noSnapshot();
+            }
+            String batchId = text(metadata, "active_batch_id");
+            if (batchId == null || batchId.isBlank()) {
+                return PublishedEquityScannerCatalog.noSnapshot();
+            }
+            Integer expectedCount = integer(metadata, "total_symbols");
+            if (expectedCount != null && expectedCount > MAX_SCANNER_ROWS) {
+                return PublishedEquityScannerCatalog.unavailable(
+                    "The published scanner universe exceeds the supported size."
+                );
+            }
+
+            List<PublishedEquityScannerListing> listings = new ArrayList<>();
+            int offset = 0;
+            while (offset < MAX_SCANNER_ROWS
+                && (expectedCount == null || offset < expectedCount)) {
+                JsonNode rows = execute(
+                    SCANNER_FEATURES_QUERY,
+                    "SELECT instrument_key, ticker, exchange, sector, is_fno "
+                        + "FROM equity_scanner_features WHERE batch_id = ? "
+                        + "AND universe_key = ? ORDER BY instrument_key LIMIT ? OFFSET ?",
+                    List.of(batchId, SCANNER_UNIVERSE_KEY, SCANNER_PAGE_SIZE, offset)
+                );
+                for (JsonNode row : rows) {
+                    String instrumentKey = text(row, "instrument_key");
+                    String ticker = text(row, "ticker");
+                    if (instrumentKey == null || instrumentKey.isBlank()
+                        || ticker == null || ticker.isBlank()) {
+                        continue;
+                    }
+                    listings.add(new PublishedEquityScannerListing(
+                        ticker,
+                        normalizeKey(instrumentKey),
+                        text(row, "exchange"),
+                        text(row, "sector"),
+                        booleanValue(row, "is_fno")
+                    ));
+                }
+                int count = rows.size();
+                offset += count;
+                if (count < SCANNER_PAGE_SIZE) {
+                    break;
+                }
+            }
+            if (offset >= MAX_SCANNER_ROWS
+                && (expectedCount == null || expectedCount > MAX_SCANNER_ROWS)) {
+                return PublishedEquityScannerCatalog.unavailable(
+                    "The published scanner universe exceeds the supported size."
+                );
+            }
+            String status = expectedCount != null && listings.size() < expectedCount
+                ? "PARTIAL"
+                : "AVAILABLE";
+            String message = "PARTIAL".equals(status)
+                ? "The published scanner catalog is incomplete."
+                : null;
+            return new PublishedEquityScannerCatalog(
+                status,
+                batchId,
+                text(metadata, "published_at_ist"),
+                expectedCount == null ? listings.size() : expectedCount,
+                objectMap(parseObject(text(metadata, "stats_json"))),
+                List.copyOf(listings),
+                message
+            );
+        } catch (TursoQueryFailure exception) {
+            logFailure(
+                exception.category(),
+                exception.httpStatus(),
+                exception.queryId(),
+                exception.errorCode()
+            );
+            return PublishedEquityScannerCatalog.unavailable(
+                "The published scanner catalog could not be loaded."
+            );
+        } catch (Exception exception) {
+            logFailure(
+                "INTERNAL_FAILURE",
+                null,
+                SCANNER_FEATURES_QUERY,
+                "UNEXPECTED_SCANNER_CATALOG_ERROR"
+            );
+            return PublishedEquityScannerCatalog.unavailable(
+                "The published scanner catalog could not be loaded."
+            );
+        }
+    }
+
+    @Override
+    public PublishedEquityScannerRows findPublishedEquityScannerRows(
+        List<String> instrumentKeys
+    ) {
+        if (instrumentKeys == null || instrumentKeys.isEmpty()) {
+            return PublishedEquityScannerRows.unavailable(
+                "Select at least one listing before loading scanner data."
+            );
+        }
+        List<String> normalizedKeys = instrumentKeys.stream()
+            .filter(value -> value != null && !value.isBlank())
+            .map(this::normalizeKey)
+            .distinct()
+            .limit(MAX_SCANNER_ROWS + 1L)
+            .toList();
+        if (normalizedKeys.isEmpty()) {
+            return PublishedEquityScannerRows.unavailable(
+                "Select at least one valid listing before loading scanner data."
+            );
+        }
+        if (normalizedKeys.size() > MAX_SCANNER_ROWS) {
+            return PublishedEquityScannerRows.unavailable(
+                "The selected scanner universe exceeds the supported size."
+            );
+        }
+        String configurationFailure = missingConfigurationCode();
+        if (configurationFailure != null) {
+            logFailure("MISSING_CONFIGURATION", null, ACTIVE_BATCH_QUERY, configurationFailure);
+            return PublishedEquityScannerRows.unavailable(
+                "The published equity scanner source is not configured."
+            );
+        }
+        try {
+            JsonNode metadata = activeScannerMetadata();
+            if (metadata == null || text(metadata, "active_batch_id") == null) {
+                return PublishedEquityScannerRows.noSnapshot();
+            }
+            String batchId = text(metadata, "active_batch_id");
+            List<PublishedEquityScannerRow> rows = new ArrayList<>();
+            for (int start = 0; start < normalizedKeys.size(); start += SCANNER_KEY_BATCH_SIZE) {
+                List<String> batch = normalizedKeys.subList(
+                    start,
+                    Math.min(start + SCANNER_KEY_BATCH_SIZE, normalizedKeys.size())
+                );
+                String placeholders = String.join(
+                    ",",
+                    batch.stream().map(value -> "?").toList()
+                );
+                JsonNode result = execute(
+                    SCANNER_FEATURES_QUERY,
+                    "SELECT instrument_key, ticker, exchange, sector, is_fno, "
+                        + "ltp, change_pct, spread_pct, volume, turnover_20d, "
+                        + "adx_14, choppiness_14, piotroski_f, altman_z, "
+                        + "promoter_pledge_pct, positive_checks, horizon_tag, "
+                        + "return_1d_pct, return_1m_pct, return_3m_pct, is_locked, "
+                        + "row_payload_json, updated_at FROM equity_scanner_features "
+                        + "WHERE batch_id = ? AND universe_key = ? "
+                        + "AND instrument_key IN (" + placeholders + ") LIMIT ?",
+                    withArgs(
+                        List.of(batchId, SCANNER_UNIVERSE_KEY),
+                        batch,
+                        List.of(batch.size())
+                    )
+                );
+                for (JsonNode row : result) {
+                    PublishedEquityScannerRow parsed = parsePublishedScannerRow(row);
+                    if (parsed != null) {
+                        rows.add(parsed);
+                    }
+                }
+            }
+            String status = rows.size() == normalizedKeys.size()
+                ? "AVAILABLE"
+                : "PARTIAL";
+            String message = "PARTIAL".equals(status)
+                ? "Some selected listings have no record in the active scanner snapshot."
+                : null;
+            return new PublishedEquityScannerRows(
+                status, batchId, List.copyOf(rows), message
+            );
+        } catch (TursoQueryFailure exception) {
+            logFailure(
+                exception.category(),
+                exception.httpStatus(),
+                exception.queryId(),
+                exception.errorCode()
+            );
+            return PublishedEquityScannerRows.unavailable(
+                "Published scanner rows could not be loaded."
+            );
+        } catch (Exception exception) {
+            logFailure(
+                "INTERNAL_FAILURE",
+                null,
+                SCANNER_FEATURES_QUERY,
+                "UNEXPECTED_SCANNER_ROWS_ERROR"
+            );
+            return PublishedEquityScannerRows.unavailable(
+                "Published scanner rows could not be loaded."
+            );
+        }
+    }
+
+    @Override
+    public Optional<CachedEquityThesis> findCachedEquityThesis(String thesisKey) {
+        if (thesisKey == null || thesisKey.isBlank() || missingConfigurationCode() != null) {
+            return Optional.empty();
+        }
+        try {
+            JsonNode rows = execute(
+                AI_THESIS_QUERY,
+                "SELECT thesis_json, created_at FROM equity_ai_theses "
+                    + "WHERE thesis_key = ? LIMIT 1",
+                List.of(thesisKey)
+            );
+            if (rows.isEmpty()) {
+                return Optional.empty();
+            }
+            JsonNode row = rows.get(0);
+            double createdAt;
+            try {
+                createdAt = Double.parseDouble(text(row, "created_at"));
+            } catch (NumberFormatException | NullPointerException exception) {
+                return Optional.empty();
+            }
+            if (!Double.isFinite(createdAt)) {
+                return Optional.empty();
+            }
+            JsonNode thesis = objectMapper.readTree(text(row, "thesis_json"));
+            return thesis == null || !thesis.isObject()
+                ? Optional.empty()
+                : Optional.of(new CachedEquityThesis(
+                    thesis,
+                    (long) createdAt
+                ));
+        } catch (TursoQueryFailure exception) {
+            logFailure(
+                exception.category(),
+                exception.httpStatus(),
+                exception.queryId(),
+                exception.errorCode()
+            );
+            return Optional.empty();
+        } catch (Exception exception) {
+            logFailure(
+                "INTERNAL_FAILURE",
+                null,
+                AI_THESIS_QUERY,
+                "INVALID_CACHED_EQUITY_THESIS"
+            );
+            return Optional.empty();
+        }
+    }
+
+    @Override
+    public boolean saveCachedEquityThesis(
+        String thesisKey,
+        String instrumentKey,
+        String thesisJson,
+        long createdAtEpochSeconds
+    ) {
+        if (thesisKey == null || thesisKey.isBlank()
+            || instrumentKey == null || instrumentKey.isBlank()
+            || thesisJson == null || thesisJson.isBlank()
+            || missingConfigurationCode() != null) {
+            return false;
+        }
+        try {
+            execute(
+                AI_THESIS_QUERY,
+                "INSERT INTO equity_ai_theses("
+                    + "thesis_key, instrument_key, thesis_json, created_at"
+                    + ") VALUES(?, ?, ?, ?) ON CONFLICT(thesis_key) DO UPDATE SET "
+                    + "instrument_key = excluded.instrument_key, "
+                    + "thesis_json = excluded.thesis_json, "
+                    + "created_at = excluded.created_at",
+                List.of(thesisKey, normalizeKey(instrumentKey), thesisJson, createdAtEpochSeconds)
+            );
+            return true;
+        } catch (TursoQueryFailure exception) {
+            logFailure(
+                exception.category(),
+                exception.httpStatus(),
+                exception.queryId(),
+                exception.errorCode()
+            );
+            return false;
+        } catch (Exception exception) {
+            logFailure(
+                "INTERNAL_FAILURE",
+                null,
+                AI_THESIS_QUERY,
+                "EQUITY_THESIS_CACHE_WRITE_FAILED"
+            );
+            return false;
+        }
+    }
+
+    @Override
+    public Boolean tryAcquireEquityThesisLease(
+        String leaseKey,
+        String owner,
+        long nowEpochSeconds,
+        long expiresAtEpochSeconds
+    ) {
+        if (leaseKey == null || leaseKey.isBlank()
+            || owner == null || owner.isBlank()
+            || missingConfigurationCode() != null) {
+            return null;
+        }
+        try {
+            JsonNode acquired = execute(
+                AI_THESIS_QUERY,
+                "INSERT INTO equity_pipeline_leases(lease_key, owner, expires_at) "
+                    + "VALUES(?, ?, ?) ON CONFLICT(lease_key) DO UPDATE SET "
+                    + "owner = excluded.owner, expires_at = excluded.expires_at "
+                    + "WHERE julianday(equity_pipeline_leases.expires_at) "
+                    + "<= julianday(?, 'unixepoch') RETURNING lease_key",
+                List.of(
+                    leaseKey,
+                    owner,
+                    leaseTimestamp(expiresAtEpochSeconds),
+                    nowEpochSeconds
+                )
+            );
+            return !acquired.isEmpty();
+        } catch (TursoQueryFailure exception) {
+            logFailure(
+                exception.category(),
+                exception.httpStatus(),
+                exception.queryId(),
+                exception.errorCode()
+            );
+            return null;
+        } catch (Exception exception) {
+            logFailure(
+                "INTERNAL_FAILURE",
+                null,
+                AI_THESIS_QUERY,
+                "EQUITY_THESIS_LEASE_ACQUIRE_FAILED"
+            );
+            return null;
+        }
+    }
+
+    @Override
+    public void releaseEquityThesisLease(String leaseKey, String owner) {
+        if (leaseKey == null || leaseKey.isBlank()
+            || owner == null || owner.isBlank()
+            || missingConfigurationCode() != null) {
+            return;
+        }
+        try {
+            execute(
+                AI_THESIS_QUERY,
+                "DELETE FROM equity_pipeline_leases WHERE lease_key = ? AND owner = ?",
+                List.of(leaseKey, owner)
+            );
+        } catch (TursoQueryFailure exception) {
+            logFailure(
+                exception.category(),
+                exception.httpStatus(),
+                exception.queryId(),
+                exception.errorCode()
+            );
+        } catch (Exception exception) {
+            logFailure(
+                "INTERNAL_FAILURE",
+                null,
+                AI_THESIS_QUERY,
+                "EQUITY_THESIS_LEASE_RELEASE_FAILED"
+            );
+        }
+    }
+
+    private String leaseTimestamp(long epochSeconds) {
+        return DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(
+            Instant.ofEpochSecond(epochSeconds).atOffset(ZoneOffset.ofHoursMinutes(5, 30))
+        );
+    }
+
+    private JsonNode activeScannerMetadata() throws TursoQueryFailure {
+        JsonNode rows = execute(
+            ACTIVE_BATCH_QUERY,
+            "SELECT active_batch_id, published_at_ist, total_symbols, stats_json "
+                + "FROM equity_scanner_meta WHERE universe_key = ? LIMIT 1",
+            List.of(SCANNER_UNIVERSE_KEY)
+        );
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    private PublishedEquityScannerRow parsePublishedScannerRow(JsonNode row) {
+        String ticker = text(row, "ticker");
+        String instrumentKey = text(row, "instrument_key");
+        if (ticker == null || instrumentKey == null) {
+            return null;
+        }
+        JsonNode payload = payload(row);
+        JsonNode features = payload.path("features");
+        JsonNode decision = payload.path("decision");
+        JsonNode quote = payload.path("quote");
+        JsonNode fundamentals = payload.path("fundamentals");
+        JsonNode enrichment = payload.path("enrichment");
+        Boolean passed = decision.path("passed").isBoolean()
+            ? decision.path("passed").booleanValue()
+            : null;
+        Integer positiveChecks = integer(row, "positive_checks");
+        Double relativeVolume = doubleValue(features.get("rvol_20"));
+        String horizon = normalizeHorizon(text(row, "horizon_tag"));
+        String recommendation = passed == null && positiveChecks == null
+            ? "NOT RATED"
+            : "REJECT".equals(horizon)
+                || Boolean.FALSE.equals(passed)
+                || positiveChecks == null
+                || positiveChecks < 8
+                    ? "REJECTED"
+                    : classifyJevSignal(
+                        positiveChecks,
+                        relativeVolume,
+                        horizon,
+                        Boolean.TRUE.equals(passed)
+                    );
+        BigDecimal fundScore = decimal(row, "piotroski_f");
+        BigDecimal altmanScore = decimal(row, "altman_z");
+        String fundGrade = payload.path("fund_grade_label").asText("");
+        if (fundGrade.isBlank()) {
+            fundGrade = fundScore == null && altmanScore == null
+                ? "—"
+                : "F" + (fundScore == null ? "—" : fundScore.stripTrailingZeros().toPlainString())
+                    + " • Z" + (altmanScore == null
+                        ? "—"
+                        : altmanScore.setScale(1, RoundingMode.HALF_UP).toPlainString());
+        }
+        JsonNode score = decision.get("score");
+        Integer signalScore = score == null || !score.isNumber()
+            ? null
+            : score.intValue();
+        JsonNode historyBars = payload.get("history_bars");
+        Integer parsedHistoryBars = historyBars == null || !historyBars.isNumber()
+            ? null
+            : historyBars.intValue();
+        JsonNode decisionFeatures = decision.path("features");
+        Boolean stage2Passed = passed != null
+            ? passed && (features.isObject() && !features.isEmpty()
+                || decisionFeatures.isObject() && !decisionFeatures.isEmpty())
+            : null;
+        BigDecimal dailyChange = preferredDecimal(row, "change_pct", "return_1d_pct");
+        String gateReason = payload.path("gate_why_reason").asText("");
+        if (gateReason.isBlank()) {
+            gateReason = "Research unavailable";
+        }
+        return new PublishedEquityScannerRow(
+            ticker,
+            normalizeKey(instrumentKey),
+            text(row, "exchange"),
+            text(row, "sector"),
+            booleanValue(row, "is_fno"),
+            doubleValue(row.get("ltp")),
+            dailyChange == null ? null : dailyChange.doubleValue(),
+            doubleValue(row.get("return_1m_pct")),
+            doubleValue(row.get("return_3m_pct")),
+            relativeVolume,
+            doubleValue(features.get("rsi_14")),
+            positiveChecks,
+            signalScore,
+            recommendation,
+            horizon,
+            fundGrade,
+            fundScore == null ? null : fundScore.doubleValue(),
+            gateReason,
+            stage2Passed,
+            booleanValue(row, "is_locked"),
+            parsedHistoryBars,
+            text(row, "updated_at"),
+            objectMap(payload.path("instrument")),
+            objectMap(quote),
+            objectMap(features),
+            objectMap(fundamentals),
+            objectMap(decision),
+            objectMap(enrichment),
+            objectMap(payload.path("macro")),
+            payload.hasNonNull("macro_fetched_at")
+                ? objectMapper.convertValue(payload.get("macro_fetched_at"), Object.class)
+                : null
+        );
+    }
+
+    private JsonNode parseObject(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return objectMapper.createObjectNode();
+        }
+        try {
+            JsonNode parsed = objectMapper.readTree(raw);
+            return parsed != null && parsed.isObject()
+                ? parsed
+                : objectMapper.createObjectNode();
+        } catch (JsonProcessingException exception) {
+            return objectMapper.createObjectNode();
+        }
+    }
+
+    private Map<String, Object> objectMap(JsonNode value) {
+        return value != null && value.isObject()
+            ? objectMapper.convertValue(value, new TypeReference<Map<String, Object>>() { })
+            : Map.of();
+    }
+
+    private String normalizeKey(String key) {
+        return key == null
+            ? ""
+            : key.trim().toUpperCase(Locale.ROOT).replace(':', '|');
     }
 
     private String missingConfigurationCode() {
@@ -765,7 +1293,8 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
             return null;
         }
         try {
-            return Double.valueOf(value.asText());
+            double parsed = Double.parseDouble(value.asText());
+            return Double.isFinite(parsed) ? parsed : null;
         } catch (NumberFormatException exception) {
             return null;
         }

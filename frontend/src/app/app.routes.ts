@@ -62,6 +62,17 @@ export const routes: Routes = [
         .then(module => module.INTELLIGENCE_ROUTES)
   },
   {
+    path: 'explore',
+    children: [
+      {
+        path: 'mutual-funds',
+        loadComponent: () =>
+          import('./features/explore/view/coming-soon.component')
+            .then(module => module.ComingSoonComponent)
+      }
+    ]
+  },
+  {
     path: 'mutual-funds',
     loadChildren: () =>
       import('./features/mutual-funds/mutual-funds.routes')

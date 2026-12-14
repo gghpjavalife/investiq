@@ -2,6 +2,9 @@ package com.investiq.intelligence.controller;
 
 import com.investiq.intelligence.dto.AiCredentialSaveRequest;
 import com.investiq.intelligence.dto.AiCredentialStatusResponse;
+import com.investiq.intelligence.dto.EquityThesisBatchRequest;
+import com.investiq.intelligence.dto.EquityThesisBatchResponse;
+import com.investiq.intelligence.dto.EquityThesisRequest;
 import com.investiq.intelligence.dto.PortfolioThesisRequest;
 import com.investiq.intelligence.service.AiCredentialProvider;
 import com.investiq.intelligence.service.IntelligenceAnalysisService;
@@ -9,6 +12,7 @@ import com.investiq.security.AuthenticatedOwnerResolver;
 import com.investiq.shared.dto.ApiResponse;
 import java.util.Arrays;
 import org.springframework.security.core.Authentication;
+import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -130,5 +134,25 @@ public class AiCredentialController {
                 Arrays.fill(apiKey, '\0');
             }
         }
+    }
+
+    @PostMapping("/equity-thesis")
+    public ApiResponse<com.fasterxml.jackson.databind.JsonNode> equityThesis(
+        @Valid @RequestBody EquityThesisRequest request,
+        Authentication authentication
+    ) {
+        return ApiResponse.success(
+            analysis.equityThesis(owners.resolveScope(authentication), request)
+        );
+    }
+
+    @PostMapping("/equity-thesis/batch")
+    public ApiResponse<EquityThesisBatchResponse> equityThesisBatch(
+        @Valid @RequestBody EquityThesisBatchRequest request,
+        Authentication authentication
+    ) {
+        return ApiResponse.success(
+            analysis.equityThesisBatch(owners.resolveScope(authentication), request)
+        );
     }
 }

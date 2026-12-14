@@ -12,7 +12,10 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.Test;
@@ -296,5 +299,162 @@ class HttpTursoResearchRepositoryTests {
         assertThat(enrichment.positiveChecks()).isEqualTo(15);
         assertThat(enrichment.oneMonthChangePercentage()).isEqualByComparingTo("2.50000000");
         assertThat(enrichment.fno()).isTrue();
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void loadsPublishedCatalogAndSelectedRowsFromTheActiveBatch() throws Exception {
+        HttpClient client = mock(HttpClient.class);
+        HttpResponse<String> metadata = httpResponse(tursoResult(
+            List.of("active_batch_id", "published_at_ist", "total_symbols", "stats_json"),
+            List.of(List.of("batch-20261214", "2026-12-14T09:00:00+05:30", 1,
+                "{\"symbols\":1,\"stage2_passed\":1}"))
+        ));
+        HttpResponse<String> catalog = httpResponse(tursoResult(
+            List.of("instrument_key", "ticker", "exchange", "sector", "is_fno"),
+            List.of(List.of("NSE_EQ|ABC", "ABC", "NSE", "Industrials", 1))
+        ));
+        String payload = mapper.writeValueAsString(Map.of(
+            "instrument", Map.of("instrument_key", "NSE_EQ|ABC", "symbol", "ABC"),
+            "quote", Map.of(
+                "instrument_key", "NSE_EQ|ABC",
+                "last_price", 100.0,
+                "timestamp", "2026-12-14T09:00:00+05:30",
+                "is_circuit_locked", false
+            ),
+            "features", Map.of("rvol_20", 1.2, "rsi_14", 56.0, "sma_50", 90.0),
+            "decision", Map.of("passed", true, "score", 15),
+            "fundamentals", Map.of("piotroski_f_score", 7, "altman_z_score", 3.2),
+            "macro", Map.of("^NSEI", Map.of("close", 24_000.0)),
+            "macro_fetched_at", "2026-12-14T08:55:00+05:30",
+            "gate_why_reason", "All Gates Passed"
+        ));
+        HttpResponse<String> rowResponse = httpResponse(tursoResult(
+            List.of(
+                "instrument_key", "ticker", "exchange", "sector", "is_fno", "ltp",
+                "change_pct", "spread_pct", "volume", "turnover_20d", "adx_14",
+                "choppiness_14", "piotroski_f", "altman_z", "promoter_pledge_pct",
+                "positive_checks", "horizon_tag", "return_1d_pct", "return_1m_pct",
+                "return_3m_pct", "is_locked", "row_payload_json", "updated_at"
+            ),
+            List.of(List.of(
+                "NSE_EQ|ABC", "ABC", "NSE", "Industrials", 1, 100.0, 1.25, 0.1,
+                100_000.0, 80_000.0, 25.0, 50.0, 7.0, 3.2, 4.0, 15,
+                "SHORT + LONG", 1.25, 2.5, 7.5, 0, payload, "2026-12-14T09:00:00+05:30"
+            ))
+        ));
+        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+            .thenReturn(metadata, catalog, metadata, rowResponse);
+        var repository = new HttpTursoResearchRepository(
+            new TursoResearchProperties("https://example.turso.io", "test-only-token", 100),
+            mapper,
+            client
+        );
+
+        var publishedCatalog = repository.findPublishedEquityScannerCatalog();
+        var publishedRows = repository.findPublishedEquityScannerRows(
+            List.of("nse_eq:abc")
+        );
+
+        assertThat(publishedCatalog.status()).isEqualTo("AVAILABLE");
+        assertThat(publishedCatalog.totalSymbols()).isEqualTo(1);
+        assertThat(publishedCatalog.listings()).containsExactly(
+            new com.investiq.portfolio.model.PublishedEquityScannerListing(
+                "ABC", "NSE_EQ|ABC", "NSE", "Industrials", true
+            )
+        );
+        assertThat(publishedRows.status()).isEqualTo("AVAILABLE");
+        assertThat(publishedRows.rows()).hasSize(1);
+        assertThat(publishedRows.rows().getFirst().recommendation()).isEqualTo("STRONG BUY");
+        assertThat(publishedRows.rows().getFirst().stage2Passed()).isTrue();
+        assertThat(publishedRows.rows().getFirst().relativeVolume()).isEqualTo(1.2);
+        assertThat(publishedRows.rows().getFirst().piotroskiF()).isEqualTo(7.0);
+        assertThat(publishedRows.rows().getFirst().macroFetchedAt())
+            .isEqualTo("2026-12-14T08:55:00+05:30");
+    }
+
+    @Test
+    void reportsUnavailableCatalogWhenTursoIsNotConfigured() {
+        var repository = new HttpTursoResearchRepository(
+            new TursoResearchProperties(null, null, 100),
+            mapper,
+            mock(HttpClient.class)
+        );
+
+        assertThat(repository.findPublishedEquityScannerCatalog().status())
+            .isEqualTo("UNAVAILABLE");
+    }
+
+    @Test
+    void readsAndUpsertsPublishedEquityThesisCacheEntries() throws Exception {
+        HttpClient client = mock(HttpClient.class);
+        HttpResponse<String> cached = httpResponse(tursoResult(
+            List.of("thesis_json", "created_at"),
+            List.of(List.of("{\"symbol\":\"ABC\",\"stance\":\"HOLD\"}", 1_765_700_000L))
+        ));
+        HttpResponse<String> upserted = httpResponse(tursoResult(List.of(), List.of()));
+        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+            .thenReturn(cached, upserted);
+        var repository = new HttpTursoResearchRepository(
+            new TursoResearchProperties("https://example.turso.io", "test-only-token", 100),
+            mapper,
+            client
+        );
+
+        var result = repository.findCachedEquityThesis("NSE_EQ|ABC:cache-digest");
+        boolean saved = repository.saveCachedEquityThesis(
+            "NSE_EQ|ABC:cache-digest",
+            "NSE_EQ|ABC",
+            "{\"symbol\":\"ABC\",\"stance\":\"HOLD\"}",
+            1_765_700_000L
+        );
+
+        assertThat(result).isPresent();
+        assertThat(result.orElseThrow().thesis().path("symbol").textValue()).isEqualTo("ABC");
+        assertThat(result.orElseThrow().createdAtEpochSeconds()).isEqualTo(1_765_700_000L);
+        assertThat(saved).isTrue();
+    }
+
+    private HttpResponse<String> httpResponse(String body) throws Exception {
+        HttpResponse<String> response = mock(HttpResponse.class);
+        when(response.statusCode()).thenReturn(200);
+        when(response.body()).thenReturn(body);
+        return response;
+    }
+
+    private String tursoResult(List<String> columns, List<List<Object>> rows)
+        throws Exception {
+        List<Map<String, Object>> encodedColumns = columns.stream()
+            .map(name -> Map.<String, Object>of("name", name))
+            .toList();
+        List<List<Map<String, Object>>> encodedRows = new ArrayList<>();
+        for (List<Object> row : rows) {
+            encodedRows.add(row.stream().map(this::tursoCell).toList());
+        }
+        Map<String, Object> result = Map.of(
+            "cols", encodedColumns,
+            "rows", encodedRows
+        );
+        return mapper.writeValueAsString(Map.of(
+            "results",
+            List.of(Map.of("type", "ok", "response", Map.of("result", result)))
+        ));
+    }
+
+    private Map<String, Object> tursoCell(Object value) {
+        Map<String, Object> cell = new LinkedHashMap<>();
+        if (value == null) {
+            cell.put("type", "null");
+        } else if (value instanceof Integer || value instanceof Long) {
+            cell.put("type", "integer");
+            cell.put("value", value.toString());
+        } else if (value instanceof Number) {
+            cell.put("type", "float");
+            cell.put("value", value);
+        } else {
+            cell.put("type", "text");
+            cell.put("value", value.toString());
+        }
+        return cell;
     }
 }

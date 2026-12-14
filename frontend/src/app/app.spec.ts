@@ -66,7 +66,13 @@ describe('App', () => {
           { path: 'equities', component: AccountScopedRouteProbe },
           { path: 'debts', component: AccountScopedRouteProbe },
           { path: 'derivatives', component: AccountScopedRouteProbe },
-          { path: 'mutual-funds', component: AccountScopedRouteProbe }
+          { path: 'mutual-funds', component: AccountScopedRouteProbe },
+          {
+            path: 'explore',
+            children: [
+              { path: 'mutual-funds', component: AccountScopedRouteProbe }
+            ]
+          }
         ]),
         provideStore({
           portfolio: portfolioReducer,
@@ -260,7 +266,7 @@ describe('App', () => {
       '/equities',
       '/debts',
       '/derivatives',
-      '/mutual-funds'
+      '/explore/mutual-funds'
     ]);
   });
 });

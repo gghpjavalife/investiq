@@ -67,6 +67,93 @@ class GeminiPortfolioThesisProviderTests {
     }
 
     @Test
+    void sendsGovernedEquitySnapshotWithEquitySchemaAndClearsCredential()
+        throws Exception {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        GeminiPortfolioThesisProvider provider =
+            new GeminiPortfolioThesisProvider(builder, objectMapper);
+        String responseText = """
+            {"symbol":"ABC","stance":"HOLD","confidence_score":0.55,
+             "time_horizon":"SWING_1_5D","executive_thesis":"Wait for confirmation.",
+             "bull_catalysts":[],"bear_risks":[],"data_gap_warnings":[]}
+            """;
+        String responseBody = objectMapper.writeValueAsString(Map.of(
+            "candidates",
+            List.of(Map.of(
+                "content",
+                Map.of("parts", List.of(Map.of("text", responseText)))
+            ))
+        ));
+        server.expect(requestTo(
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                    + "gemini-3.8-flash:generateContent"
+            ))
+            .andExpect(method(HttpMethod.POST))
+            .andExpect(header("x-goog-api-key", "synthetic-gemini-api-key"))
+            .andExpect(content().string(org.hamcrest.Matchers.containsString(
+                "Analyze only the verified snapshot in the user message"
+            )))
+            .andExpect(content().string(org.hamcrest.Matchers.containsString(
+                "\"enum\":[\"STRONG_BUY\",\"BUY\",\"HOLD\",\"AVOID\",\"SELL\"]"
+            )))
+            .andExpect(content().string(org.hamcrest.Matchers.containsString(
+                "NSE_EQ|ABC"
+            )))
+            .andRespond(withSuccess(responseBody, MediaType.APPLICATION_JSON));
+
+        char[] apiKey = "synthetic-gemini-api-key".toCharArray();
+        String result = provider.generateEquityThesis(
+            objectMapper.readTree("{\"instrument_key\":\"NSE_EQ|ABC\"}"),
+            apiKey,
+            "gemini-3.8-flash"
+        );
+
+        assertThat(result).isEqualTo(responseText);
+        assertThat(apiKey).contains('\0');
+        server.verify();
+    }
+
+    @Test
+    void retriesEquityThesisOnlyForRateLimitResponses() throws Exception {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        GeminiPortfolioThesisProvider provider =
+            new GeminiPortfolioThesisProvider(builder, objectMapper);
+        String responseText = """
+            {"symbol":"ABC","stance":"HOLD","confidence_score":0.55,
+             "time_horizon":"SWING_1_5D","executive_thesis":"Wait.",
+             "bull_catalysts":[],"bear_risks":[],"data_gap_warnings":[]}
+            """;
+        String responseBody = objectMapper.writeValueAsString(Map.of(
+            "candidates",
+            List.of(Map.of(
+                "content",
+                Map.of("parts", List.of(Map.of("text", responseText)))
+            ))
+        ));
+        String endpoint = "https://generativelanguage.googleapis.com/v1beta/models/"
+            + "gemini-3.8-flash:generateContent";
+        server.expect(requestTo(endpoint))
+            .andRespond(org.springframework.test.web.client.response.MockRestResponseCreators
+                .withStatus(HttpStatus.TOO_MANY_REQUESTS)
+                .header("Retry-After", "0")
+                .body("rate limited")
+                .contentType(MediaType.APPLICATION_JSON));
+        server.expect(requestTo(endpoint))
+            .andRespond(withSuccess(responseBody, MediaType.APPLICATION_JSON));
+
+        char[] apiKey = "synthetic-gemini-api-key".toCharArray();
+        assertThat(provider.generateEquityThesis(
+            objectMapper.readTree("{\"symbol\":\"ABC\"}"),
+            apiKey,
+            "gemini-3.8-flash"
+        )).isEqualTo(responseText);
+        assertThat(apiKey).contains('\0');
+        server.verify();
+    }
+
+    @Test
     void hidesProviderErrorBodyFromTheCaller() {
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();

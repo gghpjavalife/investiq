@@ -1,10 +1,6 @@
 import 'fake-indexeddb/auto';
 import { signal } from '@angular/core';
-import {
-  Authentication,
-  AuthenticationState,
-  PersonalDataScope
-} from '../auth/authentication';
+import { Authentication, AuthenticationState, PersonalDataScope } from '../auth/authentication';
 import { IndexedDbPersonalDataStore } from './indexeddb-personal-data-store';
 
 describe('IndexedDbPersonalDataStore', () => {
@@ -20,7 +16,7 @@ describe('IndexedDbPersonalDataStore', () => {
       mode: scope.kind === 'local' ? 'local' : 'oidc',
       storageScope: scope,
       status: 'authenticated',
-      error: null
+      error: null,
     });
     return {
       state,
@@ -28,7 +24,7 @@ describe('IndexedDbPersonalDataStore', () => {
       login: () => undefined,
       logout: async () => undefined,
       csrfHeader: () => null,
-      markSessionExpired: () => undefined
+      markSessionExpired: () => undefined,
     };
   }
 
@@ -61,7 +57,7 @@ describe('IndexedDbPersonalDataStore', () => {
   async function databaseValue<T>(
     database: string,
     store: string,
-    key: IDBValidKey
+    key: IDBValidKey,
   ): Promise<T | undefined> {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open(database);
@@ -81,10 +77,7 @@ describe('IndexedDbPersonalDataStore', () => {
     });
   }
 
-  async function addStoreAtNextVersion(
-    database: string,
-    storeName: string
-  ): Promise<void> {
+  async function addStoreAtNextVersion(database: string, storeName: string): Promise<void> {
     const request = indexedDB.open(database, (await databaseVersion(database)) + 1);
     await new Promise<void>((resolve, reject) => {
       request.onupgradeneeded = () => request.result.createObjectStore(storeName);
@@ -104,25 +97,45 @@ describe('IndexedDbPersonalDataStore', () => {
     try {
       await store.put('portfolio', { symbol: 'ABC' }, 'holdings');
       await store.put('research-cart', [{ ticker: 'ABC' }], 'items');
-      await store.put('settings', {
-        inAppMarketExitAlertsEnabled: true,
-        emailAlertsEnabled: false,
-        whatsappAlertsEnabled: false
-      }, 'application-preferences');
+      await store.put(
+        'settings',
+        {
+          inAppMarketExitAlertsEnabled: true,
+          emailAlertsEnabled: false,
+          whatsappAlertsEnabled: false,
+        },
+        'application-preferences',
+      );
 
-      await expect(
-        store.get('portfolio', 'holdings')
-      ).resolves.toEqual({ symbol: 'ABC' });
-      await expect(
-        store.get('research-cart', 'items')
-      ).resolves.toEqual([{ ticker: 'ABC' }]);
-      await expect(
-        store.get('settings', 'application-preferences')
-      ).resolves.toEqual({
+      await expect(store.get('portfolio', 'holdings')).resolves.toEqual({ symbol: 'ABC' });
+      await expect(store.get('research-cart', 'items')).resolves.toEqual([{ ticker: 'ABC' }]);
+      await expect(store.get('settings', 'application-preferences')).resolves.toEqual({
         inAppMarketExitAlertsEnabled: true,
         emailAlertsEnabled: false,
-        whatsappAlertsEnabled: false
+        whatsappAlertsEnabled: false,
       });
+    } finally {
+      await deleteDatabase(database);
+    }
+  });
+
+  it('serializes first-use store creation for concurrent features', async () => {
+    const scope = accountScope();
+    const database = databaseFor(scope);
+    const store = new IndexedDbPersonalDataStore(authenticationFor(scope));
+
+    try {
+      const values = await Promise.all([
+        store.get('portfolio', 'holdings'),
+        store.get('settings', 'application-preferences'),
+        store.get('research-cart', 'items'),
+        store.get('watchlists', 'scannerSymbols'),
+      ]);
+
+      expect(values).toEqual([undefined, undefined, undefined, undefined]);
+      await expect(store.put('settings', { ready: true }, 'application-preferences')).resolves.toBe(
+        'application-preferences',
+      );
     } finally {
       await deleteDatabase(database);
     }
@@ -141,13 +154,9 @@ describe('IndexedDbPersonalDataStore', () => {
 
       await expect(store.get('portfolio', 'holdings')).resolves.toEqual(holding);
       const reloadedStore = new IndexedDbPersonalDataStore(authentication);
-      await expect(
-        reloadedStore.get('portfolio', 'holdings')
-      ).resolves.toEqual(holding);
+      await expect(reloadedStore.get('portfolio', 'holdings')).resolves.toEqual(holding);
       await reloadedStore.put('future-feature', { ready: true }, 'state');
-      await expect(
-        reloadedStore.get('future-feature', 'state')
-      ).resolves.toEqual({ ready: true });
+      await expect(reloadedStore.get('future-feature', 'state')).resolves.toEqual({ ready: true });
     } finally {
       await deleteDatabase(database);
     }
@@ -166,7 +175,7 @@ describe('IndexedDbPersonalDataStore', () => {
       authentication.state.set({
         ...authentication.state(),
         mode: 'oidc',
-        storageScope: secondScope
+        storageScope: secondScope,
       });
       await expect(store.get('portfolio', 'holdings')).resolves.toBeUndefined();
       await store.put('portfolio', { owner: 'B', symbol: 'XYZ' }, 'holdings');
@@ -174,24 +183,23 @@ describe('IndexedDbPersonalDataStore', () => {
       authentication.state.set({
         ...authentication.state(),
         mode: 'oidc',
-        storageScope: firstScope
+        storageScope: firstScope,
       });
-      await expect(
-        store.get('portfolio', 'holdings')
-      ).resolves.toEqual({ owner: 'A', symbol: 'ABC' });
+      await expect(store.get('portfolio', 'holdings')).resolves.toEqual({
+        owner: 'A',
+        symbol: 'ABC',
+      });
       authentication.state.set({
         ...authentication.state(),
         mode: 'oidc',
-        storageScope: secondScope
+        storageScope: secondScope,
       });
-      await expect(
-        store.get('portfolio', 'holdings')
-      ).resolves.toEqual({ owner: 'B', symbol: 'XYZ' });
+      await expect(store.get('portfolio', 'holdings')).resolves.toEqual({
+        owner: 'B',
+        symbol: 'XYZ',
+      });
     } finally {
-      await Promise.all([
-        deleteDatabase(firstDatabase),
-        deleteDatabase(secondDatabase)
-      ]);
+      await Promise.all([deleteDatabase(firstDatabase), deleteDatabase(secondDatabase)]);
     }
   });
 
@@ -206,8 +214,7 @@ describe('IndexedDbPersonalDataStore', () => {
 
     try {
       await localStore.put('portfolio', localValue, key);
-      await expect(databaseValue(localDatabase, 'portfolio', key))
-        .resolves.toEqual(localValue);
+      await expect(databaseValue(localDatabase, 'portfolio', key)).resolves.toEqual(localValue);
       const reloadedLocalStore = new IndexedDbPersonalDataStore(localAuthentication);
       await expect(reloadedLocalStore.get('portfolio', key)).resolves.toEqual(localValue);
 
@@ -218,7 +225,7 @@ describe('IndexedDbPersonalDataStore', () => {
       const nextScope = accountScope();
       accountAuthentication.state.set({
         ...accountAuthentication.state(),
-        storageScope: nextScope
+        storageScope: nextScope,
       });
 
       await expect(pendingRead).rejects.toThrow('authenticated account changed');
@@ -236,7 +243,7 @@ describe('IndexedDbPersonalDataStore', () => {
       mode: null,
       storageScope: null,
       status: 'unavailable',
-      error: 'Backend authentication is unavailable.'
+      error: 'Backend authentication is unavailable.',
     });
     const store = new IndexedDbPersonalDataStore({
       state,
@@ -244,11 +251,10 @@ describe('IndexedDbPersonalDataStore', () => {
       login: () => undefined,
       logout: async () => undefined,
       csrfHeader: () => null,
-      markSessionExpired: () => undefined
+      markSessionExpired: () => undefined,
     });
 
-    await expect(store.get('portfolio', 'holdings'))
-      .rejects.toThrow('authenticated storage scope');
+    await expect(store.get('portfolio', 'holdings')).rejects.toThrow('authenticated storage scope');
   });
 
   it('reopens a cached connection after the database is unexpectedly closed', async () => {
@@ -257,18 +263,17 @@ describe('IndexedDbPersonalDataStore', () => {
     const store = new IndexedDbPersonalDataStore(authenticationFor(scope));
     const originalTransaction = IDBDatabase.prototype.transaction;
     let connection: IDBDatabase | undefined;
-    const transactionSpy = vi.spyOn(
-      IDBDatabase.prototype,
-      'transaction'
-    ).mockImplementation(function (
-      this: IDBDatabase,
-      storeNames: string | Iterable<string>,
-      mode?: IDBTransactionMode,
-      options?: IDBTransactionOptions
-    ) {
-      connection = this;
-      return originalTransaction.call(this, storeNames, mode, options);
-    });
+    const transactionSpy = vi
+      .spyOn(IDBDatabase.prototype, 'transaction')
+      .mockImplementation(function (
+        this: IDBDatabase,
+        storeNames: string | Iterable<string>,
+        mode?: IDBTransactionMode,
+        options?: IDBTransactionOptions,
+      ) {
+        connection = this;
+        return originalTransaction.call(this, storeNames, mode, options);
+      });
 
     try {
       await store.put('portfolio', { symbol: 'ABC' }, 'holdings');
@@ -278,9 +283,7 @@ describe('IndexedDbPersonalDataStore', () => {
       connection.close();
       transactionSpy.mockRestore();
 
-      await expect(
-        store.get('portfolio', 'holdings')
-      ).resolves.toEqual({ symbol: 'ABC' });
+      await expect(store.get('portfolio', 'holdings')).resolves.toEqual({ symbol: 'ABC' });
     } finally {
       transactionSpy.mockRestore();
       await deleteDatabase(database);
@@ -292,25 +295,19 @@ describe('IndexedDbPersonalDataStore', () => {
     const database = databaseFor(scope);
     const store = new IndexedDbPersonalDataStore(authenticationFor(scope));
     const originalPut = IDBObjectStore.prototype.put;
-    const putSpy = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(
-      function (this: IDBObjectStore, value: unknown, key?: IDBValidKey) {
-        const request = originalPut.call(this, value, key);
-        request.addEventListener(
-          'success',
-          () => this.transaction.abort(),
-          { once: true }
-        );
-        return request;
-      }
-    );
+    const putSpy = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+      this: IDBObjectStore,
+      value: unknown,
+      key?: IDBValidKey,
+    ) {
+      const request = originalPut.call(this, value, key);
+      request.addEventListener('success', () => this.transaction.abort(), { once: true });
+      return request;
+    });
 
     try {
-      await expect(
-        store.put('portfolio', { symbol: 'ABC' }, 'holdings')
-      ).rejects.toThrow();
-      await expect(
-        store.get('portfolio', 'holdings')
-      ).resolves.toBeUndefined();
+      await expect(store.put('portfolio', { symbol: 'ABC' }, 'holdings')).rejects.toThrow();
+      await expect(store.get('portfolio', 'holdings')).resolves.toBeUndefined();
     } finally {
       putSpy.mockRestore();
       await deleteDatabase(database);

@@ -1,9 +1,5 @@
 import { Inject, Injectable } from '@angular/core';
-import {
-  AUTHENTICATION,
-  Authentication,
-  PersonalDataScope
-} from '../auth/authentication';
+import { AUTHENTICATION, Authentication, PersonalDataScope } from '../auth/authentication';
 import { PersonalDataStore } from './personal-data-store';
 
 interface ResolvedPersonalDataScope {
@@ -14,43 +10,42 @@ interface ResolvedPersonalDataScope {
 @Injectable()
 export class IndexedDbPersonalDataStore implements PersonalDataStore {
   private readonly stores = new Map<string, Promise<IDBDatabase>>();
+  private readonly databaseOpenQueues = new Map<string, Promise<void>>();
 
-  constructor(
-    @Inject(AUTHENTICATION) private readonly authentication: Authentication
-  ) {}
+  constructor(@Inject(AUTHENTICATION) private readonly authentication: Authentication) {}
 
   get<T>(store: string, key: IDBValidKey): Promise<T | undefined> {
-    return this.withStore(store, 'readonly', transaction =>
-      this.request<T | undefined>(transaction.objectStore(store).get(key))
+    return this.withStore(store, 'readonly', (transaction) =>
+      this.request<T | undefined>(transaction.objectStore(store).get(key)),
     );
   }
 
   put(store: string, value: unknown, key?: IDBValidKey): Promise<IDBValidKey> {
-    return this.withStore(store, 'readwrite', transaction =>
+    return this.withStore(store, 'readwrite', (transaction) =>
       this.request(
         key === undefined
           ? transaction.objectStore(store).put(value)
-          : transaction.objectStore(store).put(value, key)
-      )
+          : transaction.objectStore(store).put(value, key),
+      ),
     );
   }
 
   delete(store: string, key: IDBValidKey): Promise<void> {
-    return this.withStore(store, 'readwrite', transaction =>
-      this.request<undefined>(transaction.objectStore(store).delete(key))
+    return this.withStore(store, 'readwrite', (transaction) =>
+      this.request<undefined>(transaction.objectStore(store).delete(key)),
     );
   }
 
   clear(store: string): Promise<void> {
-    return this.withStore(store, 'readwrite', transaction =>
-      this.request<undefined>(transaction.objectStore(store).clear())
+    return this.withStore(store, 'readwrite', (transaction) =>
+      this.request<undefined>(transaction.objectStore(store).clear()),
     );
   }
 
   private withStore<T>(
     store: string,
     mode: IDBTransactionMode,
-    operation: (transaction: IDBTransaction) => Promise<T>
+    operation: (transaction: IDBTransaction) => Promise<T>,
   ): Promise<T> {
     let scope: ResolvedPersonalDataScope;
     try {
@@ -59,7 +54,7 @@ export class IndexedDbPersonalDataStore implements PersonalDataStore {
       return Promise.reject(error);
     }
 
-    return this.open(scope.database, store).then(db => {
+    return this.open(scope.database, store).then((db) => {
       this.assertScope(scope);
       try {
         return this.executeScoped(db, scope, store, mode, operation);
@@ -69,7 +64,7 @@ export class IndexedDbPersonalDataStore implements PersonalDataStore {
         }
         return this.evictConnection(scope.database, store, db)
           .then(() => this.open(scope.database, store))
-          .then(reopened => {
+          .then((reopened) => {
             this.assertScope(scope);
             return this.executeScoped(reopened, scope, store, mode, operation);
           });
@@ -82,9 +77,9 @@ export class IndexedDbPersonalDataStore implements PersonalDataStore {
     scope: ResolvedPersonalDataScope,
     store: string,
     mode: IDBTransactionMode,
-    operation: (transaction: IDBTransaction) => Promise<T>
+    operation: (transaction: IDBTransaction) => Promise<T>,
   ): Promise<T> {
-    return this.execute(db, store, mode, operation).then(result => {
+    return this.execute(db, store, mode, operation).then((result) => {
       this.assertScope(scope);
       return result;
     });
@@ -93,20 +88,16 @@ export class IndexedDbPersonalDataStore implements PersonalDataStore {
   private resolveScope(): ResolvedPersonalDataScope {
     const state = this.authentication.state();
     const scope = state.storageScope;
-    if (
-      state.status !== 'authenticated'
-      || !state.authenticated
-      || scope === null
-    ) {
+    if (state.status !== 'authenticated' || !state.authenticated || scope === null) {
       throw new Error('Personal data is unavailable without an authenticated storage scope.');
     }
     if (state.mode === 'local' && scope.kind === 'local') {
       return { key: 'local', database: 'investiq-local' };
     }
     if (
-      state.mode === 'oidc'
-      && scope.kind === 'account'
-      && /^account-[a-f0-9]{64}$/.test(scope.id)
+      state.mode === 'oidc' &&
+      scope.kind === 'account' &&
+      /^account-[a-f0-9]{64}$/.test(scope.id)
     ) {
       return { key: scope.id, database: `investiq-${scope.id}` };
     }
@@ -119,12 +110,12 @@ export class IndexedDbPersonalDataStore implements PersonalDataStore {
       current = this.resolveScope();
     } catch {
       throw new Error(
-        'Personal data access was interrupted because the authenticated account changed.'
+        'Personal data access was interrupted because the authenticated account changed.',
       );
     }
     if (current.key !== expected.key || current.database !== expected.database) {
       throw new Error(
-        'Personal data access was interrupted because the authenticated account changed.'
+        'Personal data access was interrupted because the authenticated account changed.',
       );
     }
   }
@@ -133,24 +124,20 @@ export class IndexedDbPersonalDataStore implements PersonalDataStore {
     db: IDBDatabase,
     store: string,
     mode: IDBTransactionMode,
-    operation: (transaction: IDBTransaction) => Promise<T>
+    operation: (transaction: IDBTransaction) => Promise<T>,
   ): Promise<T> {
     const transaction = db.transaction(store, mode);
     const completion = this.waitForTransaction(transaction);
-    return operation(transaction).then(result => completion.then(() => result));
+    return operation(transaction).then((result) => completion.then(() => result));
   }
 
-  private evictConnection(
-    database: string,
-    store: string,
-    db: IDBDatabase
-  ): Promise<void> {
+  private evictConnection(database: string, store: string, db: IDBDatabase): Promise<void> {
     const cacheKey = `${database}:${store}`;
     const opening = this.stores.get(cacheKey);
     if (!opening) {
       return Promise.resolve();
     }
-    return opening.then(cached => {
+    return opening.then((cached) => {
       if (cached === db && this.stores.get(cacheKey) === opening) {
         this.stores.delete(cacheKey);
       }
@@ -166,7 +153,20 @@ export class IndexedDbPersonalDataStore implements PersonalDataStore {
     if (typeof indexedDB === 'undefined') {
       return Promise.reject(new Error('IndexedDB is unavailable'));
     }
-    const opening = this.openDatabaseForStore(database, store);
+    const previousOpen = this.databaseOpenQueues.get(database) ?? Promise.resolve();
+    const opening = previousOpen
+      .catch(() => undefined)
+      .then(() => this.openDatabaseForStore(database, store));
+    const queueTail = opening.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.databaseOpenQueues.set(database, queueTail);
+    void queueTail.then(() => {
+      if (this.databaseOpenQueues.get(database) === queueTail) {
+        this.databaseOpenQueues.delete(database);
+      }
+    });
     this.stores.set(cacheKey, opening);
     void opening.catch(() => {
       if (this.stores.get(cacheKey) === opening) {
@@ -176,10 +176,7 @@ export class IndexedDbPersonalDataStore implements PersonalDataStore {
     return opening;
   }
 
-  private openDatabaseForStore(
-    database: string,
-    store: string
-  ): Promise<IDBDatabase> {
+  private openDatabaseForStore(database: string, store: string): Promise<IDBDatabase> {
     return new Promise((resolve, reject) => {
       const request = indexedDB.open(database);
       request.onupgradeneeded = () => this.createStoreIfNeeded(request.result, store);
@@ -197,13 +194,14 @@ export class IndexedDbPersonalDataStore implements PersonalDataStore {
         db.close();
         const upgrade = indexedDB.open(database, version);
         let blocked = false;
-        upgrade.onupgradeneeded = () =>
-          this.createStoreIfNeeded(upgrade.result, store);
+        upgrade.onupgradeneeded = () => this.createStoreIfNeeded(upgrade.result, store);
         upgrade.onerror = () =>
           reject(upgrade.error ?? new Error(`Could not upgrade IndexedDB database "${database}".`));
         upgrade.onblocked = () => {
           blocked = true;
-          reject(new Error(`IndexedDB upgrade for "${database}" is blocked by another open connection.`));
+          reject(
+            new Error(`IndexedDB upgrade for "${database}" is blocked by another open connection.`),
+          );
         };
         upgrade.onsuccess = () => {
           const upgradedDb = upgrade.result;
@@ -244,8 +242,7 @@ export class IndexedDbPersonalDataStore implements PersonalDataStore {
   private request<T>(request: IDBRequest<T>): Promise<T> {
     return new Promise((resolve, reject) => {
       request.onsuccess = () => resolve(request.result);
-      request.onerror = () =>
-        reject(request.error ?? new Error('IndexedDB request failed.'));
+      request.onerror = () => reject(request.error ?? new Error('IndexedDB request failed.'));
     });
   }
 
@@ -254,10 +251,8 @@ export class IndexedDbPersonalDataStore implements PersonalDataStore {
       transaction.addEventListener('complete', () => resolve(), { once: true });
       transaction.addEventListener(
         'abort',
-        () => reject(
-          transaction.error ?? new Error('IndexedDB transaction was aborted.')
-        ),
-        { once: true }
+        () => reject(transaction.error ?? new Error('IndexedDB transaction was aborted.')),
+        { once: true },
       );
     });
     void completion.catch(() => undefined);

@@ -4,19 +4,47 @@ import com.investiq.equities.model.ScannerFilters;
 import com.investiq.equities.model.ScannerResult;
 import com.investiq.equities.model.ScannerRow;
 import com.investiq.equities.service.EquityScannerService;
+import com.investiq.portfolio.model.PublishedEquityScannerCatalog;
+import com.investiq.portfolio.model.PublishedEquityScannerRows;
+import com.investiq.portfolio.repository.TursoResearchRepository;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 @Service
 public class ScannerPipelineService {
     private final EquityScannerService scannerService;
+    private final TursoResearchRepository researchRepository;
+
+    @Autowired
+    public ScannerPipelineService(
+        EquityScannerService scannerService,
+        TursoResearchRepository researchRepository
+    ) {
+        this.scannerService = scannerService;
+        this.researchRepository = researchRepository;
+    }
 
     public ScannerPipelineService(EquityScannerService scannerService) {
-        this.scannerService = scannerService;
+        this(scannerService, null);
+    }
+
+    public PublishedEquityScannerCatalog publishedCatalog() {
+        if (researchRepository == null) {
+            throw new IllegalStateException("The scanner research source is not configured.");
+        }
+        return researchRepository.findPublishedEquityScannerCatalog();
+    }
+
+    public PublishedEquityScannerRows publishedRows(List<String> instrumentKeys) {
+        if (researchRepository == null) {
+            throw new IllegalStateException("The scanner research source is not configured.");
+        }
+        return researchRepository.findPublishedEquityScannerRows(instrumentKeys);
     }
 
     public ScannerPipelineResponse run(

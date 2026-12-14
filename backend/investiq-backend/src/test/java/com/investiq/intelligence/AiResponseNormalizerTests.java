@@ -187,6 +187,80 @@ class AiResponseNormalizerTests {
             .hasMessageContaining("did not cover each holding exactly once");
     }
 
+    @Test
+    void equityThesisClampsConfidenceAndRecomputesDirectionalRiskReward() throws IOException {
+        var result = normalizer.normalizeEquityThesis("""
+            {
+              "symbol":"abc",
+              "stance":"BUY",
+              "confidence_score":0.92,
+              "time_horizon":"POSITIONAL_2_6W",
+              "entry_price":100,
+              "stop_loss":95,
+              "target_price":120,
+              "risk_reward_ratio":99,
+              "executive_thesis":"Grounded in the supplied snapshot.",
+              "bull_catalysts":["Positive technical trend"],
+              "bear_risks":["Fundamental coverage is limited"],
+              "data_gap_warnings":["Provider warning"]
+            }
+            """, new ObjectMapper().readTree("""
+                {
+                  "symbol":"ABC",
+                  "live_quote":{"last_price":100},
+                  "missing_data_caveats":["MACRO_ANCHORS_UNAVAILABLE",
+                    "FUNDAMENTALS_PENDING_OR_UNAVAILABLE"]
+                }
+                """));
+
+        assertThat(result.path("confidence_score").doubleValue()).isEqualTo(0.65);
+        assertThat(result.path("risk_reward_ratio").doubleValue()).isEqualTo(4.0);
+        assertThat(result.path("symbol").textValue()).isEqualTo("ABC");
+        var warnings = result.path("data_gap_warnings");
+        assertThat(warnings).hasSize(3);
+        assertThat(warnings.get(0).textValue()).isEqualTo("MACRO_ANCHORS_UNAVAILABLE");
+        assertThat(warnings.get(1).textValue())
+            .isEqualTo("FUNDAMENTALS_PENDING_OR_UNAVAILABLE");
+        assertThat(warnings.get(2).textValue()).isEqualTo("Provider warning");
+    }
+
+    @Test
+    void equityThesisRemovesInvalidPriceGeometryAndRejectsOtherSymbols() throws IOException {
+        var payload = new ObjectMapper().readTree("""
+            {"symbol":"ABC","live_quote":{"last_price":100},"missing_data_caveats":[]}
+            """);
+        var response = """
+            {
+              "symbol":"ABC",
+              "stance":"BUY",
+              "confidence_score":0.8,
+              "time_horizon":"SWING_1_5D",
+              "entry_price":100,
+              "stop_loss":101,
+              "target_price":99,
+              "executive_thesis":"Review the supplied snapshot.",
+              "bull_catalysts":[],
+              "bear_risks":[],
+              "data_gap_warnings":[]
+            }
+            """;
+
+        var normalized = normalizer.normalizeEquityThesis(response, payload);
+        assertThat(normalized.path("stop_loss").isNull()).isTrue();
+        assertThat(normalized.path("target_price").isNull()).isTrue();
+        var warnings = normalized.path("data_gap_warnings");
+        assertThat(warnings).hasSize(2);
+        assertThat(warnings.get(0).textValue())
+            .isEqualTo("INVALID_BULLISH_STOP_LOSS_REMOVED");
+        assertThat(warnings.get(1).textValue())
+            .isEqualTo("INVALID_BULLISH_TARGET_REMOVED");
+        assertThatThrownBy(() -> normalizer.normalizeEquityThesis(
+            response.replace("\"symbol\":\"ABC\"", "\"symbol\":\"XYZ\""),
+            payload
+        )).isInstanceOf(AiResponseException.class)
+            .hasMessageContaining("different stock symbol");
+    }
+
     private String fixture(String path) throws IOException {
         try (var input = new ClassPathResource(path).getInputStream()) {
             return new String(input.readAllBytes(), StandardCharsets.UTF_8);

@@ -79,3 +79,10 @@ export interface PortfolioThesisResponse {
     rationale: string;
   }[];
 }
+
+export type {
+  EquityThesis,
+  EquityThesisBatchRequest,
+  EquityThesisBatchResponse,
+  EquityThesisBatchResult
+} from '../../equities/model/equity-scanner.models';

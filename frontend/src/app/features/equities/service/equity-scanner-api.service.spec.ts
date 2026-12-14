@@ -26,6 +26,55 @@ describe('EquityScannerApiService', () => {
 
   afterEach(() => http.verify());
 
+  it('loads the read-only published catalog', async () => {
+    const result = firstValueFrom(service.publishedCatalog());
+    const request = http.expectOne(
+      `${environment.apiUrl}/api/v1/equities/scanner/snapshot/catalog`
+    );
+    expect(request.request.method).toBe('GET');
+    request.flush({
+      success: true,
+      data: {
+        status: 'AVAILABLE',
+        batchId: 'snapshot-1',
+        publishedAt: '2025-01-01T10:00:00Z',
+        totalSymbols: 1,
+        stats: {},
+        listings: [],
+        message: null
+      }
+    });
+
+    await expect(result).resolves.toMatchObject({
+      status: 'AVAILABLE',
+      batchId: 'snapshot-1'
+    });
+  });
+
+  it('loads only the explicitly selected published rows', async () => {
+    const result = firstValueFrom(service.publishedRows(['NSE_EQ|ABC']));
+    const request = http.expectOne(
+      `${environment.apiUrl}/api/v1/equities/scanner/snapshot/rows`
+    );
+    expect(request.request.method).toBe('POST');
+    expect(request.request.body).toEqual({ instrumentKeys: ['NSE_EQ|ABC'] });
+    request.flush({
+      success: true,
+      data: {
+        status: 'AVAILABLE',
+        batchId: 'snapshot-1',
+        rows: [],
+        message: null
+      }
+    });
+
+    await expect(result).resolves.toMatchObject({
+      status: 'AVAILABLE',
+      batchId: 'snapshot-1',
+      rows: []
+    });
+  });
+
   it('passes the personal watchlist into Stage 0 without supplying external data', async () => {
     const result = firstValueFrom(service.pipeline(['ABC', 'XYZ']));
     const request = http.expectOne(

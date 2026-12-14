@@ -1,34 +1,386 @@
+import { of } from 'rxjs';
 import { TestBed } from '@angular/core/testing';
 import { provideEffects } from '@ngrx/effects';
-import { provideStore } from '@ngrx/store';
+import { Store, provideStore } from '@ngrx/store';
 import { provideRouter } from '@angular/router';
 import { EquitiesComponent } from './equities.component';
 import { equityScannerReducer } from '../store/equity-scanner.reducer';
+import {
+  loadPublishedCatalogSuccess,
+  loadPublishedRowsSuccess,
+  runEquityThesisBatch,
+  runEquityThesisBatchSuccess,
+} from '../store/equity-scanner.actions';
 import { ResearchWorkspaceService } from '../../watchlists-cart/service/research-workspace.service';
+import { portfolioReducer } from '../../portfolio/store/portfolio.reducer';
+import { portfolioLoaded } from '../../portfolio/store/portfolio.actions';
+import { SettingsStorageService } from '../../settings/service/settings-storage.service';
+import { IntelligenceApiService } from '../../intelligence/service/intelligence-api.service';
+import {
+  EquityThesisBatchResult,
+  PublishedEquityScannerCatalog,
+  PublishedEquityScannerListing,
+  PublishedEquityScannerRow,
+} from '../model/equity-scanner.models';
+
+const listing = (ticker: string): PublishedEquityScannerListing => ({
+  ticker,
+  instrumentKey: `NSE_EQ|${ticker}`,
+  exchange: 'NSE',
+  sector: 'Technology',
+  isFno: false,
+});
+
+const baseRow = (
+  ticker: string,
+  fields: Partial<PublishedEquityScannerRow> = {},
+): PublishedEquityScannerRow => ({
+  ...listing(ticker),
+  price: 120,
+  dailyChangePct: 1.2,
+  oneMonthChangePct: 3.4,
+  threeMonthChangePct: 5.6,
+  relativeVolume: 1.4,
+  rsi14: 54,
+  positiveChecks: 5,
+  signalScore: 0.8,
+  recommendation: 'BUY',
+  horizon: '3–12M',
+  fundGrade: 'A',
+  piotroskiF: 6,
+  gateReason: 'JEV passed',
+  stage2Passed: true,
+  isLocked: false,
+  historyBars: 120,
+  updatedAt: '2025-01-01T10:00:00Z',
+  instrument: { name: `${ticker} Technologies` },
+  quote: { last_price: 120 },
+  features: { sma50: 110 },
+  fundamentals: {},
+  decision: { features: { rsi_14: 54 } },
+  enrichment: { source: 'published' },
+  macro: {},
+  macroFetchedAt: null,
+  ...fields,
+});
+
+const profile = {
+  id: '550e8400-e29b-41d4-a716-446655440000',
+  providerId: 'GEMINI' as const,
+  name: 'Research',
+  model: 'gemini-model',
+  baseUrl: '',
+};
+
+const settingsPreferences = {
+  getPreferences: vi.fn().mockResolvedValue({
+    inAppMarketExitAlertsEnabled: true,
+    emailAlertsEnabled: false,
+    whatsappAlertsEnabled: false,
+    brokerCredentialStorageConsent: false,
+    brokerProfiles: [],
+    aiProviderProfiles: [profile],
+    activeAiProviderProfileId: profile.id,
+  }),
+};
+
+const intelligenceApi = {
+  credentialStatus: vi.fn().mockReturnValue(
+    of({
+      configurationId: profile.id,
+      providerId: 'GEMINI',
+      configured: true,
+      credentialStorageAvailable: true,
+      expired: false,
+      expiresAt: null,
+    }),
+  ),
+  equityThesisBatch: vi.fn(),
+};
+
+const researchWorkspace = {
+  addScannerRows: vi.fn().mockResolvedValue({
+    items: [],
+    result: { added: 1, skipped: 0 },
+  }),
+};
+
+const catalog = (listings: PublishedEquityScannerListing[]): PublishedEquityScannerCatalog => ({
+  status: 'AVAILABLE',
+  batchId: 'snapshot-1',
+  publishedAt: '2025-01-01T10:00:00Z',
+  totalSymbols: listings.length,
+  stats: {},
+  listings,
+  message: null,
+});
+
+const publishRows = (
+  ...rows: PublishedEquityScannerRow[]
+): ReturnType<typeof loadPublishedRowsSuccess> =>
+  loadPublishedRowsSuccess({
+    response: {
+      status: 'AVAILABLE',
+      batchId: 'snapshot-1',
+      rows,
+      message: null,
+    },
+  });
 
 describe('EquitiesComponent', () => {
   beforeEach(async () => {
+    settingsPreferences.getPreferences.mockReset().mockResolvedValue({
+      inAppMarketExitAlertsEnabled: true,
+      emailAlertsEnabled: false,
+      whatsappAlertsEnabled: false,
+      brokerCredentialStorageConsent: false,
+      brokerProfiles: [],
+      aiProviderProfiles: [profile],
+      activeAiProviderProfileId: profile.id,
+    });
+    intelligenceApi.credentialStatus.mockReset().mockReturnValue(
+      of({
+        configurationId: profile.id,
+        providerId: 'GEMINI',
+        configured: true,
+        credentialStorageAvailable: true,
+        expired: false,
+        expiresAt: null,
+      }),
+    );
+    intelligenceApi.equityThesisBatch.mockReset();
+    researchWorkspace.addScannerRows.mockReset().mockResolvedValue({
+      items: [],
+      result: { added: 1, skipped: 0 },
+    });
+
     await TestBed.configureTestingModule({
       imports: [EquitiesComponent],
       providers: [
-        provideStore({ equityScanner: equityScannerReducer }),
+        provideStore({
+          equityScanner: equityScannerReducer,
+          portfolio: portfolioReducer,
+        }),
         provideEffects([]),
         provideRouter([]),
-        {
-          provide: ResearchWorkspaceService,
-          useValue: {
-            addScannerSymbols: vi.fn(),
-            addScannerRows: vi.fn()
-          }
-        }
-      ]
+        { provide: ResearchWorkspaceService, useValue: researchWorkspace },
+        { provide: SettingsStorageService, useValue: settingsPreferences },
+        { provide: IntelligenceApiService, useValue: intelligenceApi },
+      ],
     }).compileComponents();
   });
 
-  it('renders the scanner shell and empty state', () => {
+  it('defaults to portfolio holdings and loads only the nine matched listings', async () => {
     const fixture = TestBed.createComponent(EquitiesComponent);
     fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).toContain('Equity Scanner');
-    expect(fixture.nativeElement.textContent).toContain('No scanner results');
+    const component = fixture.componentInstance;
+    const store = TestBed.inject(Store);
+    const dispatch = vi.spyOn(store, 'dispatch');
+    dispatch.mockClear();
+    const nineListings = Array.from({ length: 9 }, (_, index) => listing(`STOCK${index + 1}`));
+
+    store.dispatch(
+      portfolioLoaded({
+        holdings: nineListings.map((item) => ({
+          symbol: item.ticker,
+          exchange: item.exchange,
+          instrumentKey: item.instrumentKey,
+          quantity: 1,
+          averageCost: 100,
+          marketPrice: 110,
+        })),
+      }),
+    );
+    store.dispatch(loadPublishedCatalogSuccess({ catalog: catalog(nineListings) }));
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(component.universe()).toBe('portfolio');
+    expect(component.activeInstrumentKeys()).toEqual(
+      nineListings.map((item) => item.instrumentKey),
+    );
+    expect(component.activeInstrumentKeys()).toHaveLength(9);
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: '[Equity Scanner] Load Published Rows',
+        instrumentKeys: nineListings.map((item) => item.instrumentKey),
+      }),
+    );
+  });
+
+  it('renders the five source-derived stages without automatically running AI', async () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    const store = TestBed.inject(Store);
+    const rows = [baseRow('READY'), baseRow('REJECTED', { stage2Passed: false, decision: {} })];
+    component.selectUniverse('all');
+    store.dispatch(loadPublishedCatalogSuccess({ catalog: catalog(rows) }));
+    fixture.detectChanges();
+    store.dispatch(publishRows(...rows));
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(component.stageSummary().map((stage) => stage.name)).toEqual([
+      'Universe',
+      'Live Pulse',
+      'Technical Screen',
+      'Enrichment',
+      'AI Thesis',
+    ]);
+    expect(component.stageSummary()[1].count).toBe(2);
+    expect(component.stageSummary()[2].count).toBe(1);
+    expect(intelligenceApi.equityThesisBatch).not.toHaveBeenCalled();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('High-Volume Breakouts');
+  });
+
+  it('applies the source-equivalent quick-filter predicates', () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    const store = TestBed.inject(Store);
+    const rows = [
+      baseRow('STRONG', { recommendation: 'STRONG BUY' }),
+      baseRow('BUY', { recommendation: 'BUY', relativeVolume: 1.5 }),
+      baseRow('REJECTED', { stage2Passed: false, recommendation: 'BUY', relativeVolume: 2 }),
+      baseRow('COMPOUNDER', { horizon: '3Y+', piotroskiF: 7, recommendation: 'WATCH' }),
+    ];
+    store.dispatch(publishRows(...rows));
+
+    expect(component.quickFilteredRows().map((row) => row.ticker)).toEqual([
+      'STRONG',
+      'BUY',
+      'COMPOUNDER',
+    ]);
+    component.setQuickFilter('ready-ai');
+    expect(component.quickFilteredRows().map((row) => row.ticker)).toEqual(['STRONG', 'BUY']);
+    component.setQuickFilter('volume');
+    expect(component.quickFilteredRows().map((row) => row.ticker)).toEqual(['BUY']);
+    component.setQuickFilter('compounders');
+    expect(component.quickFilteredRows().map((row) => row.ticker)).toEqual(['COMPOUNDER']);
+  });
+
+  it('sorts source verdicts, filters columns, and paginates results', () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    const rows = [
+      baseRow('BUY', { recommendation: 'BUY' }),
+      baseRow('STRONG', { recommendation: 'STRONG BUY' }),
+      baseRow('WATCH', { recommendation: 'WATCH' }),
+    ];
+    TestBed.inject(Store).dispatch(publishRows(...rows));
+
+    expect(component.filteredRows().map((row) => row.ticker)).toEqual(['STRONG', 'BUY', 'WATCH']);
+    component.setColumnFilter('priceMax', '100');
+    expect(component.filteredRows()).toHaveLength(0);
+    component.setColumnFilter('priceMax', '125');
+    expect(component.filteredRows()).toHaveLength(3);
+    component.setPageSize('10');
+    expect(component.pageRows()).toHaveLength(3);
+    component.setQuickFilter('ready-ai');
+    component.setColumnFilter('exchange', 'BSE');
+    component.clearFilters();
+    expect(component.quickFilter()).toBe('passed');
+    expect(component.columnFilters().exchange).toBe('');
+    expect(component.page()).toBe(1);
+  });
+
+  it('allows Stage 4 only for selected Stage 2 rows with technical features', () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    const passed = baseRow('PASSED');
+    const rejected = baseRow('REJECTED', { stage2Passed: false });
+    const noFeatures = baseRow('NOFEATURES', { features: {}, decision: {} });
+    TestBed.inject(Store).dispatch(publishRows(passed, rejected, noFeatures));
+    component.setRowSelected(passed, true);
+    component.setRowSelected(rejected, true);
+    component.setRowSelected(noFeatures, true);
+
+    expect(component.eligibleSelectedRows()).toEqual([passed]);
+  });
+
+  it('dispatches the per-equity Stage 4 request using the saved Gemini profile', async () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const component = fixture.componentInstance;
+    await vi.waitFor(() => expect(component.aiCredentialReady()).toBe(true));
+    const store = TestBed.inject(Store);
+    const dispatch = vi.spyOn(store, 'dispatch');
+    dispatch.mockClear();
+    const row = baseRow('ABC');
+    store.dispatch(publishRows(row));
+    component.setRowSelected(row, true);
+    component.runStageFour();
+
+    expect(dispatch).toHaveBeenCalledWith(
+      runEquityThesisBatch({
+        request: {
+          instrumentKeys: [row.instrumentKey],
+          requestedInstrumentKeys: [row.instrumentKey],
+          configurationId: profile.id,
+          providerId: 'GEMINI',
+          model: profile.model,
+        },
+      }),
+    );
+  });
+
+  it('adds selected filtered research rows to the existing Cart', async () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    const row = baseRow('ABC');
+    TestBed.inject(Store).dispatch(publishRows(row));
+    component.setRowSelected(row, true);
+
+    await component.addSelectedToCart();
+
+    expect(researchWorkspace.addScannerRows).toHaveBeenCalledOnce();
+    expect(researchWorkspace.addScannerRows.mock.calls[0][0]).toHaveLength(1);
+    expect(researchWorkspace.addScannerRows.mock.calls[0][0][0].ticker).toBe('ABC');
+  });
+
+  it('adds only high-confidence buy theses with their result context to Cart', async () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    const row = baseRow('ABC');
+    const thesis = {
+      symbol: 'ABC',
+      stance: 'STRONG_BUY' as const,
+      confidence_score: 0.9,
+      time_horizon: 'SWING_1_5D' as const,
+      entry_price: 120,
+      stop_loss: 115,
+      target_price: 135,
+      risk_reward_ratio: 3,
+      executive_thesis: 'Source-aligned thesis',
+      bull_catalysts: [],
+      bear_risks: [],
+      data_gap_warnings: [],
+    };
+    const response: EquityThesisBatchResult = {
+      instrumentKey: row.instrumentKey,
+      cacheSource: 'LIVE_LLM',
+      createdAt: '2025-01-01T10:00:00Z',
+      cacheWarning: null,
+      thesis,
+    };
+    TestBed.inject(Store).dispatch(publishRows(row));
+    TestBed.inject(Store).dispatch(
+      runEquityThesisBatchSuccess({
+        response: { results: [response], failures: [], total: 1, completed: 1 },
+      }),
+    );
+
+    await component.addHighConfidenceToCart();
+
+    const cartRows = researchWorkspace.addScannerRows.mock.calls[0][0];
+    expect(cartRows).toHaveLength(1);
+    expect(cartRows[0].equityThesis).toEqual(thesis);
+    expect(cartRows[0].recommendation).toBe('STRONG_BUY');
   });
 });

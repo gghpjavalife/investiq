@@ -2,7 +2,15 @@ import { HttpClient } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { map, Observable } from 'rxjs';
 import { environment } from '../../../../environments/environment';
-import { ScannerFilters, ScannerRow, ScannerResult, ScannerPipelineResponse } from '../model/equity-scanner.models';
+import {
+  PublishedEquityScannerCatalog,
+  PublishedEquityScannerRow,
+  PublishedEquityScannerRowsResponse,
+  ScannerFilters,
+  ScannerPipelineResponse,
+  ScannerResult,
+  ScannerRow,
+} from '../model/equity-scanner.models';
 
 interface ApiEnvelope<T> {
   success: true;
@@ -13,13 +21,30 @@ interface ApiEnvelope<T> {
 export class EquityScannerApiService {
   private readonly http = inject(HttpClient);
 
+  publishedCatalog(): Observable<PublishedEquityScannerCatalog> {
+    return this.http
+      .get<ApiEnvelope<PublishedEquityScannerCatalog>>(
+        `${environment.apiUrl}/api/v1/equities/scanner/snapshot/catalog`,
+      )
+      .pipe(map((response) => response.data));
+  }
+
+  publishedRows(instrumentKeys: string[]): Observable<PublishedEquityScannerRowsResponse> {
+    return this.http
+      .post<ApiEnvelope<PublishedEquityScannerRowsResponse>>(
+        `${environment.apiUrl}/api/v1/equities/scanner/snapshot/rows`,
+        { instrumentKeys },
+      )
+      .pipe(map((response) => response.data));
+  }
+
   scan(filters: ScannerFilters, rows: ScannerRow[]): Observable<ScannerResult[]> {
     return this.http
       .post<ApiEnvelope<{ results: ScannerResult[] }>>(
         `${environment.apiUrl}/api/v1/equities/scanner/results`,
-        { filters, rows }
+        { filters, rows },
       )
-      .pipe(map(response => response.data.results));
+      .pipe(map((response) => response.data.results));
   }
 
   pipeline(symbols: string[]): Observable<ScannerPipelineResponse> {
@@ -27,7 +52,7 @@ export class EquityScannerApiService {
       .post<ApiEnvelope<ScannerPipelineResponse>>(
         `${environment.apiUrl}/api/v1/equities/scanner/pipeline`,
         {
-          universe: symbols.map(ticker => ({
+          universe: symbols.map((ticker) => ({
             ticker,
             instrumentKey: ticker,
             recommendation: 'NOT RATED',
@@ -39,15 +64,15 @@ export class EquityScannerApiService {
             sma50: null,
             positiveSignals: null,
             signalScore: null,
-            passesFilters: true
+            passesFilters: true,
           })),
           quotes: {},
           features: {},
           fundamentals: {},
           enrichment: {},
-          theses: {}
-        }
+          theses: {},
+        },
       )
-      .pipe(map(response => response.data));
+      .pipe(map((response) => response.data));
   }
 }

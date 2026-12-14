@@ -2,6 +2,7 @@ package com.investiq.equities.controller;
 
 import com.investiq.equities.dto.ScannerRequest;
 import com.investiq.equities.dto.ScannerPipelineRequest;
+import com.investiq.equities.dto.ScannerSnapshotRowsRequest;
 import com.investiq.equities.dto.ScannerResponse;
 import com.investiq.equities.pipeline.ScannerPipelineResponse;
 import com.investiq.equities.pipeline.ScannerPipelineService;
@@ -9,9 +10,12 @@ import com.investiq.equities.model.ScannerFilters;
 import com.investiq.equities.model.ScannerResult;
 import com.investiq.equities.model.ScannerRow;
 import com.investiq.equities.service.EquityScannerService;
+import com.investiq.portfolio.model.PublishedEquityScannerCatalog;
+import com.investiq.portfolio.model.PublishedEquityScannerRows;
 import com.investiq.shared.dto.ApiResponse;
 import jakarta.validation.Valid;
 import java.util.List;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -29,6 +33,20 @@ public class EquityScannerController {
     ) {
         this.scannerService = scannerService;
         this.pipelineService = pipelineService;
+    }
+
+    @GetMapping("/snapshot/catalog")
+    public ApiResponse<PublishedEquityScannerCatalog> publishedCatalog() {
+        return ApiResponse.success(pipelineService.publishedCatalog());
+    }
+
+    @PostMapping("/snapshot/rows")
+    public ApiResponse<PublishedEquityScannerRows> publishedRows(
+        @Valid @RequestBody ScannerSnapshotRowsRequest request
+    ) {
+        return ApiResponse.success(
+            pipelineService.publishedRows(request.instrumentKeys())
+        );
     }
 
     @PostMapping("/results")

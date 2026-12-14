@@ -506,13 +506,43 @@ Reference details to preserve during later work:
   market-regime notices, missing-data warnings, selected-stock options/news/
   analyst details, AI thesis actions, and a high-confidence shortlist with
   cart selection.
-- **Angular current:** `/equities` has a scanner action, Stage 0–4 action,
-  basic stage status, a results table, and Watchlist/Add to cart controls.
-- **Gaps:** The Python universe and filter controls, configurable gates,
-  table presets/column filters/pagination, detailed row enrichment, progress
-  and failure states, and shortlist actions are not all represented by the
-  current Angular view. Exact labels, ordering, table columns, and responsive
-  behavior require side-by-side validation.
+- **Angular current:** `/equities` defaults to holdings in the existing
+  account-scoped Portfolio state and requests only matching published scanner
+  rows. If no holdings match, it shows an explicit empty state rather than
+  loading the full catalog. All NSE+BSE, NSE, BSE, individual-stock, and
+  choose-universe options are available on request. The results workspace
+  presents five source-derived stages, the four Python quick-filter predicates
+  (All Passed, Ready for AI, High-Volume Breakouts, Long-Term Compounders),
+  expandable column filters with Clear Filters, signal sorting, page
+  selection, pagination, copy/CSV export, and existing Cart integration. The
+  table includes exchange/F&O badges, verdict, horizon, technical score,
+  fundamental grade, price, 1D/1M/3M returns, relative volume, RSI, and JEV
+  gate information. Stage 4 remains explicitly user-triggered, per-equity,
+  and restricted to selected rows passing Stage 2 with technical features.
+  Published Piotroski values feed the Long-Term Compounders predicate.
+  Individual Stage 4 failures and confidence-ranked thesis results are
+  retained; only HIGH-confidence BUY / STRONG_BUY results can be added through
+  the existing account-scoped Cart. `/explore/mutual-funds` continues to use
+  the shared Coming Soon view; standalone `/mutual-funds` remains.
+- **Remaining gaps:** InvestIQ consumes only the existing published snapshot;
+  it does not recreate Python's live market-data acquisition, manual
+  history-sync, configurable Stage 2 gates, provider/cache progress, detailed
+  option/news/analyst enrichment, or cancellation controls. Source stage
+  counts are limited to fields present in the published snapshot. Python and
+  InvestIQ have not been compared side-by-side using authoritative Explore
+  screenshots, and no live broker, Turso write, or AI inference was performed
+  for passive loading.
+- **Local persistence readiness:** Concurrent first-use object-store creation
+  for Portfolio, Settings, Cart, and watchlists is now serialized per
+  authenticated IndexedDB database. Account-scoped storage remains separate;
+  focused regression coverage exercises simultaneous reads on a new database.
+- **Rendered evidence:** A Chromium Playwright workflow verified the empty
+  Portfolio default, explicit NSE row loading, quick/column filters, and
+  horizontal scrolling at 1440×900 and 390×844. Captures are saved under
+  `frontend/test-results/` from a mocked loopback catalog/row fixture; they
+  demonstrate the actual Angular rendering but are not Python-reference
+  images or proof of data parity. The test reported one pass; the runner then
+  remained active during test-server teardown and was stopped.
 - **Status:** PARTIAL.
 
 ### Explore — Debts and F&O
