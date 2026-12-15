@@ -208,6 +208,22 @@ describe('EquitiesComponent', () => {
     );
   });
 
+  it('filters published listings whose sector is missing without throwing', () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    const unclassified = { ...listing('RELIANCE'), sector: null };
+    TestBed.inject(Store).dispatch(loadPublishedCatalogSuccess({
+      catalog: catalog([unclassified]),
+    }));
+    component.selectUniverse('individual');
+    component.searchText.set('REL');
+
+    expect(component.filteredListings()).toEqual([unclassified]);
+    component.searchText.set('unknown sector');
+    expect(component.filteredListings()).toEqual([]);
+  });
+
   it('renders the five source-derived stages without automatically running AI', async () => {
     const fixture = TestBed.createComponent(EquitiesComponent);
     fixture.detectChanges();
@@ -243,6 +259,13 @@ describe('EquitiesComponent', () => {
       baseRow('STRONG', { recommendation: 'STRONG BUY' }),
       baseRow('BUY', { recommendation: 'BUY', relativeVolume: 1.5 }),
       baseRow('REJECTED', { stage2Passed: false, recommendation: 'BUY', relativeVolume: 2 }),
+      baseRow('JEV_REJECTED', {
+        stage2Passed: true,
+        recommendation: 'REJECTED',
+        horizon: 'REJECT',
+        positiveChecks: 6,
+        relativeVolume: 2,
+      }),
       baseRow('COMPOUNDER', { horizon: '3Y+', piotroskiF: 7, recommendation: 'WATCH' }),
     ];
     store.dispatch(publishRows(...rows));
@@ -290,12 +313,18 @@ describe('EquitiesComponent', () => {
     const fixture = TestBed.createComponent(EquitiesComponent);
     fixture.detectChanges();
     const component = fixture.componentInstance;
-    const passed = baseRow('PASSED');
+    const passed = baseRow('PASSED', { decision: { passed: true } });
     const rejected = baseRow('REJECTED', { stage2Passed: false });
+    const jevRejected = baseRow('JEV_REJECTED', {
+      recommendation: 'REJECTED',
+      horizon: 'REJECT',
+      positiveChecks: 6,
+    });
     const noFeatures = baseRow('NOFEATURES', { features: {}, decision: {} });
-    TestBed.inject(Store).dispatch(publishRows(passed, rejected, noFeatures));
+    TestBed.inject(Store).dispatch(publishRows(passed, rejected, jevRejected, noFeatures));
     component.setRowSelected(passed, true);
     component.setRowSelected(rejected, true);
+    component.setRowSelected(jevRejected, true);
     component.setRowSelected(noFeatures, true);
 
     expect(component.eligibleSelectedRows()).toEqual([passed]);

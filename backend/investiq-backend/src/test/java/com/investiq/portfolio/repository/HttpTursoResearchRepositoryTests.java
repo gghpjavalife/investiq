@@ -314,21 +314,42 @@ class HttpTursoResearchRepositoryTests {
             List.of("instrument_key", "ticker", "exchange", "sector", "is_fno"),
             List.of(List.of("NSE_EQ|ABC", "ABC", "NSE", "Industrials", 1))
         ));
-        String payload = mapper.writeValueAsString(Map.of(
-            "instrument", Map.of("instrument_key", "NSE_EQ|ABC", "symbol", "ABC"),
-            "quote", Map.of(
+        var payloadNode = mapper.createObjectNode();
+        payloadNode.set(
+            "instrument",
+            mapper.valueToTree(Map.of("instrument_key", "NSE_EQ|ABC", "symbol", "ABC"))
+        );
+        payloadNode.set(
+            "quote",
+            mapper.valueToTree(Map.of(
                 "instrument_key", "NSE_EQ|ABC",
                 "last_price", 100.0,
                 "timestamp", "2026-12-14T09:00:00+05:30",
                 "is_circuit_locked", false
-            ),
-            "features", Map.of("rvol_20", 1.2, "rsi_14", 56.0, "sma_50", 90.0),
-            "decision", Map.of("passed", true, "score", 15),
-            "fundamentals", Map.of("piotroski_f_score", 7, "altman_z_score", 3.2),
-            "macro", Map.of("^NSEI", Map.of("close", 24_000.0)),
-            "macro_fetched_at", "2026-12-14T08:55:00+05:30",
-            "gate_why_reason", "All Gates Passed"
-        ));
+            ))
+        );
+        var featureNode = payloadNode.putObject("features");
+        featureNode.put("rvol_20", 1.2);
+        featureNode.put("rsi_14", 56.0);
+        featureNode.put("sma_50", 90.0);
+        featureNode.put("return_1d_pct", 1.25);
+        featureNode.put("return_1m_pct", 2.5);
+        featureNode.put("return_3m_pct", 7.5);
+        payloadNode.set(
+            "decision",
+            mapper.valueToTree(Map.of(
+                "passed", true,
+                "score", 15,
+                "gate_why_reason", "All Gates Passed"
+            ))
+        );
+        payloadNode.set(
+            "fundamentals",
+            mapper.valueToTree(Map.of("piotroski_f_score", 7, "altman_z_score", 3.2))
+        );
+        payloadNode.set("macro", mapper.valueToTree(Map.of("^NSEI", Map.of("close", 24_000.0))));
+        payloadNode.put("macro_fetched_at", "2026-12-14T08:55:00+05:30");
+        String payload = mapper.writeValueAsString(payloadNode);
         HttpResponse<String> rowResponse = httpResponse(tursoResult(
             List.of(
                 "instrument_key", "ticker", "exchange", "sector", "is_fno", "ltp",
@@ -337,10 +358,10 @@ class HttpTursoResearchRepositoryTests {
                 "positive_checks", "horizon_tag", "return_1d_pct", "return_1m_pct",
                 "return_3m_pct", "is_locked", "row_payload_json", "updated_at"
             ),
-            List.of(List.of(
-                "NSE_EQ|ABC", "ABC", "NSE", "Industrials", 1, 100.0, 1.25, 0.1,
+            List.of(java.util.Arrays.asList(
+                "NSE_EQ|ABC", "ABC", "NSE", "Industrials", 1, 100.0, null, 0.1,
                 100_000.0, 80_000.0, 25.0, 50.0, 7.0, 3.2, 4.0, 15,
-                "SHORT + LONG", 1.25, 2.5, 7.5, 0, payload, "2026-12-14T09:00:00+05:30"
+                "SHORT + LONG", null, null, null, 0, payload, "2026-12-14T09:00:00+05:30"
             ))
         ));
         when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
@@ -369,6 +390,10 @@ class HttpTursoResearchRepositoryTests {
         assertThat(publishedRows.rows().getFirst().stage2Passed()).isTrue();
         assertThat(publishedRows.rows().getFirst().relativeVolume()).isEqualTo(1.2);
         assertThat(publishedRows.rows().getFirst().piotroskiF()).isEqualTo(7.0);
+        assertThat(publishedRows.rows().getFirst().gateReason()).isEqualTo("All Gates Passed");
+        assertThat(publishedRows.rows().getFirst().dailyChangePct()).isEqualTo(1.25);
+        assertThat(publishedRows.rows().getFirst().oneMonthChangePct()).isEqualTo(2.5);
+        assertThat(publishedRows.rows().getFirst().threeMonthChangePct()).isEqualTo(7.5);
         assertThat(publishedRows.rows().getFirst().macroFetchedAt())
             .isEqualTo("2026-12-14T08:55:00+05:30");
     }

@@ -655,8 +655,13 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
             ? passed && (features.isObject() && !features.isEmpty()
                 || decisionFeatures.isObject() && !decisionFeatures.isEmpty())
             : null;
-        BigDecimal dailyChange = preferredDecimal(row, "change_pct", "return_1d_pct");
+        BigDecimal dailyChange = scannerDailyChange(row, quote, features);
+        BigDecimal oneMonthChange = scannerReturn(row, payload, features, "return_1m_pct");
+        BigDecimal threeMonthChange = scannerReturn(row, payload, features, "return_3m_pct");
         String gateReason = payload.path("gate_why_reason").asText("");
+        if (gateReason.isBlank()) {
+            gateReason = decision.path("gate_why_reason").asText("");
+        }
         if (gateReason.isBlank()) {
             gateReason = "Research unavailable";
         }
@@ -668,8 +673,8 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
             booleanValue(row, "is_fno"),
             doubleValue(row.get("ltp")),
             dailyChange == null ? null : dailyChange.doubleValue(),
-            doubleValue(row.get("return_1m_pct")),
-            doubleValue(row.get("return_3m_pct")),
+            oneMonthChange == null ? null : oneMonthChange.doubleValue(),
+            threeMonthChange == null ? null : threeMonthChange.doubleValue(),
             relativeVolume,
             doubleValue(features.get("rsi_14")),
             positiveChecks,
@@ -694,6 +699,53 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
                 ? objectMapper.convertValue(payload.get("macro_fetched_at"), Object.class)
                 : null
         );
+    }
+
+    private BigDecimal scannerDailyChange(
+        JsonNode row,
+        JsonNode quote,
+        JsonNode features
+    ) {
+        BigDecimal dailyChange = decimal(features, "return_1d_pct");
+        if (dailyChange == null) {
+            dailyChange = decimal(row, "return_1d_pct");
+        }
+        BigDecimal quoteChange = decimal(quote, "change_pct");
+        if (quoteChange == null) {
+            quoteChange = decimal(row, "change_pct");
+        }
+        if (quoteChange != null && quoteChange.signum() != 0) {
+            return quoteChange;
+        }
+        if (dailyChange != null) {
+            return dailyChange;
+        }
+
+        BigDecimal previousClose = decimal(quote, "close");
+        BigDecimal currentPrice = decimal(features, "last_price");
+        if (currentPrice == null) {
+            currentPrice = decimal(quote, "last_price");
+        }
+        if (previousClose == null || previousClose.signum() <= 0
+            || currentPrice == null || currentPrice.signum() <= 0) {
+            return null;
+        }
+        return currentPrice.subtract(previousClose)
+            .multiply(BigDecimal.valueOf(100))
+            .divide(previousClose, 8, RoundingMode.HALF_UP);
+    }
+
+    private BigDecimal scannerReturn(
+        JsonNode row,
+        JsonNode payload,
+        JsonNode features,
+        String field
+    ) {
+        BigDecimal value = decimal(features, field);
+        if (value == null) {
+            value = decimal(payload, field);
+        }
+        return value == null ? decimal(row, field) : value;
     }
 
     private JsonNode parseObject(String raw) {

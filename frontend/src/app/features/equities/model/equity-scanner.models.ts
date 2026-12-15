@@ -46,7 +46,7 @@ export interface PublishedEquityScannerListing {
   ticker: string;
   instrumentKey: string;
   exchange: string;
-  sector: string;
+  sector: string | null;
   isFno: boolean | null;
 }
 
@@ -64,7 +64,7 @@ export interface PublishedEquityScannerRow {
   ticker: string;
   instrumentKey: string;
   exchange: string;
-  sector: string;
+  sector: string | null;
   isFno: boolean | null;
   price: number | null;
   dailyChangePct: number | null;

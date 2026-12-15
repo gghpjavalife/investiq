@@ -1,0 +1,140 @@
+{
+  "planHash": "f57b2f7a686b4b36a15138bfc52a9f0e5c79205a3b88db29c3297ecea37d022c",
+  "phase": "standalone",
+  "recordedAtUtc": "2026-12-13T16:35:35.2845499Z",
+  "retryCount": 0,
+  "resetBaseline": false,
+  "complete": true,
+  "result": {
+    "setupSucceeded": true,
+    "setupDurationMs": 0,
+    "setupFailureOutput": null,
+    "assertions": [
+      {
+        "name": "production-build",
+        "kind": "process",
+        "verificationMethod": "exit-code",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": 0,
+        "outputSample": "npm warn Unknown env config \u0022scripts-prepend-node-path\u0022. This will stop working in the next major version of npm. See \u0060npm help npmrc\u0060 for supported config options.\r\n\r\n\u003E investiq@0.0.0 build\r\n\u003E ng build\r\n\r\n\u003E Building...\r\n\u221A Building...\r\nInitial chunk files | Names                  |  Raw size | Estimated transfer size\r\nmain-BVL6ZUJ2.js    | main                   | 469.99 kB |               119.64 kB\r\nstyles-MKJ6OREN.css | styles                 |  16.50 kB |                 3.63 kB\r\n\r\n                    | Initial total          | 486.49 kB |               123.28 kB\r\n\r\nLazy chunk files    | Names                  |  Raw size | Estimated transfer size\r\nchunk-BGKGzdZY.js   | dashboard-routes       |  83.90 kB |                18.85 kB\r\nchunk-BruVMMdD.js   | settings-routes        |  55.41 kB |                12.92 kB\r\nchunk-BaB0e6G-.js   | -                      |  46.36 kB |                 9.92 kB\r\nchunk-Cz3v6Rsw.js   | -                      |  43.85 kB |                 9.50 kB\r\nchunk-D3Nlhvuz.js   | watchlists-cart-routes |  12.43 kB |                 3.89 kB\r\nchunk-NavoXXmP.js   | mutual-funds-routes    |  11.31 kB |                 3.54 kB\r\nchunk-DQ9z3Nhy.js   | notifications-routes   |   9.87 kB |                 3.25 kB\r\nchunk-C7k50qP0.js   | intelligence-routes    |   9.60 kB |                 3.00 kB\r\nchunk-CTBg1Hg2.js   | market-data-routes     |   9.42 kB |                 2.95 kB\r\nchunk-D19O4Ypa.js   | equities-routes        |   8.85 kB |                 2.67 kB\r\nchunk-VouESUti.js   | -                      |   7.79 kB |                 1.59 kB\r\nchunk-Cdpl1s_A.js   | brokers-routes         |   7.27 kB |                 2.56 kB\r\nchunk-CQak8BQn.js   | portfolio-routes       |   5.33 kB |                 1.69 kB\r\nchunk-DnJlAXqH.js   | risk-routes            |   3.59 kB |                 1.43 kB\r\nchunk-BmZODbWQ.js   | trading-routes         |   3.02 kB |                 1.30 kB\r\n...and 4 more lazy chunks files. Use \u0022--verbose\u0022 to show all the files.\r\n\r\nApplication bundle generation complete. [3.604 seconds] - 2026-12-13T16:35:16.248Z\r\n\r\n\u001B[33m\u25B2 \u001B[43;33m[\u001B[43;30mWARNING\u001B[43;33m]\u001B[0m \u001B[1msrc/app/features/dashboard/view/dashboard.component.scss exceeded maximum budget. Budget 4.00 kB was not met by 3.95 kB with a total of 7.95 kB.\u001B[0m\r\n\r\n\r\n\u001B[33m\u25B2 \u001B[43;33m[\u001B[43;30mWARNING\u001B[43;33m]\u001B[0m \u001B[1msrc/app/features/settings/view/settings.component.scss exceeded maximum budget. Budget 4.00 kB was not met by 2.37 kB with a total of 6.37 kB.\u001B[0m\r\n\r\n\r\nOutput location: C:\\Projects\\investiq\\frontend\\dist\\investiq\r\n\r\n",
+        "durationMs": 5366
+      },
+      {
+        "name": "tests-pass",
+        "kind": "process",
+        "verificationMethod": "test-results",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": 0,
+        "outputSample": "npm warn Unknown env config \u0022scripts-prepend-node-path\u0022. This will stop working in the next major version of npm. See \u0060npm help npmrc\u0060 for supported config options.\r\n\r\n\u003E investiq@0.0.0 test\r\n\u003E ng test --watch=false\r\n\r\n\u003E Building...\r\n\u221A Building...\r\nApplication bundle generation complete. [3.927 seconds] - 2026-12-13T16:35:21.993Z\r\n\r\n\r\n\u001B[1m\u001B[30m\u001B[46m RUN \u001B[49m\u001B[39m\u001B[22m \u001B[36mv5.1.2 \u001B[39m\u001B[90mC:/Projects/investiq/frontend\u001B[39m\r\n\r\n\r\n\u001B[2m Test Files \u001B[22m \u001B[1m\u001B[32m30 passed\u001B[39m\u001B[22m\u001B[90m (30)\u001B[39m\r\n\u001B[2m      Tests \u001B[22m \u001B[1m\u001B[32m157 passed\u001B[39m\u001B[22m\u001B[90m (157)\u001B[39m\r\n\u001B[2m   Start at \u001B[22m 22:05:22\r\n\u001B[2m   Duration \u001B[22m 7.32s\u001B[2m (environment 74%, setup 13%, import 7%, tests 6%)\u001B[22m\r\n\r\n",
+        "durationMs": 13419,
+        "testResults": {
+          "testFramework": "vitest",
+          "runnerDetectedFrom": "package_json",
+          "testsTotal": 157,
+          "testsPassed": 157,
+          "testsFailed": 0,
+          "testsSkipped": 0,
+          "parseFailed": false
+        }
+      },
+      {
+        "name": "frontend-home-200",
+        "kind": "http-probe",
+        "verificationMethod": "http-status",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": null,
+        "outputSample": "HTTP 200\n\u003C!doctype html\u003E\r\n\u003Chtml lang=\u0022en\u0022\u003E\r\n\u003Chead\u003E\n  \u003Cscript type=\u0022module\u0022 src=\u0022/@vite/client\u0022\u003E\u003C/script\u003E\n\r\n  \u003Cmeta charset=\u0022utf-8\u0022\u003E\r\n  \u003Ctitle\u003EGGHP | Governed Portfolio Companion\u003C/title\u003E\r\n  \u003Cbase href=\u0022/\u0022\u003E\r\n  \u003Cmeta name=\u0022viewport\u0022 content=\u0022width=device-width, initial-scale=1\u0022\u003E\r\n  \u003Clink rel=\u0022icon\u0022 type=\u0022image/x-icon\u0022 href=\u0022favicon.ico\u0022\u003E\r\n\u003Clink rel=\u0022stylesheet\u0022 href=\u0022styles.css\u0022\u003E\u003C/head\u003E\r\n\u003Cbody\u003E\r\n  \u003Capp-root\u003E\u003C/app-root\u003E\r\n\u003Cscript src=\u0022main.js\u0022 type=\u0022module\u0022\u003E\u003C/script\u003E\u003C/body\u003E\r\n\u003C/html\u003E\r\n\n--- server output ---\nnpm warn Unknown env config \u0022scripts-prepend-node-path\u0022. This will stop working in the next major version of npm. See \u0060npm help npmrc\u0060 for supported config options.\r\n\r\n\u003E investiq@0.0.0 start\r\n\u003E ng serve --host 127.0.0.1 --port 4202\r\n\r\n\u003E Building...\r\n\u221A Building...\r\nInitial chunk files | Names                  |  Raw size\r\nmain.js             | main                   | 111.05 kB | \r\nstyles.css          | styles                 |  19.56 kB | \r\nchunk-626MUDVO.js   | -                      |  15.14 kB | \r\nchunk-X3SWNGWL.js   | -                      |   8.02 kB | \r\nchunk-ICDUVJXL.js   | -                      |   7.83 kB | \r\nchunk-EVYSYFFU.js   | -                      |   4.04 kB | \r\nchunk-RVGEOJQ6.js   | -                      |   3.95 kB | \r\nchunk-2XAP6TE7.js   | -                      |   2.59 kB | \r\nchunk-OY5B6BR7.js   | -                      |   1.72 kB | \r\nchunk-RO7ZOWVJ.js   | -                      |   1.54 kB | \r\nchunk-J64VRPH2.js   | -                      |   1.47 kB | \r\nchunk-GOMI4DH3.js   | -                      |   1.42 kB | \r\nchunk-IGVQFEOX.js   | -                      |   1.31 kB | \r\nchunk-DY55737O.js   | -                      |   1.29 kB | \r\nchunk-SZJARIOP.js   | -                      |   1.13 kB | \r\nchunk-4S4GGZWW.js   | -                      | 901 bytes | \r\nchunk-77OEBKBO.js   | -                      | 760 bytes | \r\nchunk-MTMXDZKF.js   | -                      | 574 bytes | \r\nchunk-CFZLWBY4.js   | -                      | 507 bytes | \r\nchunk-ODF63V3A.js   | -                      | 470 bytes | \r\nchunk-E7J5CXPT.js   | -                      | 299 bytes | \r\nchunk-ZQGCSQMH.js   | -                      | 232 bytes | \r\n\r\n                    | Initial total          | 185.81 kB\r\n\r\nLazy chunk files    | Names                  |  Raw size\r\nchunk-BW7ZOQVX.js   | dashboard-routes       | 214.33 kB | \r\nchunk-C3ZUQOET.js   | settings-routes        | 148.59 kB | \r\nchunk-IHCI5NVC.js   | watchlists-cart-routes |  37.76 kB | \r\nchunk-2C2EKJ4G.js   | mutual-funds-routes    |  34.71 kB | \r\nchunk-GC47SHMW.js   | market-data-routes     |  33.46 kB | \r\nchunk-JN6M3G5N.js   | intelligence-routes    |  31.30 kB | \r\nchunk-YQRZMJ66.js   | notifications-routes   |  29.73 kB | \r\nchunk-SAC7JGNR.js   | equities-routes        |  29.03 kB | \r\nchunk-FLLZTLZV.js   | brokers-routes         |  22.53 kB | \r\nchunk-6H3ZAR3J.js   | portfolio-routes       |  19.39 kB | \r\nchunk-NNTM6RWY.js   | risk-routes            |  13.04 kB | \r\nchunk-ELEJN22S.js   | trading-routes         |  10.42 kB | \r\nchunk-UXAC7PNZ.js   | -                      |   5.32 kB | \r\nchunk-CRMU4AMH.js   | -                      |   3.33 kB | \r\nchunk-S2G7HXLV.js   | coming-soon-component  |   2.83 kB | \r\n...and 1 more lazy chunks files. Use \u0022--verbose\u0022 to show all the files.\r\n\r\nApplication bundle generation complete. [3.190 seconds] - 2026-12-13T16:35:35.060Z\r\n\r\nWatch mode enabled. Watching for file changes...\r\nNOTE: Raw file sizes do not reflect development server per-request transformations.\r\n  \u001B[32m\u279C\u001B[39m  \u001B[1mLocal\u001B[22m:   \u001B[36mhttp://127.0.0.1:\u001B[1m4202\u001B[22m/\u001B[39m\r\n",
+        "durationMs": 5363
+      }
+    ],
+    "executions": [
+      {
+        "source": "production-build",
+        "resolvedExecutable": "C:\\Program Files\\nodejs\\npm.cmd",
+        "args": [
+          "run",
+          "build"
+        ],
+        "cwd": "C:\\Projects\\investiq\\frontend",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32",
+        "nodeExecutable": "C:\\Program Files\\nodejs\\node.EXE",
+        "nodeVersion": "v26.15.0",
+        "packageManager": "npm",
+        "packageManagerExecutable": "C:\\Program Files\\nodejs\\npm.cmd",
+        "packageManagerVersion": "11.21.3",
+        "cleanup": {
+          "RootProcessId": 22152,
+          "Completed": true,
+          "ProcessesObserved": 10,
+          "ProcessesTerminated": 0,
+          "Failure": null
+        }
+      },
+      {
+        "source": "tests-pass",
+        "resolvedExecutable": "C:\\Program Files\\nodejs\\npm.cmd",
+        "args": [
+          "test",
+          "--",
+          "--watch=false"
+        ],
+        "cwd": "C:\\Projects\\investiq\\frontend",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32",
+        "nodeExecutable": "C:\\Program Files\\nodejs\\node.EXE",
+        "nodeVersion": "v26.15.0",
+        "packageManager": "npm",
+        "packageManagerExecutable": "C:\\Program Files\\nodejs\\npm.cmd",
+        "packageManagerVersion": "11.21.3",
+        "cleanup": {
+          "RootProcessId": 7928,
+          "Completed": true,
+          "ProcessesObserved": 24,
+          "ProcessesTerminated": 1,
+          "Failure": null
+        }
+      },
+      {
+        "source": "frontend-home-200",
+        "resolvedExecutable": "C:\\Program Files\\nodejs\\npm.cmd",
+        "args": [
+          "run",
+          "start",
+          "--",
+          "--host",
+          "127.0.0.1",
+          "--port",
+          "4202"
+        ],
+        "cwd": "C:\\Projects\\investiq\\frontend",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32",
+        "nodeExecutable": "C:\\Program Files\\nodejs\\node.EXE",
+        "nodeVersion": "v26.15.0",
+        "packageManager": "npm",
+        "packageManagerExecutable": "C:\\Program Files\\nodejs\\npm.cmd",
+        "packageManagerVersion": "11.21.3",
+        "cleanup": {
+          "RootProcessId": 8440,
+          "Completed": true,
+          "ProcessesObserved": 11,
+          "ProcessesTerminated": 8,
+          "Failure": null
+        }
+      }
+    ]
+  }
+}
