@@ -1,5 +1,5 @@
 import { signal } from '@angular/core';
-import { TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { provideEffects } from '@ngrx/effects';
 import { Store, provideStore } from '@ngrx/store';
@@ -1673,26 +1673,32 @@ describe('DashboardComponent', () => {
     const page = fixture.nativeElement as HTMLElement;
     expect(page.textContent).toContain('TICKER');
     expect(page.textContent).toContain('WEIGHT %');
+    expect(page.textContent).toContain('AVG COST');
+    expect(page.textContent).toContain('MKT VALUE');
+    expect(page.textContent).toContain('HORIZON');
+    expect(page.textContent).toContain('TECH SCORE');
+    expect(page.textContent).toContain('GATE WHY');
     expect(page.textContent).toContain('AI REVIEW');
+    expect(page.querySelectorAll('.holdings-table thead tr:first-child th')).toHaveLength(17);
     expect(page.querySelectorAll('.holdings-table tbody tr')).toHaveLength(10);
     const filterRow = page.querySelector('.holdings-table thead .column-filter-row');
     expect(filterRow).not.toBeNull();
-    expect((filterRow as HTMLTableRowElement).hidden).toBe(true);
     expect(page.querySelector('.table-toolbar .table-toolbar-actions')).not.toBeNull();
     expect(page.querySelector('button[aria-label="Clear filters"]')).not.toBeNull();
 
     const filterToggle = page.querySelector('button[aria-label="Add filters"]') as HTMLButtonElement;
     filterToggle.click();
     fixture.detectChanges();
-    expect((filterRow as HTMLTableRowElement).hidden).toBe(false);
     expect(filterToggle.getAttribute('aria-expanded')).toBe('true');
-    expect(page.querySelector('details.column-filter-details')).not.toBeNull();
+    expect(page.querySelector('[role="dialog"][aria-label="Choose columns"]')).not.toBeNull();
+    (Array.from(page.querySelectorAll('button'))
+      .find(button => button.textContent?.trim() === 'Cancel') as HTMLButtonElement).click();
+    fixture.detectChanges();
 
     (page.querySelector('button[aria-label="Sort by TICKER"]') as HTMLButtonElement).click();
     fixture.detectChanges();
     expect(page.querySelector('.holdings-table tbody tr')?.textContent).toContain('STOCK-01');
-    (Array.from(page.querySelectorAll('button'))
-      .find(button => button.textContent?.trim() === 'Next') as HTMLButtonElement).click();
+    (page.querySelector('button[aria-label="Next page"]') as HTMLButtonElement).click();
     fixture.detectChanges();
     expect(page.querySelector('.holdings-table tbody tr')?.textContent).toContain('STOCK-11');
 
@@ -1720,10 +1726,165 @@ describe('DashboardComponent', () => {
     fixture.detectChanges();
     expect(page.textContent).toContain('Showing 1–10 of 12');
 
-    (page.querySelector('button[aria-label="Hide filters"]') as HTMLButtonElement).click();
+  });
+
+  it('keeps every Home Equities column sortable and sorts financial values as numbers', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
     fixture.detectChanges();
-    expect((page.querySelector('.column-filter-row') as HTMLTableRowElement).hidden).toBe(true);
-    expect(page.querySelector('button[aria-expanded="false"][aria-label="Add filters"]')).not.toBeNull();
+    loadSyntheticBroker();
+    loadHoldings([
+      {
+        ...holding('NEGATIVE'),
+        allocationPercentage: 2.48,
+        profitLoss: -1592.04,
+        marketValue: 120,
+        action: 'BUY',
+        positiveChecks: 5
+      },
+      {
+        ...holding('MIDDLE'),
+        allocationPercentage: 5.05,
+        profitLoss: 2048,
+        marketValue: 450,
+        action: 'WATCH',
+        positiveChecks: 12
+      },
+      {
+        ...holding('LARGE'),
+        allocationPercentage: 50.01,
+        profitLoss: 29895,
+        marketValue: 900,
+        action: 'ADD / STRONG BUY',
+        positiveChecks: 20
+      }
+    ]);
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    for (const column of fixture.componentInstance.equityTableColumns) {
+      expect(page.querySelector(
+        `button[aria-label="Sort by ${column.label}"]`
+      )).not.toBeNull();
+    }
+
+    const profitLossSort = page.querySelector(
+      'button[aria-label="Sort by P&L"]'
+    ) as HTMLButtonElement;
+    profitLossSort.click();
+    fixture.detectChanges();
+    expect(Array.from(page.querySelectorAll('.holdings-table tbody tr'))
+      .map(row => row.querySelector('.ticker-cell')?.textContent?.trim()))
+      .toEqual(['LARGE', 'MIDDLE', 'NEGATIVE']);
+    profitLossSort.click();
+    fixture.detectChanges();
+    expect(Array.from(page.querySelectorAll('.holdings-table tbody tr'))
+      .map(row => row.querySelector('.ticker-cell')?.textContent?.trim()))
+      .toEqual(['NEGATIVE', 'MIDDLE', 'LARGE']);
+
+    const technicalSort = page.querySelector(
+      'button[aria-label="Sort by TECH SCORE"]'
+    ) as HTMLButtonElement;
+    technicalSort.click();
+    fixture.detectChanges();
+    expect(Array.from(page.querySelectorAll('.holdings-table tbody tr'))
+      .map(row => row.querySelector('.ticker-cell')?.textContent?.trim()))
+      .toEqual(['LARGE', 'MIDDLE', 'NEGATIVE']);
+    technicalSort.click();
+    fixture.detectChanges();
+    expect(Array.from(page.querySelectorAll('.holdings-table tbody tr'))
+      .map(row => row.querySelector('.ticker-cell')?.textContent?.trim()))
+      .toEqual(['NEGATIVE', 'MIDDLE', 'LARGE']);
+
+    const weightSort = page.querySelector(
+      'button[aria-label="Sort by WEIGHT %"]'
+    ) as HTMLButtonElement;
+    weightSort.click();
+    fixture.detectChanges();
+    weightSort.click();
+    fixture.detectChanges();
+    expect(Array.from(page.querySelectorAll('.holdings-table tbody tr'))
+      .map(row => row.querySelector('.ticker-cell')?.textContent?.trim()))
+      .toEqual(['NEGATIVE', 'MIDDLE', 'LARGE']);
+  });
+
+  it('uses the source-defined Home Equities filter choices and predicates', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    loadHoldings([
+      {
+        ...holding('FLAT'),
+        action: 'BUY',
+        dailyChangePercentage: 0,
+        oneMonthChangePercentage: 0,
+        positiveChecks: 6
+      },
+      {
+        ...holding('GAINER'),
+        action: 'WATCH',
+        dailyChangePercentage: 1,
+        oneMonthChangePercentage: 12,
+        positiveChecks: 20
+      },
+      {
+        ...holding('LOSER'),
+        action: 'NOT RATED',
+        dailyChangePercentage: -1,
+        oneMonthChangePercentage: -2,
+        positiveChecks: 12
+      }
+    ]);
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    const actionOptions = Array.from(page.querySelectorAll(
+      'select[aria-label="Filter ACTION"] option'
+    )).map(option => (option as HTMLOptionElement).value);
+    expect(actionOptions).toEqual([
+      '',
+      'ADD / STRONG BUY',
+      'BUY',
+      'WATCH',
+      'TRIM / EXIT',
+      'NOT RATED'
+    ]);
+    expect(page.querySelector('select[aria-label="Filter 1D %"]')).not.toBeNull();
+    expect(page.querySelector('select[aria-label="Filter 1M %"]')).not.toBeNull();
+    expect(page.querySelector('select[aria-label="Filter TECH SCORE"]')).not.toBeNull();
+    expect(page.querySelector('input[aria-label="Filter GATE WHY"]')).not.toBeNull();
+    expect(page.querySelector('details:has(summary[aria-label="Filter AI REVIEW"])')).toBeNull();
+    expect(page.querySelector('select[aria-label="Comparison for WEIGHT %"]')).not.toBeNull();
+
+    const dayFilter = page.querySelector(
+      'select[aria-label="Filter 1D %"]'
+    ) as HTMLSelectElement;
+    dayFilter.value = 'up';
+    dayFilter.dispatchEvent(new Event('change', { bubbles: true }));
+    fixture.detectChanges();
+    expect(page.querySelector('.holdings-table tbody')?.textContent).toContain('FLAT');
+    expect(page.querySelector('.holdings-table tbody')?.textContent).toContain('GAINER');
+    expect(page.querySelector('.holdings-table tbody')?.textContent).not.toContain('LOSER');
+
+    const monthFilter = page.querySelector(
+      'select[aria-label="Filter 1M %"]'
+    ) as HTMLSelectElement;
+    monthFilter.value = '10';
+    monthFilter.dispatchEvent(new Event('change', { bubbles: true }));
+    fixture.detectChanges();
+    expect(page.querySelector('.holdings-table tbody')?.textContent).toContain('GAINER');
+    expect(page.querySelector('.holdings-table tbody')?.textContent).not.toContain('FLAT');
+
+    page.querySelector<HTMLButtonElement>('button[aria-label="Clear filters"]')!.click();
+    fixture.detectChanges();
+    const scoreFilter = page.querySelector(
+      'select[aria-label="Filter TECH SCORE"]'
+    ) as HTMLSelectElement;
+    scoreFilter.value = '75';
+    scoreFilter.dispatchEvent(new Event('change', { bubbles: true }));
+    fixture.detectChanges();
+    expect(page.querySelector('.holdings-table tbody')?.textContent).toContain('GAINER');
+    expect(page.querySelector('.holdings-table tbody')?.textContent).not.toContain('FLAT');
+    fixture.destroy();
   });
 
   it('orders holdings by GGHP action priority and colors numeric P&L and returns by sign', () => {
@@ -1767,13 +1928,13 @@ describe('DashboardComponent', () => {
     expect(actionHeader?.textContent).toContain('ACTION');
     const rows = Array.from(page.querySelectorAll('.holdings-table tbody tr'));
     expect(rows.map(row => row.querySelector('.ticker-cell')?.textContent?.trim()))
-      .toEqual(['BUY-HIGH', 'BUY-LOW', 'WATCH', 'EXIT']);
+      .toEqual(['BUY-LOW', 'BUY-HIGH', 'WATCH', 'EXIT']);
     expect(Array.from(rows[0].querySelectorAll('[data-financial-sign]'))
       .map(cell => cell.getAttribute('data-financial-sign')))
-      .toEqual(['negative', 'negative']);
+      .toEqual(['positive', 'positive']);
     expect(Array.from(rows[1].querySelectorAll('[data-financial-sign]'))
       .map(cell => cell.getAttribute('data-financial-sign')))
-      .toEqual(['positive', 'positive']);
+      .toEqual(['negative', 'negative']);
     expect(Array.from(rows[2].querySelectorAll('[data-financial-sign]'))
       .map(cell => cell.getAttribute('data-financial-sign')))
       .toEqual(['neutral', 'neutral']);
@@ -1798,12 +1959,13 @@ describe('DashboardComponent', () => {
       ...holding('NORESEARCH')
     }]);
     fixture.detectChanges();
-
     const page = fixture.nativeElement as HTMLElement;
     expect(page.textContent).toContain('ADD / STRONG BUY');
     expect(page.textContent).toContain('3–12M • 3Y+');
     expect(page.textContent).toContain('15/22');
     expect(page.textContent).toContain('All Gates Passed');
+    expect(page.querySelector('.data-table-tag')?.textContent)
+      .toContain('All Gates Passed');
     expect(page.textContent).toContain('NOT RATED');
   });
 
@@ -1827,12 +1989,16 @@ describe('DashboardComponent', () => {
       gateReason: 'Horizon REJECT'
     }]);
     fixture.detectChanges();
-
     const page = fixture.nativeElement as HTMLElement;
     expect(page.querySelector('.exchange-badge')?.textContent).toContain('NSE');
+    expect(page.querySelector('.ticker-cell .ticker-content')?.textContent)
+      .toContain('NSE');
+    expect(page.querySelector('.ticker-content .exchange-badge')).not.toBeNull();
+    expect(page.querySelector('.ticker-content .fno-badge')).not.toBeNull();
     expect(page.querySelectorAll('.fno-badge')).toHaveLength(2);
     expect(page.querySelector('[data-action="BUY"]')).not.toBeNull();
     expect(page.querySelector('[data-action="TRIM / EXIT"]')).not.toBeNull();
+    expect(page.querySelector('.data-table-signal[data-action="BUY"]')).not.toBeNull();
     expect(page.querySelectorAll('.technical-score-meter')).toHaveLength(2);
     expect(page.querySelectorAll('.technical-score-track')).toHaveLength(2);
     expect(page.querySelectorAll('.technical-score-fill')).toHaveLength(2);
@@ -1840,6 +2006,26 @@ describe('DashboardComponent', () => {
     expect(page.textContent).toContain('Records per page');
     expect(page.textContent).toContain('Copy page');
     expect(page.textContent).toContain('Download CSV');
+  });
+
+  it('formats equity weights and signed P&L like the Python Home Equities table', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    loadHoldings([{
+      ...holding('FORMATTED'),
+      allocationPercentage: 2.48,
+      profitLoss: 2048
+    }]);
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    const cells = Array.from(page.querySelectorAll('.holdings-table tbody tr td'));
+    expect(cells.find(cell => cell.textContent?.includes('2.5%'))?.textContent?.trim())
+      .toBe('2.5%');
+    expect(cells.find(cell => cell.textContent?.includes('₹2,048.00'))?.textContent?.trim())
+      .toBe('+₹2,048.00');
+    fixture.destroy();
   });
 
   it('renders exchange badges only when the holding contract provides an exchange', () => {
@@ -1946,6 +2132,28 @@ describe('DashboardComponent', () => {
 
     expect(addPortfolioHoldings).toHaveBeenCalledWith([selected]);
     expect(page.textContent).toContain('1 holding added to Cart as research-only rows.');
+  });
+
+  it('notifies the user when Add to Cart is activated with no selected equities', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    loadHoldings([holding('ABC')]);
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    const addButton = Array.from(page.querySelectorAll('button'))
+      .find(button => button.textContent?.includes('Add to cart')) as HTMLButtonElement;
+    expect(addButton.disabled).toBe(false);
+    addButton.click();
+    fixture.detectChanges();
+
+    expect(page.querySelector('[role="alertdialog"]')?.textContent)
+      .toContain('Select at least one stock to add to your cart.');
+    expect(addPortfolioHoldings).not.toHaveBeenCalled();
+    (page.querySelector('.cart-empty-notice button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(page.querySelector('[role="alertdialog"]')).toBeNull();
   });
 
   it('exports filtered table values with CSV quoting and leaves unavailable metrics blank', () => {

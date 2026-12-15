@@ -1,0 +1,460 @@
+<section class="gghp-data-table" [attr.aria-label]="ariaLabel()">
+  @if (error()) {
+    <p class="table-error" role="alert">{{ error() }}</p>
+  }
+  @if (loading() && rows().length === 0) {
+    <p class="table-state" role="status">Loading...</p>
+  } @else if (rows().length === 0 && !error()) {
+    <p class="table-state" role="status">{{ emptyMessage() }}</p>
+  }
+
+  @if (rows().length > 0) {
+    @if (loading()) {
+      <p class="table-loading" role="status">Refreshing table data...</p>
+    }
+
+    <section class="holdings-table-card">
+      <div class="table-toolbar">
+        <div class="table-toolbar-actions">
+          @for (item of toolbarActions(); track item.id) {
+            <button
+              type="button"
+              [class.primary-action]="item.variant === 'primary'"
+              [class.danger-action]="item.variant === 'danger'"
+              [disabled]="isActionDisabled(item)"
+              (click)="emitAction(item)"
+            >
+              {{ item.label }}
+            </button>
+          }
+          @if (selectionSummary()) {
+            <span class="selection-count" aria-live="polite">{{ selectionSummary() }}</span>
+          }
+        </div>
+
+        <div class="table-toolbar-actions table-toolbar-secondary">
+          <button
+            type="button"
+            [attr.aria-expanded]="chooserOpen()"
+            [attr.aria-controls]="chooserId()"
+            [attr.aria-label]="chooserOpen() ? 'Close column chooser' : 'Add filters'"
+            (click)="chooserOpen() ? closeColumnChooser() : openColumnChooser()"
+          >
+            Add filters
+          </button>
+          <button type="button" aria-label="Clear filters" (click)="clearFilters()">
+            Clear filters
+          </button>
+        </div>
+      </div>
+
+      @if (chooserOpen()) {
+        <section
+          class="column-chooser"
+          [id]="chooserId()"
+          role="dialog"
+          aria-label="Choose columns"
+        >
+          <div class="column-chooser-heading">
+            <strong>Choose columns</strong>
+            <button
+              class="chooser-close"
+              type="button"
+              aria-label="Close column chooser"
+              (click)="closeColumnChooser()"
+            >
+              ×
+            </button>
+          </div>
+          <input
+            class="column-search"
+            type="search"
+            aria-label="Search fields"
+            placeholder="Search fields"
+            [value]="columnSearch()"
+            (input)="searchColumns($event)"
+          />
+          <strong class="available-fields">Available fields</strong>
+          <div class="column-options">
+            @for (column of searchableOptionalColumns(); track column.key) {
+              <label>
+                <input
+                  type="checkbox"
+                  [checked]="isOptionalColumnStaged(column.key)"
+                  (change)="setOptionalColumnVisible(column.key, $event)"
+                />
+                <span>{{ column.label }}</span>
+              </label>
+            } @empty {
+              <span class="no-column-options">No optional columns match.</span>
+            }
+          </div>
+          <div class="column-chooser-actions">
+            <button type="button" (click)="closeColumnChooser()">Cancel</button>
+            <button class="primary-action" type="button" (click)="applyColumnChoices()">
+              Apply selected columns
+            </button>
+          </div>
+        </section>
+      }
+
+      <div class="table-container">
+        <table class="holdings-table" [attr.aria-label]="ariaLabel()">
+          <thead>
+            <tr>
+              @if (expandableConfig()) {
+                <th scope="col" class="expansion-cell" aria-label="Row details"></th>
+              }
+              @if (selectionConfig(); as selection) {
+                <th scope="col" class="selection-cell">
+                  <input
+                    type="checkbox"
+                    [attr.aria-label]="selection.selectAllLabel ?? 'Select all filtered rows'"
+                    [checked]="allFilteredSelected()"
+                    [indeterminate]="someFilteredSelected()"
+                    [disabled]="filteredRows().length === 0"
+                    (change)="toggleAllFiltered($event)"
+                  />
+                </th>
+              }
+              @for (column of visibleColumns(); track column.key) {
+                <th
+                  scope="col"
+                  [attr.aria-sort]="sortIndicator(column)"
+                  [style.width]="column.preferredWidth ?? column.width ?? null"
+                  [style.min-width]="column.minWidth ?? null"
+                  [style.max-width]="column.maxWidth ?? null"
+                  [style.text-align]="cellAlign(column)"
+                  [class.financial-column]="['currency', 'percent', 'number'].includes(column.kind ?? '')"
+                >
+                  @if (column.sortable !== false) {
+                    <button
+                      type="button"
+                      [attr.aria-label]="'Sort by ' + column.label"
+                      (click)="sortByEvent(column)"
+                    >
+                      {{ column.label }}
+                      @if (sortIndicator(column); as indicator) {
+                        <span class="sort-indicator" aria-hidden="true">
+                          {{ indicator === 'ascending' ? '▲' : '▼' }}
+                        </span>
+                      }
+                    </button>
+                  } @else {
+                    {{ column.label }}
+                  }
+                </th>
+              }
+            </tr>
+            <tr
+              [id]="filtersId()"
+              class="column-filter-row"
+              aria-label="Filter table columns"
+            >
+              @if (expandableConfig()) {
+                <th class="expansion-cell"></th>
+              }
+              @if (selectionConfig()) {
+                <th class="selection-cell"></th>
+              }
+              @for (column of visibleColumns(); track column.key) {
+                <th
+                  [style.width]="column.preferredWidth ?? column.width ?? null"
+                  [style.min-width]="column.minWidth ?? null"
+                  [style.max-width]="column.maxWidth ?? null"
+                  [style.text-align]="cellAlign(column)"
+                  [class.financial-column]="['currency', 'percent', 'number'].includes(column.kind ?? '')"
+                >
+                  @if (column.filter; as filter) {
+                    <details class="column-filter-details">
+                      <summary [attr.aria-label]="'Filter ' + column.label">Filter</summary>
+                      <div class="column-filter">
+                        @if (filter.type === 'text') {
+                          <input
+                            type="search"
+                            [attr.aria-label]="'Filter ' + column.label"
+                            [placeholder]="filter.placeholder ?? ''"
+                            [value]="filterState(column.key).text"
+                            (input)="setTextFilter(column, $event)"
+                          />
+                        } @else if (filter.type === 'number') {
+                          @if (filter.operators && filter.operators.length > 1) {
+                            <select
+                              [attr.aria-label]="'Comparison for ' + column.label"
+                              [value]="numericOperator(column)"
+                              (change)="setNumericOperator(column, $event)"
+                            >
+                              @for (operator of filter.operators; track operator) {
+                                <option [value]="operator">
+                                  {{ numericOperatorLabel(operator) }}
+                                </option>
+                              }
+                            </select>
+                          }
+                          @if (numericOperator(column) === 'range') {
+                            <input
+                              type="number"
+                              inputmode="decimal"
+                              placeholder="Min"
+                              [attr.aria-label]="'Minimum ' + column.label"
+                              [value]="filterState(column.key).min"
+                              (input)="setNumericFilter(column, 'min', $event)"
+                            />
+                            <input
+                              type="number"
+                              inputmode="decimal"
+                              placeholder="Max"
+                              [attr.aria-label]="'Maximum ' + column.label"
+                              [value]="filterState(column.key).max"
+                              (input)="setNumericFilter(column, 'max', $event)"
+                            />
+                          } @else {
+                            <input
+                              type="number"
+                              inputmode="decimal"
+                              [attr.aria-label]="numericOperatorLabel(numericOperator(column))
+                                + ' ' + column.label"
+                              [placeholder]="numericOperatorLabel(numericOperator(column))"
+                              [value]="filterState(column.key).value"
+                              (input)="setNumericFilter(column, 'value', $event)"
+                            />
+                          }
+                        } @else {
+                          <select
+                            [attr.aria-label]="'Filter ' + column.label"
+                            [value]="filterState(column.key).selected"
+                            (change)="setSelectFilter(column, $event)"
+                          >
+                            <option value="">All</option>
+                            @for (option of filter.options; track option.value) {
+                              <option [value]="option.value">{{ option.label }}</option>
+                            }
+                          </select>
+                        }
+                        @if (isColumnFiltered(column.key)) {
+                          <button
+                            class="clear-column-filter"
+                            type="button"
+                            [attr.aria-label]="'Clear ' + column.label + ' filter'"
+                            (click)="clearColumnFilter(column.key)"
+                          >
+                            Clear
+                          </button>
+                        }
+                      </div>
+                    </details>
+                  }
+                </th>
+              }
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of pageRows(); track rowIdentity()(row); let rowIndex = $index) {
+              <tr
+                [attr.data-selected]="isRowSelected(row) ? 'true' : null"
+              >
+                @if (expandableConfig(); as expandable) {
+                  <td class="expansion-cell">
+                    <button
+                      type="button"
+                      class="expansion-toggle"
+                      [attr.aria-expanded]="isRowExpanded(row)"
+                      [attr.aria-controls]="detailsId(row)"
+                      [attr.aria-label]="(isRowExpanded(row) ? 'Collapse' : 'Expand')
+                        + ' details for ' + rowLabel(row)"
+                      (click)="toggleRowExpansion(row)"
+                    >
+                      <span aria-hidden="true">{{ isRowExpanded(row) ? '▾' : '▸' }}</span>
+                    </button>
+                  </td>
+                }
+                @if (selectionConfig()) {
+                  <td class="selection-cell">
+                    <input
+                      type="checkbox"
+                      [attr.aria-label]="'Select ' + rowLabel(row)"
+                      [checked]="isRowSelected(row)"
+                      (change)="toggleRowSelection(row, $event)"
+                    />
+                  </td>
+                }
+                @for (column of visibleColumns(); track column.key) {
+                  <td
+                    [class.ticker-cell]="column.key === 'symbol'"
+                    [class.horizon-column]="column.key === 'horizon'"
+                    [class.financial-cell]="['currency', 'percent', 'number'].includes(column.kind ?? '')"
+                    [style.width]="column.preferredWidth ?? column.width ?? null"
+                    [style.min-width]="column.minWidth ?? null"
+                    [style.max-width]="column.maxWidth ?? null"
+                    [style.text-align]="cellAlign(column)"
+                    [attr.data-action]="column.dataAttribute === 'action' ? displayValue(row, column) : null"
+                    [attr.data-gate]="column.dataAttribute === 'gate' ? displayValue(row, column) : null"
+                    [attr.data-financial-sign]="column.dataAttribute === 'financial-sign'
+                      ? cellTone(row, column)
+                      : null"
+                    [attr.data-tone]="column.dataAttribute ? null : cellTone(row, column)"
+                  >
+                    <span [class.ticker-content]="column.key === 'symbol'">
+                      @if (column.renderer; as renderer) {
+                        <ng-container
+                          [ngTemplateOutlet]="renderer"
+                          [ngTemplateOutletContext]="cellContext(row, column, rowIndex)"
+                        />
+                      } @else if (column.kind === 'action') {
+                        <span
+                          class="data-table-signal"
+                          [attr.data-action]="displayValue(row, column)"
+                        >
+                          {{ displayValue(row, column) }}
+                        </span>
+                      } @else if (column.kind === 'badge') {
+                        <span
+                          class="data-table-tag"
+                          [attr.data-tone]="cellTone(row, column) ?? 'neutral'"
+                        >
+                          {{ displayValue(row, column) }}
+                        </span>
+                      } @else if (meter(row, column); as scoreMeter) {
+                        <span
+                          class="technical-score-meter"
+                          [attr.aria-label]="scoreMeter.label ?? 'Technical score'"
+                        >
+                          <span class="technical-score-track" aria-hidden="true">
+                            <span
+                              class="technical-score-fill"
+                              [style.width.%]="meterWidth(scoreMeter)"
+                            ></span>
+                          </span>
+                          <span class="technical-score-value">{{ displayValue(row, column) }}</span>
+                        </span>
+                      } @else {
+                        {{ displayValue(row, column) }}
+                      }
+                      @for (badge of badges(row, column); track badge.label) {
+                        <span
+                          class="data-table-badge"
+                          [class.exchange-badge]="badge.tone === 'muted'"
+                          [class.fno-badge]="badge.tone === 'gold'"
+                          [attr.data-tone]="badge.tone ?? 'muted'"
+                        >
+                          {{ badge.label }}
+                        </span>
+                      }
+                    </span>
+                  </td>
+                }
+              </tr>
+              @if (expandableConfig(); as expandable) {
+                @if (isRowExpanded(row)) {
+                  <tr class="holding-details-row" [id]="detailsId(row)">
+                    <td [attr.colspan]="visibleColumns().length
+                      + (selectionConfig() ? 1 : 0)
+                      + (expandableConfig() ? 1 : 0)">
+                      <ng-container
+                        [ngTemplateOutlet]="expandable.template"
+                        [ngTemplateOutletContext]="{
+                          $implicit: row,
+                          row: row,
+                          rowIndex: rowIndex,
+                          rowId: rowIdentity()(row)
+                        }"
+                      />
+                    </td>
+                  </tr>
+                }
+              }
+            } @empty {
+              <tr>
+                <td
+                  class="empty-row"
+                  [attr.colspan]="visibleColumns().length
+                    + (selectionConfig() ? 1 : 0)
+                    + (expandableConfig() ? 1 : 0)"
+                >
+                  {{ filterEmptyMessage() }}
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+
+      <footer class="holdings-table-footer">
+        <div class="pagination" aria-label="Table pagination">
+          <div class="pagination-controls">
+            <button
+              type="button"
+              aria-label="First page"
+              [disabled]="displayedPage() <= 1"
+              (click)="firstPage()"
+            >
+              «
+            </button>
+            <button
+              type="button"
+              aria-label="Previous page"
+              [disabled]="displayedPage() <= 1"
+              (click)="previousPage()"
+            >
+              ‹
+            </button>
+          </div>
+          <label class="page-number">
+            Page
+            <input
+              type="number"
+              aria-label="Current page"
+              [min]="1"
+              [max]="pageCount()"
+              [value]="displayedPage()"
+              (change)="setPage($event)"
+            />
+            of {{ pageCount() }}
+          </label>
+          <div class="pagination-controls">
+            <button
+              type="button"
+              aria-label="Next page"
+              [disabled]="displayedPage() >= pageCount()"
+              (click)="nextPage()"
+            >
+              ›
+            </button>
+            <button
+              type="button"
+              aria-label="Last page"
+              [disabled]="displayedPage() >= pageCount()"
+              (click)="lastPage()"
+            >
+              »
+            </button>
+          </div>
+        </div>
+        <label class="page-size">
+          Records per page
+          <select [value]="pageSize()" (change)="setPageSize($event)">
+            @for (size of pageSizeOptions(); track size) {
+              <option [value]="size">{{ size }}</option>
+            }
+          </select>
+        </label>
+        <span class="pagination-range">
+          Showing {{ pageRangeStart() }}–{{ pageRangeEnd() }} of {{ sortedRows().length }}
+        </span>
+        <div class="table-footer-export">
+          @for (item of footerActions(); track item.id) {
+            <button
+              type="button"
+              [class.primary-action]="item.variant === 'primary'"
+              [class.danger-action]="item.variant === 'danger'"
+              [disabled]="isActionDisabled(item)"
+              (click)="emitAction(item)"
+            >
+              {{ item.label }}
+            </button>
+          }
+        </div>
+      </footer>
+    </section>
+  }
+</section>

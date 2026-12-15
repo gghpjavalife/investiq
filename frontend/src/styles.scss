@@ -162,6 +162,37 @@ app-dashboard .holdings-table-card {
   border-radius: 14px;
 }
 
+app-dashboard .equity-table-shell {
+  position: relative;
+  min-width: 0;
+}
+
+app-dashboard .cart-empty-notice {
+  position: absolute;
+  z-index: 8;
+  top: 3.5rem;
+  left: 0.9rem;
+  display: grid;
+  width: min(24rem, calc(100% - 1.8rem));
+  gap: 0.5rem;
+  padding: 0.8rem;
+  border: 1px solid var(--gghp-gold);
+  border-radius: 10px;
+  background: #0b1220;
+  box-shadow: 0 12px 30px rgb(0 0 0 / 30%);
+}
+
+app-dashboard .cart-empty-notice button {
+  justify-self: start;
+  min-height: 2rem;
+  padding: 0.25rem 0.65rem;
+  border: 1px solid var(--gghp-gold);
+  border-radius: 8px;
+  background: transparent;
+  color: #e6eaf2;
+  font: inherit;
+}
+
 app-dashboard .table-toolbar {
   display: flex;
   flex-wrap: wrap;

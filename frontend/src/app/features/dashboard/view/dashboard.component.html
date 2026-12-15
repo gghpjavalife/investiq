@@ -426,6 +426,99 @@
         @if (cartError(); as message) {
           <p class="credential-status" data-status="error" role="alert">{{ message }}</p>
         }
+        <ng-template #holdingDetailsTemplate let-holding>
+          <section
+            class="holding-detail"
+            role="region"
+            [attr.aria-label]="'Details for ' + holding.symbol"
+          >
+            <h3>{{ holding.symbol }} · Holding details</h3>
+            <div class="holding-detail-tabs" role="tablist" [attr.aria-label]="'Holding detail categories for ' + holding.symbol">
+              @for (tab of holdingDetailTabs; track tab) {
+                <button
+                  type="button"
+                  role="tab"
+                  [id]="holdingDetailTabId(holding, tab)"
+                  [attr.aria-controls]="holdingDetailsId(holding) + '-panel'"
+                  [attr.aria-selected]="selectedHoldingDetailTab(holding) === tab"
+                  [attr.tabindex]="selectedHoldingDetailTab(holding) === tab ? 0 : -1"
+                  (click)="selectHoldingDetailTab(holding, tab)"
+                  (keydown)="onTabKeydown($event)"
+                >
+                  {{ tab }}
+                </button>
+              }
+            </div>
+            <div
+              class="holding-detail-panel"
+              [id]="holdingDetailsId(holding) + '-panel'"
+              role="tabpanel"
+              [attr.aria-labelledby]="holdingDetailTabId(holding, selectedHoldingDetailTab(holding))"
+              tabindex="0"
+            >
+              <dl>
+                @for (field of holdingDetailFields(selectedHoldingDetailTab(holding)); track field.label) {
+                  <div>
+                    <dt>{{ field.label }}</dt>
+                    <dd>{{ formatHoldingDetailValue(holding, field) }}</dd>
+                  </div>
+                }
+              </dl>
+              <p>
+                @if (holding.researchStatus === 'VERIFIED') {
+                  Research values come from the active Turso scanner batch.
+                  <span>
+                    Batch {{ holding.researchBatchId ?? holding.enrichment?.researchBatchId ?? 'unavailable' }};
+                    updated {{ holding.researchUpdatedAt ?? holding.enrichment?.researchUpdatedAt ?? 'timestamp unavailable' }}.
+                  </span>
+                } @else if (holding.researchStatus === 'LOOKUP_FAILED') {
+                  Research lookup failed; no research values are fabricated.
+                } @else if (holding.researchStatus === 'NO_RECORD') {
+                  No matching research record was found for this holding.
+                } @else {
+                  Research and enrichment fields are unavailable; no provider request was made.
+                }
+              </p>
+            </div>
+          </section>
+        </ng-template>
+        @if (selectedHoldingsTab() === 'Equities') {
+          <div class="equity-table-shell">
+            @if (emptyCartSelectionNotice()) {
+              <div
+                class="cart-empty-notice"
+                role="alertdialog"
+                aria-label="Add to cart notification"
+              >
+                <strong>Select at least one stock to add to your cart.</strong>
+                <button type="button" (click)="dismissEmptyCartSelectionNotice()">OK</button>
+              </div>
+            }
+            <app-gghp-data-table
+              [rows]="selectedHoldings()"
+              [columns]="equityTableColumns"
+              [rowIdentity]="holdingRowIdentity"
+              [defaultSort]="equityDefaultSort"
+              [pageSizeOptions]="equityPageSizeOptions"
+              [selectionConfig]="equitySelectionConfig()"
+              [expandableConfig]="{
+                template: holdingDetailsTemplate,
+                expandedKeys: expandedHoldingKeys(),
+                rowLabel: holdingRowLabel,
+                detailsId: holdingDetailsIdentity
+              }"
+              [toolbarActions]="equityToolbarActions()"
+              [footerActions]="equityFooterActions"
+              [selectionSummary]="selectedCount() + ' selected'"
+              [ariaLabel]="'Portfolio holdings'"
+              [filterRowId]="'equities-holdings-column-filters'"
+              [filterEmptyMessage]="'No holdings match the current filters.'"
+              (action)="handleEquityTableAction($event)"
+              (selectionChange)="updateTableSelection($event)"
+              (expandedChange)="updateExpandedHoldings($event)"
+            />
+          </div>
+        } @else {
         @if (filteredHoldings().length === 0) {
           <p class="empty" role="status">No holdings match the current filters.</p>
         }
@@ -632,60 +725,15 @@
                     @if (isHoldingExpanded(holding)) {
                       <tr class="holding-details-row" [id]="holdingDetailsId(holding)">
                         <td [attr.colspan]="tableColumns().length + 2">
-                          <section
-                            class="holding-detail"
-                            role="region"
-                            [attr.aria-label]="'Details for ' + holding.symbol"
-                          >
-                            <h3>{{ holding.symbol }} · Holding details</h3>
-                            <div class="holding-detail-tabs" role="tablist" [attr.aria-label]="'Holding detail categories for ' + holding.symbol">
-                              @for (tab of holdingDetailTabs; track tab) {
-                                <button
-                                  type="button"
-                                  role="tab"
-                                  [id]="holdingDetailTabId(holding, tab)"
-                                  [attr.aria-controls]="holdingDetailsId(holding) + '-panel'"
-                                  [attr.aria-selected]="selectedHoldingDetailTab(holding) === tab"
-                                  [attr.tabindex]="selectedHoldingDetailTab(holding) === tab ? 0 : -1"
-                                  (click)="selectHoldingDetailTab(holding, tab)"
-                                  (keydown)="onTabKeydown($event)"
-                                >
-                                  {{ tab }}
-                                </button>
-                              }
-                            </div>
-                            <div
-                              class="holding-detail-panel"
-                              [id]="holdingDetailsId(holding) + '-panel'"
-                              role="tabpanel"
-                              [attr.aria-labelledby]="holdingDetailTabId(holding, selectedHoldingDetailTab(holding))"
-                              tabindex="0"
-                            >
-                              <dl>
-                                @for (field of holdingDetailFields(selectedHoldingDetailTab(holding)); track field.label) {
-                                  <div>
-                                    <dt>{{ field.label }}</dt>
-                                    <dd>{{ formatHoldingDetailValue(holding, field) }}</dd>
-                                  </div>
-                                }
-                              </dl>
-                              <p>
-                                @if (holding.researchStatus === 'VERIFIED') {
-                                  Research values come from the active Turso scanner batch.
-                                  <span>
-                                    Batch {{ holding.researchBatchId ?? holding.enrichment?.researchBatchId ?? 'unavailable' }};
-                                    updated {{ holding.researchUpdatedAt ?? holding.enrichment?.researchUpdatedAt ?? 'timestamp unavailable' }}.
-                                  </span>
-                                } @else if (holding.researchStatus === 'LOOKUP_FAILED') {
-                                  Research lookup failed; no research values are fabricated.
-                                } @else if (holding.researchStatus === 'NO_RECORD') {
-                                  No matching research record was found for this holding.
-                                } @else {
-                                  Research and enrichment fields are unavailable; no provider request was made.
-                                }
-                              </p>
-                            </div>
-                          </section>
+                          <ng-container
+                            [ngTemplateOutlet]="holdingDetailsTemplate"
+                            [ngTemplateOutletContext]="{
+                              $implicit: holding,
+                              row: holding,
+                              rowIndex: $index,
+                              rowId: holdingDetailsId(holding)
+                            }"
+                          />
                         </td>
                       </tr>
                     }
@@ -731,6 +779,7 @@
             </footer>
           }
         </div>
+      }
       }
     </div>
   </section>

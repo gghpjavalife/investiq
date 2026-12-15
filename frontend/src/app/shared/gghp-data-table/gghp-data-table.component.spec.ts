@@ -1,0 +1,377 @@
+import { Component, OnInit, TemplateRef, ViewChild } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { GghpDataTableComponent } from './gghp-data-table.component';
+import {
+  type GghpDataTableActionEvent,
+  type GghpDataTableCellContext,
+  type GghpDataTableColumn
+} from './gghp-data-table.models';
+
+interface TestRow {
+  id: string;
+  name: string;
+  score: number | null;
+  action: string;
+}
+
+@Component({
+  standalone: true,
+  imports: [GghpDataTableComponent],
+  template: `
+    <ng-template #cell let-row="row" let-value="value">
+      <span class="custom-renderer">{{ row.name }}:{{ value }}</span>
+    </ng-template>
+    <app-gghp-data-table
+      [rows]="rows"
+      [columns]="columns"
+      [rowIdentity]="rowIdentity"
+    />
+  `
+})
+class RendererHostComponent implements OnInit {
+  @ViewChild('cell', { static: true })
+  private cell!: TemplateRef<GghpDataTableCellContext<TestRow>>;
+
+  readonly rows: readonly TestRow[] = [
+    { id: 'rendered', name: 'Rendered', score: 1, action: 'BUY' }
+  ];
+  readonly rowIdentity = (row: TestRow): string => row.id;
+  columns: readonly GghpDataTableColumn<TestRow>[] = [];
+
+  ngOnInit(): void {
+    this.columns = [{
+      key: 'name',
+      label: 'Name',
+      value: row => row.name,
+      renderer: this.cell
+    }];
+  }
+}
+
+describe('GghpDataTableComponent', () => {
+  const rows: readonly TestRow[] = [
+    { id: 'one', name: 'Alpha', score: 2, action: 'BUY' },
+    { id: 'two', name: 'Beta', score: 10, action: 'WATCH' },
+    { id: 'three', name: 'Gamma', score: 3, action: 'BUY' }
+  ];
+
+  const columns: readonly GghpDataTableColumn<TestRow>[] = [
+    {
+      key: 'name',
+      label: 'Name',
+      value: row => row.name,
+      filter: { type: 'text' }
+    },
+    {
+      key: 'score',
+      label: 'Score',
+      value: row => row.score,
+      sortValue: row => row.score,
+      kind: 'number',
+      filter: {
+        type: 'number',
+        operators: ['range', 'equal', 'greaterThan', 'lessThan']
+      }
+    },
+    {
+      key: 'action',
+      label: 'Action',
+      value: row => row.action,
+      filter: {
+        type: 'select',
+        options: [
+          { label: 'Buy', value: 'BUY' },
+          { label: 'Watch', value: 'WATCH' }
+        ]
+      }
+    },
+    {
+      key: 'id',
+      label: 'Identifier',
+      value: row => row.id,
+      optional: true,
+      defaultVisible: false
+    }
+  ];
+
+  async function createTable() {
+    await TestBed.configureTestingModule({
+      imports: [GghpDataTableComponent]
+    }).compileComponents();
+    const fixture = TestBed.createComponent(GghpDataTableComponent<TestRow>);
+    fixture.componentRef.setInput('rows', rows);
+    fixture.componentRef.setInput('columns', columns);
+    fixture.componentRef.setInput('rowIdentity', (row: TestRow) => row.id);
+    fixture.componentRef.setInput('defaultSort', { key: 'score', direction: 'asc' });
+    fixture.componentRef.setInput('pageSizeOptions', [2, 3]);
+    fixture.componentRef.setInput('initialPageSize', 2);
+    fixture.detectChanges();
+    return fixture;
+  }
+
+  it('sorts raw numeric values and changes direction when a sortable header is clicked', async () => {
+    const fixture = await createTable();
+    const body = fixture.nativeElement.querySelector('tbody') as HTMLTableSectionElement;
+
+    expect(body.textContent).toContain('Alpha');
+    expect(body.textContent?.indexOf('Alpha')).toBeLessThan(body.textContent?.indexOf('Gamma') ?? 0);
+
+    (fixture.nativeElement.querySelector('[aria-label="Sort by Score"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    expect(body.textContent?.indexOf('Beta')).toBeLessThan(body.textContent?.indexOf('Gamma') ?? 0);
+    fixture.destroy();
+  });
+
+  it('uses direction-aware null placement and deterministic identity tie-breaking', async () => {
+    const fixture = await createTable();
+    fixture.componentRef.setInput('rows', [
+      { id: 'two', name: 'Two', score: 4, action: 'BUY' },
+      { id: 'missing', name: 'Missing', score: null, action: 'WATCH' },
+      { id: 'low', name: 'Low', score: 1, action: 'BUY' },
+      { id: 'one', name: 'One', score: 4, action: 'BUY' }
+    ]);
+    fixture.componentRef.setInput('pageSizeOptions', [10]);
+    fixture.componentRef.setInput('initialPageSize', 10);
+    fixture.detectChanges();
+
+    const names = (): string[] => Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('tbody tr')
+    ).map(row => row.querySelector('td')?.textContent?.trim() ?? '');
+    expect(names()).toEqual(['Missing', 'Low', 'One', 'Two']);
+
+    (fixture.nativeElement.querySelector(
+      '[aria-label="Sort by Score"]'
+    ) as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(names()).toEqual(['Two', 'One', 'Low', 'Missing']);
+    fixture.destroy();
+  });
+
+  it('applies text, numeric, and select filters and clears an individual filter', async () => {
+    const fixture = await createTable();
+    const nativeElement = fixture.nativeElement as HTMLElement;
+
+    const filterDetails = nativeElement.querySelector(
+      'details.column-filter-details'
+    ) as HTMLDetailsElement;
+    (filterDetails.querySelector('summary') as HTMLElement).click();
+    expect(filterDetails.open).toBe(true);
+    const nameFilter = nativeElement.querySelector('input[aria-label="Filter Name"]') as HTMLInputElement;
+    nameFilter.value = 'alpha';
+    nameFilter.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(nativeElement.querySelector('tbody')?.textContent).toContain('Alpha');
+    expect(nativeElement.querySelector('tbody')?.textContent).not.toContain('Beta');
+
+    nativeElement.querySelector('[aria-label="Clear Name filter"]')?.dispatchEvent(
+      new Event('click')
+    );
+    const minimumScore = nativeElement.querySelector('[aria-label="Minimum Score"]') as HTMLInputElement;
+    minimumScore.value = '3';
+    minimumScore.dispatchEvent(new Event('input', { bubbles: true }));
+    fixture.detectChanges();
+    expect(nativeElement.querySelector('tbody')?.textContent).not.toContain('Alpha');
+    expect(nativeElement.querySelector('tbody')?.textContent).toContain('Gamma');
+
+    const actionFilter = nativeElement.querySelector('select[aria-label="Filter Action"]') as HTMLSelectElement;
+    actionFilter.value = 'WATCH';
+    actionFilter.dispatchEvent(new Event('change', { bubbles: true }));
+    fixture.detectChanges();
+    expect(nativeElement.querySelector('tbody')?.textContent).toContain('Beta');
+    expect(nativeElement.querySelector('tbody')?.textContent).not.toContain('Gamma');
+
+    nativeElement.querySelector('[aria-label="Clear filters"]')?.dispatchEvent(new Event('click'));
+    fixture.detectChanges();
+    expect(nativeElement.querySelector('tbody')?.textContent).toContain('Alpha');
+    expect(nativeElement.querySelector('tbody')?.textContent).toContain('Gamma');
+    fixture.destroy();
+  });
+
+  it('supports equal, greater-than, less-than, and inclusive numeric-range filters', async () => {
+    const fixture = await createTable();
+    const nativeElement = fixture.nativeElement as HTMLElement;
+    const operator = nativeElement.querySelector(
+      'select[aria-label="Comparison for Score"]'
+    ) as HTMLSelectElement;
+    const setOperator = (value: string): void => {
+      operator.value = value;
+      operator.dispatchEvent(new Event('change', { bubbles: true }));
+      fixture.detectChanges();
+    };
+    const setValue = (label: string, value: string): void => {
+      const input = nativeElement.querySelector(
+        `input[aria-label="${label} Score"]`
+      ) as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      fixture.detectChanges();
+    };
+
+    setOperator('equal');
+    setValue('Equal to', '3');
+    expect(nativeElement.querySelector('tbody')?.textContent).toContain('Gamma');
+    expect(nativeElement.querySelector('tbody')?.textContent).not.toContain('Alpha');
+
+    setOperator('greaterThan');
+    setValue('Greater than', '3');
+    expect(nativeElement.querySelector('tbody')?.textContent).toContain('Beta');
+    expect(nativeElement.querySelector('tbody')?.textContent).not.toContain('Gamma');
+
+    setOperator('lessThan');
+    setValue('Less than', '3');
+    expect(nativeElement.querySelector('tbody')?.textContent).toContain('Alpha');
+    expect(nativeElement.querySelector('tbody')?.textContent).not.toContain('Gamma');
+
+    setOperator('range');
+    const minimum = nativeElement.querySelector(
+      'input[aria-label="Minimum Score"]'
+    ) as HTMLInputElement;
+    const maximum = nativeElement.querySelector(
+      'input[aria-label="Maximum Score"]'
+    ) as HTMLInputElement;
+    minimum.value = '2';
+    maximum.value = '3';
+    minimum.dispatchEvent(new Event('input', { bubbles: true }));
+    maximum.dispatchEvent(new Event('input', { bubbles: true }));
+    fixture.detectChanges();
+    expect(nativeElement.querySelector('tbody')?.textContent).toContain('Alpha');
+    expect(nativeElement.querySelector('tbody')?.textContent).toContain('Gamma');
+    expect(nativeElement.querySelector('tbody')?.textContent).not.toContain('Beta');
+    fixture.destroy();
+  });
+
+  it('stages optional columns in the searchable chooser until applied', async () => {
+    const fixture = await createTable();
+    const nativeElement = fixture.nativeElement as HTMLElement;
+
+    expect(nativeElement.querySelector('th')?.textContent).not.toContain('Identifier');
+    (nativeElement.querySelector('button[aria-controls^="gghp-data-table-columns"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(nativeElement.querySelector('[role="dialog"][aria-label="Choose columns"]')).not.toBeNull();
+
+    const search = nativeElement.querySelector('[aria-label="Search fields"]') as HTMLInputElement;
+    search.value = 'identifier';
+    search.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    const checkbox = nativeElement.querySelector('.column-options input') as HTMLInputElement;
+    checkbox.click();
+    fixture.detectChanges();
+    expect(nativeElement.querySelector('th')?.textContent).not.toContain('Identifier');
+
+    (Array.from(nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>)
+      .find(button => button.textContent?.includes('Apply selected columns')) as HTMLButtonElement)
+      .click();
+    fixture.detectChanges();
+    expect(nativeElement.querySelector('thead')?.textContent).toContain('Identifier');
+    fixture.destroy();
+  });
+
+  it('deduplicates configured column keys without changing selected rows or active filters', async () => {
+    const fixture = await createTable();
+    const component = fixture.componentInstance;
+    const nativeElement = fixture.nativeElement as HTMLElement;
+    fixture.componentRef.setInput('columns', [...columns, columns[0]]);
+    fixture.componentRef.setInput('selectionConfig', {
+      selectedKeys: new Set(['one']),
+      rowLabel: (row: TestRow) => row.name
+    });
+    fixture.detectChanges();
+
+    const nameFilter = nativeElement.querySelector(
+      'input[aria-label="Filter Name"]'
+    ) as HTMLInputElement;
+    nameFilter.value = 'alpha';
+    nameFilter.dispatchEvent(new Event('input', { bubbles: true }));
+    fixture.detectChanges();
+    (nativeElement.querySelector(
+      'button[aria-controls^="gghp-data-table-columns"]'
+    ) as HTMLButtonElement).click();
+    fixture.detectChanges();
+    const search = nativeElement.querySelector(
+      'input[aria-label="Search fields"]'
+    ) as HTMLInputElement;
+    search.value = 'identifier';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    fixture.detectChanges();
+    (Array.from(nativeElement.querySelectorAll('button'))
+      .find(button => button.textContent?.includes('Apply selected columns')) as HTMLButtonElement)
+      .click();
+    fixture.detectChanges();
+
+    expect(nativeElement.querySelectorAll('thead th[scope="col"]')).toHaveLength(4);
+    expect(nativeElement.querySelector('tbody')?.textContent).toContain('Alpha');
+    expect(nativeElement.querySelector('tbody')?.textContent).not.toContain('Beta');
+    expect((nativeElement.querySelector(
+      'input[aria-label="Select Alpha"]'
+    ) as HTMLInputElement).checked).toBe(true);
+    expect(component.filterState('name').text).toBe('alpha');
+    fixture.destroy();
+  });
+
+  it('renders cells through the configured typed template renderer', async () => {
+    await TestBed.configureTestingModule({
+      imports: [RendererHostComponent]
+    }).compileComponents();
+    const fixture = TestBed.createComponent(RendererHostComponent);
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('.custom-renderer')?.textContent)
+      .toBe('Rendered:Rendered');
+    fixture.destroy();
+  });
+
+  it('emits selection and visible-page action context and supports page-size changes', async () => {
+    const fixture = await createTable();
+    const component = fixture.componentInstance;
+    const selection = vi.fn();
+    const actions: GghpDataTableActionEvent<TestRow>[] = [];
+    component.selectionChange.subscribe(selection);
+    component.action.subscribe(event => actions.push(event));
+    fixture.componentRef.setInput('selectionConfig', {
+      selectedKeys: new Set<string>(),
+      selectAllLabel: 'Select all rows'
+    });
+    fixture.componentRef.setInput('footerActions', [
+      { id: 'copy-page', label: 'Copy page', placement: 'footer' },
+      { id: 'download-csv', label: 'Download CSV', placement: 'footer' }
+    ]);
+    fixture.detectChanges();
+
+    (fixture.nativeElement.querySelector('[aria-label="Select all rows"]') as HTMLInputElement).click();
+    expect(selection).toHaveBeenCalledWith(new Set(['one', 'two', 'three']));
+
+    (fixture.nativeElement.querySelector('[aria-label="Next page"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('tbody')?.textContent).toContain('Beta');
+
+    const pageSize = fixture.nativeElement.querySelector('.page-size select') as HTMLSelectElement;
+    pageSize.value = '3';
+    pageSize.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    (Array.from(fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>)
+      .find(button => button.textContent?.includes('Copy page')) as HTMLButtonElement)
+      .click();
+    (Array.from(fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>)
+      .find(button => button.textContent?.includes('Download CSV')) as HTMLButtonElement)
+      .click();
+    expect(actions[0].pageRows.map(row => row.id)).toEqual(['one', 'three', 'two']);
+    expect(actions[1].filteredRows.map(row => row.id)).toEqual(['one', 'three', 'two']);
+    expect(actions.map(event => event.actionId)).toEqual(['copy-page', 'download-csv']);
+    expect(actions[0].columns.map(column => column.key)).toEqual(['name', 'score', 'action']);
+    fixture.destroy();
+  });
+
+  it('shows loading, empty, and error states without inventing rows', async () => {
+    const fixture = await createTable();
+    fixture.componentRef.setInput('rows', []);
+    fixture.componentRef.setInput('loading', true);
+    fixture.componentRef.setInput('error', 'Table data failed to load.');
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('[role="status"]')?.textContent).toContain('Loading');
+    expect(fixture.nativeElement.querySelector('[role="alert"]')?.textContent).toContain('failed to load');
+    expect(fixture.nativeElement.querySelector('tbody')).toBeNull();
+    fixture.destroy();
+  });
+});

@@ -1,4 +1,12 @@
-import { Component, OnInit, computed, effect, inject, signal } from '@angular/core';
+import {
+  Component,
+  OnInit,
+  computed,
+  effect,
+  inject,
+  signal
+} from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import {
   FormControl,
   FormRecord,
@@ -50,6 +58,15 @@ import {
 import { MetricCardComponent } from '../../../shared/metric-card/metric-card.component';
 import { LoadingComponent } from '../../../shared/loading/loading.component';
 import { ErrorMessageComponent } from '../../../shared/error-message/error-message.component';
+import { GghpDataTableComponent } from '../../../shared/gghp-data-table/gghp-data-table.component';
+import {
+  type GghpDataTableAction,
+  type GghpDataTableActionEvent,
+  type GghpDataTableColumn,
+  type GghpDataTableFilter,
+  type GghpDataTableSelection,
+  type GghpDataTableSort
+} from '../../../shared/gghp-data-table/gghp-data-table.models';
 import { AUTHENTICATION } from '../../../core/auth/authentication';
 import { SettingsStorageService } from '../../settings/service/settings-storage.service';
 import {
@@ -104,7 +121,7 @@ type PortfolioColumnKey =
   | 'currentValue'
   | 'navDate'
   | 'signal';
-type PortfolioColumnKind = 'text' | 'currency' | 'percent' | 'number';
+type PortfolioColumnKind = 'text' | 'currency' | 'percent' | 'number' | 'action' | 'badge';
 type FilterBound = 'min' | 'max';
 
 interface PortfolioColumn {
@@ -183,20 +200,20 @@ const HOLDING_DETAIL_FIELDS: Readonly<Record<HoldingDetailTab, readonly HoldingD
 
 const EQUITY_COLUMNS: readonly PortfolioColumn[] = [
   { key: 'symbol', label: 'TICKER', kind: 'text', filterable: true },
-  { key: 'action', label: 'ACTION', kind: 'text' },
+  { key: 'action', label: 'ACTION', kind: 'action', filterable: true },
   { key: 'allocationPercentage', label: 'WEIGHT %', kind: 'percent', filterable: true },
-  { key: 'profitLoss', label: 'P&L', kind: 'currency', filterable: true },
+  { key: 'profitLoss', label: 'P&L', kind: 'currency', filterable: true, signed: true },
   { key: 'returnPercentage', label: 'RETURN %', kind: 'percent', filterable: true, signed: true },
-  { key: 'dailyChange', label: '1D %', kind: 'percent', sortable: false, signed: true },
-  { key: 'oneMonthChange', label: '1M %', kind: 'percent', sortable: false, signed: true },
-  { key: 'threeMonthChange', label: '3M %', kind: 'percent', sortable: false, signed: true },
+  { key: 'dailyChange', label: '1D %', kind: 'percent', filterable: true, signed: true },
+  { key: 'oneMonthChange', label: '1M %', kind: 'percent', filterable: true, signed: true },
+  { key: 'threeMonthChange', label: '3M %', kind: 'percent', filterable: true, signed: true },
   { key: 'marketPrice', label: 'LTP', kind: 'currency', filterable: true },
   { key: 'averageCost', label: 'AVG COST', kind: 'currency', filterable: true },
   { key: 'marketValue', label: 'MKT VALUE', kind: 'currency', filterable: true },
-  { key: 'horizon', label: 'HORIZON', kind: 'text', sortable: false },
-  { key: 'technicalScore', label: 'TECH SCORE', kind: 'text', sortable: false },
-  { key: 'gateReason', label: 'GATE WHY', kind: 'text', sortable: false },
-  { key: 'aiReview', label: 'AI REVIEW', kind: 'text', sortable: false }
+  { key: 'horizon', label: 'HORIZON', kind: 'text', filterable: true },
+  { key: 'technicalScore', label: 'TECH SCORE', kind: 'text', filterable: true },
+  { key: 'gateReason', label: 'GATE WHY', kind: 'badge', filterable: true },
+  { key: 'aiReview', label: 'AI REVIEW', kind: 'text' }
 ];
 
 const TRADING_COLUMNS: readonly PortfolioColumn[] = [
@@ -238,9 +255,11 @@ const MUTUAL_FUND_COLUMNS: readonly PortfolioColumn[] = [
     MatButtonModule,
     ReactiveFormsModule,
     RouterLink,
+    NgTemplateOutlet,
     MetricCardComponent,
     LoadingComponent,
-    ErrorMessageComponent
+    ErrorMessageComponent,
+    GghpDataTableComponent
   ],
   templateUrl: './dashboard.component.html',
   styleUrl: './dashboard.component.scss'
@@ -368,6 +387,110 @@ export class DashboardComponent implements OnInit {
   readonly tableColumns = computed(() =>
     this.columnsForTab(this.selectedHoldingsTab())
   );
+  readonly equityTableColumns: readonly GghpDataTableColumn<CalculatedHolding>[] =
+    EQUITY_COLUMNS.map(column => ({
+      key: column.key,
+      label: column.label,
+      kind: column.kind,
+      value: holding => this.valueFor(holding, column.key),
+      formatter: (_value, holding) => this.formatEquityPortfolioValue(holding, column),
+      sortable: column.sortable,
+      sortValue: column.key === 'technicalScore'
+        ? holding => {
+            const score = holding.positiveChecks
+              ?? holding.enrichment?.positiveChecks
+              ?? null;
+            return score === null ? null : score / 22;
+          }
+        : column.key === 'horizon'
+          ? holding => this.horizonSortValue(holding)
+          : holding => this.sortableValue(this.valueFor(holding, column.key)),
+      compare: column.key === 'action'
+        ? (left, right) => this.compareEquityActionRank(left, right)
+        : undefined,
+      defaultSortDirection: column.key === 'symbol' ? 'asc' : 'desc',
+      filter: this.equityColumnFilter(column),
+      preferredWidth: this.equityColumnWidth(column.key),
+      minWidth: this.equityColumnMinWidth(column.key),
+      maxWidth: this.equityColumnMaxWidth(column.key),
+      align: ['currency', 'percent', 'number'].includes(column.kind) ? 'right' : 'left',
+      dataAttribute: column.key === 'action'
+        ? 'action'
+        : column.key === 'gateReason'
+          ? 'gate'
+          : ['profitLoss', 'returnPercentage'].includes(column.key)
+            ? 'financial-sign'
+            : undefined,
+      tone: column.key === 'action'
+        ? holding => this.actionTone(holding)
+        : column.key === 'gateReason'
+          ? holding => this.gateTone(holding)
+          : column.key === 'horizon'
+            ? holding => this.actionTone(holding)
+            : column.key === 'aiReview'
+              ? holding => this.aiReviewTone(holding)
+          : ['profitLoss', 'returnPercentage'].includes(column.key)
+            ? holding => this.financialSign(holding, column.key)
+            : undefined,
+      badges: column.key === 'symbol'
+        ? holding => [
+            ...(holding.exchange
+              ? [{ label: holding.exchange, tone: 'muted' as const }]
+              : []),
+            ...(holding.fno ?? holding.enrichment?.fno
+              ? [{ label: 'F&O', tone: 'gold' as const }]
+              : [])
+          ]
+        : undefined,
+      meter: column.key === 'technicalScore'
+        ? holding => {
+            const score = holding.positiveChecks
+              ?? holding.enrichment?.positiveChecks
+              ?? null;
+            return score === null
+              ? null
+              : { value: score, max: 22, label: 'Technical score' };
+          }
+        : undefined
+    }));
+  readonly equityDefaultSort: GghpDataTableSort = {
+    key: 'action',
+    direction: 'desc'
+  };
+  readonly equityPageSizeOptions = [10, 25, 50, 100] as const;
+  readonly equityToolbarActions = computed<readonly GghpDataTableAction<CalculatedHolding>[]>(() => [
+    {
+      id: 'add-to-cart',
+      label: this.addingToCart() ? 'Adding…' : 'Add to cart',
+      placement: 'toolbar',
+      variant: 'primary',
+      disabled: this.addingToCart()
+    }
+  ]);
+  readonly equityFooterActions: readonly GghpDataTableAction<CalculatedHolding>[] = [
+    {
+      id: 'copy-page',
+      label: 'Copy page',
+      placement: 'footer',
+      disabled: context => context.pageRows.length === 0
+    },
+    {
+      id: 'download-csv',
+      label: 'Download CSV',
+      placement: 'footer',
+      disabled: context => context.filteredRows.length === 0
+    }
+  ];
+  readonly holdingRowIdentity = (holding: CalculatedHolding): string =>
+    this.holdingKey(holding);
+  readonly holdingRowLabel = (holding: CalculatedHolding): string => holding.symbol;
+  readonly holdingDetailsIdentity = (holding: CalculatedHolding): string =>
+    this.holdingDetailsId(holding);
+  readonly equitySelectionConfig = computed<GghpDataTableSelection<CalculatedHolding>>(() => ({
+    selectedKeys: this.selectedHoldingKeys(),
+    selectAllLabel: 'Select all filtered holdings',
+    rowLabel: this.holdingRowLabel
+  }));
   readonly page = signal(1);
   readonly pageSize = signal(10);
   readonly filtersExpanded = signal(false);
@@ -387,6 +510,7 @@ export class DashboardComponent implements OnInit {
   ];
   readonly cartMessage = signal<string | null>(null);
   readonly cartError = signal<string | null>(null);
+  readonly emptyCartSelectionNotice = signal(false);
   readonly addingToCart = signal(false);
   readonly filteredHoldings = computed(() => {
     const columns = this.tableColumns();
@@ -982,9 +1106,14 @@ export class DashboardComponent implements OnInit {
 
   async addSelectedToCart(): Promise<void> {
     const selected = this.selectedOnTab();
-    if (selected.length === 0 || !['Equities', 'Trading'].includes(this.selectedHoldingsTab())) {
+    if (!['Equities', 'Trading'].includes(this.selectedHoldingsTab())) {
       return;
     }
+    if (selected.length === 0) {
+      this.emptyCartSelectionNotice.set(true);
+      return;
+    }
+    this.emptyCartSelectionNotice.set(false);
     this.addingToCart.set(true);
     this.cartMessage.set(null);
     this.cartError.set(null);
@@ -1006,25 +1135,65 @@ export class DashboardComponent implements OnInit {
     }
   }
 
+  updateTableSelection(keys: ReadonlySet<string>): void {
+    this.selectedHoldingKeys.set(keys);
+  }
+
+  dismissEmptyCartSelectionNotice(): void {
+    this.emptyCartSelectionNotice.set(false);
+  }
+
+  updateExpandedHoldings(keys: ReadonlySet<string>): void {
+    this.expandedHoldingKeys.set(keys);
+  }
+
+  handleEquityTableAction(event: GghpDataTableActionEvent<CalculatedHolding>): void {
+    const columns = this.equityColumnsForTable(event.columns);
+    switch (event.actionId) {
+      case 'add-to-cart':
+        void this.addSelectedToCart();
+        break;
+      case 'copy-page':
+        void this.copyPortfolioRows(event.pageRows, columns);
+        break;
+      case 'download-csv':
+        this.downloadPortfolioRows(event.filteredRows, columns);
+        break;
+    }
+  }
+
   portfolioCsv(): string {
-    const columns = this.tableColumns();
-    const rows = [
+    return this.portfolioCsvFor(this.filteredHoldings(), this.tableColumns());
+  }
+
+  private portfolioCsvFor(
+    rows: readonly CalculatedHolding[],
+    columns: readonly PortfolioColumn[]
+  ): string {
+    const csvRows = [
       columns.map(column => this.csvCell(column.label)).join(','),
-      ...this.filteredHoldings().map(holding =>
+      ...rows.map(holding =>
         columns.map(column =>
           this.csvCell(this.csvValue(this.valueFor(holding, column.key)))
         ).join(',')
       )
     ];
-    return rows.join('\r\n');
+    return csvRows.join('\r\n');
   }
 
   downloadPortfolioCsv(): void {
+    this.downloadPortfolioRows(this.filteredHoldings(), this.tableColumns());
+  }
+
+  private downloadPortfolioRows(
+    rows: readonly CalculatedHolding[],
+    columns: readonly PortfolioColumn[]
+  ): void {
     const anchor = document.createElement('a');
     let url: string | null = null;
     this.cartError.set(null);
     try {
-      const csv = this.portfolioCsv();
+      const csv = this.portfolioCsvFor(rows, columns);
       const blob = new Blob([`\ufeff${csv}`], { type: 'text/csv;charset=utf-8' });
       url = URL.createObjectURL(blob);
       anchor.href = url;
@@ -1046,13 +1215,17 @@ export class DashboardComponent implements OnInit {
   }
 
   async copyPortfolioPage(): Promise<void> {
-    const columns = this.tableColumns();
+    await this.copyPortfolioRows(this.pageHoldings(), this.tableColumns());
+  }
+
+  private async copyPortfolioRows(
+    rows: readonly CalculatedHolding[],
+    columns: readonly PortfolioColumn[]
+  ): Promise<void> {
     const content = [
       columns.map(column => column.label).join('\t'),
-      ...this.pageHoldings().map(holding =>
-        columns.map(column =>
-          this.csvValue(this.valueFor(holding, column.key))
-        ).join('\t')
+      ...rows.map(holding =>
+        columns.map(column => this.csvValue(this.valueFor(holding, column.key))).join('\t')
       )
     ].join('\n');
     try {
@@ -1100,6 +1273,23 @@ export class DashboardComponent implements OnInit {
       return new Intl.NumberFormat('en-IN', { maximumFractionDigits: 4 }).format(value);
     }
     return String(value);
+  }
+
+  private formatEquityPortfolioValue(
+    holding: CalculatedHolding,
+    column: PortfolioColumn
+  ): string {
+    const value = this.valueFor(holding, column.key);
+    if (value === null) {
+      return '—';
+    }
+    if (column.key === 'allocationPercentage' && typeof value === 'number') {
+      return `${value.toFixed(1)}%`;
+    }
+    const formatted = this.formatPortfolioValue(holding, column);
+    return column.key === 'profitLoss' && typeof value === 'number' && value > 0
+      ? `+${formatted}`
+      : formatted;
   }
 
   brokerSyncDiagnostics(): string | null {
@@ -2056,6 +2246,254 @@ export class DashboardComponent implements OnInit {
       case 'F&O':
         return [];
     }
+  }
+
+  private equityColumnsForTable(
+    columns: readonly GghpDataTableColumn<CalculatedHolding>[]
+  ): readonly PortfolioColumn[] {
+    const visibleKeys = new Set(columns.map(column => column.key));
+    return EQUITY_COLUMNS.filter(column => visibleKeys.has(column.key));
+  }
+
+  private equityColumnFilter(
+    column: PortfolioColumn
+  ): GghpDataTableFilter<CalculatedHolding> | undefined {
+    if (!column.filterable) {
+      return undefined;
+    }
+
+    const numberFilter = (
+      value: (holding: CalculatedHolding) => number | null
+    ): GghpDataTableFilter<CalculatedHolding> => ({
+      type: 'number',
+      value,
+      operators: ['range', 'equal', 'greaterThan', 'lessThan']
+    });
+
+    switch (column.key) {
+      case 'symbol':
+        return {
+          type: 'text',
+          value: holding => holding.symbol
+        };
+      case 'action':
+        return {
+          type: 'select',
+          value: holding => {
+            const value = this.valueFor(holding, 'action');
+            return typeof value === 'string' || typeof value === 'number'
+              ? value
+              : null;
+          },
+          options: [
+            'ADD / STRONG BUY',
+            'BUY',
+            'WATCH',
+            'TRIM / EXIT',
+            'NOT RATED'
+          ].map(action => ({ label: action, value: action }))
+        };
+      case 'dailyChange':
+        return {
+          type: 'select',
+          value: holding => this.numericValue(this.valueFor(holding, 'dailyChange')),
+          options: [
+            { label: 'Gainers', value: 'up' },
+            { label: 'Losers', value: 'down' }
+          ],
+          matches: (_holding, value, selected) =>
+            typeof value === 'number'
+            && (selected === 'up' ? value >= 0 : selected === 'down' && value < 0)
+        };
+      case 'oneMonthChange':
+        return {
+          type: 'select',
+          value: holding => this.numericValue(this.valueFor(holding, 'oneMonthChange')),
+          options: [
+            { label: 'Positive', value: '0' },
+            { label: '10%+', value: '10' }
+          ],
+          matches: (_holding, value, selected) =>
+            typeof value === 'number' && value >= Number(selected)
+        };
+      case 'horizon':
+        return {
+          type: 'select',
+          value: holding => this.horizonSortValue(holding),
+          options: [
+            { label: '3–12M', value: 'SHORT-TERM' },
+            { label: '3Y+', value: 'LONG-TERM' },
+            { label: '3–12M • 3Y+', value: 'SHORT + LONG' },
+            { label: 'REJECT', value: 'REJECT' }
+          ]
+        };
+      case 'technicalScore':
+        return {
+          type: 'select',
+          value: holding => {
+            const score = holding.positiveChecks
+              ?? holding.enrichment?.positiveChecks
+              ?? null;
+            return score === null ? null : score / 22 * 100;
+          },
+          options: [
+            { label: '25%+', value: '25' },
+            { label: '50%+', value: '50' },
+            { label: '75%+', value: '75' }
+          ],
+          matches: (_holding, value, selected) =>
+            typeof value === 'number' && value >= Number(selected)
+        };
+      case 'gateReason':
+        return {
+          type: 'text',
+          value: holding => this.sortableValue(this.valueFor(holding, 'gateReason')),
+          placeholder: 'Search gate reason'
+        };
+      case 'allocationPercentage':
+      case 'profitLoss':
+      case 'returnPercentage':
+      case 'threeMonthChange':
+      case 'marketPrice':
+      case 'averageCost':
+      case 'marketValue':
+        return numberFilter(holding =>
+          this.numericValue(this.valueFor(holding, column.key))
+        );
+      default:
+        return undefined;
+    }
+  }
+
+  private numericValue(value: unknown): number | null {
+    return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  }
+
+  private sortableValue(value: unknown): string | number | null {
+    return typeof value === 'string' || typeof value === 'number' ? value : null;
+  }
+
+  private horizonSortValue(holding: CalculatedHolding): string | null {
+    const horizon = this.valueFor(holding, 'horizon');
+    if (typeof horizon !== 'string') {
+      return null;
+    }
+    switch (horizon) {
+      case '3–12M': return 'SHORT-TERM';
+      case '3Y+': return 'LONG-TERM';
+      case '3–12M • 3Y+': return 'SHORT + LONG';
+      default: return horizon;
+    }
+  }
+
+  private equityColumnWidth(key: PortfolioColumnKey): string | undefined {
+    switch (key) {
+      case 'symbol':
+        return '10rem';
+      case 'action':
+        return '11rem';
+      case 'allocationPercentage':
+      case 'returnPercentage':
+      case 'dailyChange':
+      case 'oneMonthChange':
+      case 'threeMonthChange':
+        return '7.5rem';
+      case 'profitLoss':
+      case 'marketValue':
+        return '9rem';
+      case 'marketPrice':
+      case 'averageCost':
+        return '8rem';
+      case 'horizon':
+        return '9.5rem';
+      case 'technicalScore':
+        return '8.5rem';
+      default:
+        return undefined;
+    }
+  }
+
+  private equityColumnMinWidth(key: PortfolioColumnKey): string | undefined {
+    switch (key) {
+      case 'symbol': return '9rem';
+      case 'action': return '10rem';
+      case 'horizon': return '9rem';
+      case 'gateReason':
+      case 'aiReview': return '12rem';
+      case 'technicalScore': return '8rem';
+      case 'profitLoss':
+      case 'marketValue':
+      case 'marketPrice':
+      case 'averageCost': return '7rem';
+      default:
+        return ['allocationPercentage', 'returnPercentage', 'dailyChange',
+          'oneMonthChange', 'threeMonthChange'].includes(key) ? '6.5rem' : undefined;
+    }
+  }
+
+  private equityColumnMaxWidth(key: PortfolioColumnKey): string | undefined {
+    return key === 'gateReason' || key === 'aiReview' ? '22rem' : undefined;
+  }
+
+  private actionTone(
+    holding: CalculatedHolding
+  ): 'positive' | 'negative' | 'neutral' | 'warning' {
+    const action = String(this.valueFor(holding, 'action') ?? '').toUpperCase();
+    if (['ADD / STRONG BUY', 'STRONG BUY', 'BUY'].includes(action)) {
+      return 'positive';
+    }
+    if (['TRIM / EXIT', 'REJECTED', 'SELL', 'STRONG SELL'].includes(action)) {
+      return 'negative';
+    }
+    if (action === 'WATCH') {
+      return 'warning';
+    }
+    return 'neutral';
+  }
+
+  private compareEquityActionRank(
+    left: CalculatedHolding,
+    right: CalculatedHolding
+  ): number {
+    const leftAction = String(this.valueFor(left, 'action') ?? 'NOT RATED').toUpperCase();
+    const rightAction = String(this.valueFor(right, 'action') ?? 'NOT RATED').toUpperCase();
+    return (ACTION_SORT_RANK[leftAction] ?? -1) - (ACTION_SORT_RANK[rightAction] ?? -1);
+  }
+
+  private aiReviewTone(
+    holding: CalculatedHolding
+  ): 'positive' | 'negative' | 'neutral' | 'warning' | 'muted' {
+    const review = String(this.valueFor(holding, 'aiReview') ?? '').toUpperCase();
+    if (!review || review === '—') {
+      return 'muted';
+    }
+    if (review.startsWith('ADD') || review.startsWith('BUY')) {
+      return 'positive';
+    }
+    if (review.startsWith('TRIM') || review.startsWith('EXIT') || review.startsWith('SELL')) {
+      return 'negative';
+    }
+    if (review.startsWith('HOLD')) {
+      return 'warning';
+    }
+    return 'neutral';
+  }
+
+  private gateTone(
+    holding: CalculatedHolding
+  ): 'positive' | 'negative' | 'warning' | 'muted' {
+    const reason = String(this.valueFor(holding, 'gateReason') ?? '');
+    if (reason === 'All Gates Passed') {
+      return 'positive';
+    }
+    if (
+      reason === 'Horizon REJECT'
+      || reason.includes('Below minimum')
+      || reason.includes('Jev Gate')
+    ) {
+      return 'negative';
+    }
+    return reason ? 'warning' : 'muted';
   }
 
   private matchesColumnFilter(

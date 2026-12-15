@@ -72,6 +72,22 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
   await expect(page.locator('.stale')).toHaveCount(0);
   await expect(page.locator('.holdings-table tbody')).toContainText('E2E');
   await expect(page.locator('.exchange-badge')).toHaveText('NSE');
+  await expect(page.locator('.holdings-table thead tr:first-child th')).toHaveCount(17);
+  const tickerLayout = await page.locator('.ticker-cell .ticker-content').first()
+    .evaluate(element => ({
+      display: getComputedStyle(element).display,
+      flexWrap: getComputedStyle(element).flexWrap,
+      badgeIsInline: element.querySelector('.exchange-badge')?.parentElement === element
+    }));
+  expect(tickerLayout).toEqual({
+    display: 'inline-flex',
+    flexWrap: 'nowrap',
+    badgeIsInline: true
+  });
+  const equityRowHeight = await page.locator(
+    '.holdings-table tbody tr:not(.holding-details-row)'
+  ).first().evaluate(row => row.getBoundingClientRect().height);
+  expect(equityRowHeight).toBeLessThanOrEqual(48);
   await expect(page.getByRole('button', { name: 'Portfolio AI Thesis' })).toBeEnabled();
   const thesisButton = page.getByRole('button', { name: 'Portfolio AI Thesis' });
   await expect(thesisButton.locator('.mdc-button__label'))
@@ -115,14 +131,12 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
   expect(mobileTableLayout.tableScrollWidth).toBeGreaterThan(mobileTableLayout.tableWidth);
   if (process.env.INVESTIQ_CAPTURE_PORTFOLIO_SCREENSHOT === '1') {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.evaluate(() => window.scrollTo(0, 0));
-    await expect(page.getByRole('heading', { name: 'GGHP' })).toBeInViewport();
+    await page.locator('app-gghp-data-table').scrollIntoViewIfNeeded();
     await page.screenshot({
       path: 'test-results/playwright/portfolio-connected-1440x900.png'
     });
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.evaluate(() => window.scrollTo(0, 0));
-    await expect(page.getByRole('heading', { name: 'GGHP' })).toBeInViewport();
+    await page.locator('app-gghp-data-table').scrollIntoViewIfNeeded();
     await page.screenshot({
       path: 'test-results/playwright/portfolio-connected-390x844.png'
     });
@@ -166,6 +180,11 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
   await expect(page.locator(
     '.holdings-table tbody td[data-financial-sign="positive"]'
   ).first()).toHaveCSS('color', 'rgb(34, 197, 94)');
+  await page.getByRole('button', { name: 'Add to cart' }).click();
+  const cartNotice = page.getByRole('alertdialog', { name: 'Add to cart notification' });
+  await expect(cartNotice)
+    .toContainText('Select at least one stock to add to your cart.');
+  await cartNotice.getByRole('button', { name: 'OK', exact: true }).click();
   await page.getByRole('checkbox', { name: 'Select E2E' }).check();
   const selectedHoldingRow = page.locator('.holdings-table tbody tr[data-selected="true"]');
   await expect(selectedHoldingRow).toHaveCount(1);
@@ -173,6 +192,14 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
     .toHaveCSS('background-color', 'rgba(201, 162, 39, 0.18)');
 
   await page.getByRole('button', { name: 'Add filters' }).click();
+  await expect(page.getByRole('dialog', { name: 'Choose columns' })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  const weightFilterSummary = page.locator('summary[aria-label="Filter WEIGHT %"]');
+  await weightFilterSummary.click();
+  await page.getByLabel('Comparison for WEIGHT %').selectOption('equal');
+  await page.getByLabel('Equal to WEIGHT %').fill('100');
+  await expect(page.locator('.holdings-table tbody')).toContainText('E2E');
+  await page.getByRole('button', { name: 'Clear filters' }).click();
   const tickerFilterSummary = page.locator('summary[aria-label="Filter TICKER"]');
   const tickerFilterInput = page.getByRole('searchbox', { name: 'Filter TICKER' });
   await expect(tickerFilterInput).toBeHidden();
@@ -187,10 +214,6 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
   await expect(page.getByRole('button', { name: 'Clear filters' })).toBeVisible();
   await page.getByRole('button', { name: 'Clear filters' }).click();
   await expect(page.locator('.holdings-table tbody')).toContainText('E2E');
-  await tickerFilterSummary.click();
-  await expect(tickerFilterInput).toBeHidden();
-  await page.getByRole('button', { name: 'Hide filters' }).click();
-  await expect(page.locator('#holdings-column-filters')).toBeHidden();
 
   await page.getByRole('button', { name: 'Expand details for E2E' }).click();
   await expect(page.getByRole('region', { name: 'Details for E2E' })).toBeVisible();
