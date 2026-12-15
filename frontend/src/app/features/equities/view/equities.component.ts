@@ -72,13 +72,7 @@ interface ExploreStage {
 }
 
 type ScannerRecordKey =
-  | 'instrument'
-  | 'quote'
-  | 'features'
-  | 'fundamentals'
-  | 'decision'
-  | 'enrichment'
-  | 'macro';
+  'instrument' | 'quote' | 'features' | 'fundamentals' | 'decision' | 'enrichment' | 'macro';
 
 interface ScannerOptionalField {
   key: string;
@@ -162,9 +156,10 @@ export class EquitiesComponent implements OnInit {
   readonly aiProfile = signal<AiProviderProfilePreference | null>(null);
   readonly aiCredentialReady = signal<boolean | null>(null);
 
-  private readonly scannerRowDetails = viewChild<
-    TemplateRef<GghpDataTableDetailContext<PublishedEquityScannerRow>>
-  >('scannerRowDetails');
+  private readonly scannerRowDetails =
+    viewChild<TemplateRef<GghpDataTableDetailContext<PublishedEquityScannerRow>>>(
+      'scannerRowDetails',
+    );
 
   readonly universeListings = computed(() => {
     const listings = this.catalog()?.listings ?? [];
@@ -288,10 +283,12 @@ export class EquitiesComponent implements OnInit {
       disabled: (context) => context.filteredRows.length === 0,
     },
   ];
-  readonly scannerSelectionSummary = computed(() =>
-    `${this.quickFilteredRows().filter((row) =>
-      this.selectedRowKeys().includes(row.instrumentKey),
-    ).length} selected`,
+  readonly scannerSelectionSummary = computed(
+    () =>
+      `${
+        this.quickFilteredRows().filter((row) => this.selectedRowKeys().includes(row.instrumentKey))
+          .length
+      } selected`,
   );
   readonly rankedThesisResults = computed(() =>
     [...this.thesisResults()].sort(
@@ -522,7 +519,10 @@ export class EquitiesComponent implements OnInit {
       return;
     }
     try {
-      const result = await this.researchWorkspace.addScannerRows(rows.map((row) => this.toScannerResult(row)));
+      const result = await this.researchWorkspace.addScannerRows(
+        rows.map((row) => this.toScannerResult(row)),
+        rows,
+      );
       this.workspaceMessage.set(
         `${result.result.added} stock(s) added to Cart; ${result.result.skipped} already in Cart.`,
       );
@@ -564,14 +564,20 @@ export class EquitiesComponent implements OnInit {
     this.workspaceError.set(null);
     this.workspaceMessage.set(null);
     try {
-      const rows = this.highConfidenceBuyResults().map((result) =>
-        this.toScannerResultForThesis(result),
-      );
+      const recommendations = this.highConfidenceBuyResults();
+      const rows = recommendations.map((result) => this.toScannerResultForThesis(result));
       if (rows.length === 0) {
         this.workspaceError.set('No HIGH-confidence BUY recommendations are available to add.');
         return;
       }
-      const response = await this.researchWorkspace.addScannerRows(rows);
+      const sourceRows = recommendations.map((result) => {
+        const row = this.rowForResult(result);
+        if (!row) {
+          throw new Error(`Published scanner row for ${result.thesis.symbol} is unavailable.`);
+        }
+        return row;
+      });
+      const response = await this.researchWorkspace.addScannerRows(rows, sourceRows);
       this.workspaceMessage.set(
         `${response.result.added} high-confidence recommendation(s) added; ${response.result.skipped} already in Cart.`,
       );
@@ -879,10 +885,10 @@ export class EquitiesComponent implements OnInit {
       filter: field.numeric
         ? {
             type: 'number',
-          value: (row) => {
-            const value = this.optionalFieldValue(row, field);
-            return typeof value === 'number' ? value : null;
-          },
+            value: (row) => {
+              const value = this.optionalFieldValue(row, field);
+              return typeof value === 'number' ? value : null;
+            },
             operators: ['range'],
           }
         : {
@@ -973,7 +979,10 @@ export class EquitiesComponent implements OnInit {
       : null;
   }
 
-  private filterOptions(values: readonly string[], mapHoldToWatch = false): GghpDataTableFilterOption[] {
+  private filterOptions(
+    values: readonly string[],
+    mapHoldToWatch = false,
+  ): GghpDataTableFilterOption[] {
     const unique = [...new Set(values.filter((value) => value.trim() !== ''))];
     return unique
       .sort((left, right) => {
@@ -1030,11 +1039,10 @@ export class EquitiesComponent implements OnInit {
     }
   }
 
-  private namedNumber(
-    row: PublishedEquityScannerRow,
-    names: readonly string[],
-  ): number | null {
-    const normalizedNames = new Set(names.map((name) => name.replace(/[^a-z0-9]/gi, '').toLowerCase()));
+  private namedNumber(row: PublishedEquityScannerRow, names: readonly string[]): number | null {
+    const normalizedNames = new Set(
+      names.map((name) => name.replace(/[^a-z0-9]/gi, '').toLowerCase()),
+    );
     for (const [source] of SCANNER_RECORDS) {
       for (const field of this.scalarFields(row[source])) {
         if (

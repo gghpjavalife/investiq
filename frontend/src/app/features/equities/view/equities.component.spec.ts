@@ -214,9 +214,11 @@ describe('EquitiesComponent', () => {
     fixture.detectChanges();
     const component = fixture.componentInstance;
     const unclassified = { ...listing('RELIANCE'), sector: null };
-    TestBed.inject(Store).dispatch(loadPublishedCatalogSuccess({
-      catalog: catalog([unclassified]),
-    }));
+    TestBed.inject(Store).dispatch(
+      loadPublishedCatalogSuccess({
+        catalog: catalog([unclassified]),
+      }),
+    );
     component.selectUniverse('individual');
     component.searchText.set('REL');
 
@@ -314,7 +316,12 @@ describe('EquitiesComponent', () => {
     TestBed.inject(Store).dispatch(publishRows(...rows));
     fixture.detectChanges();
 
-    expect(component.scannerTableColumns().slice(0, 13).map((column) => column.label)).toEqual([
+    expect(
+      component
+        .scannerTableColumns()
+        .slice(0, 13)
+        .map((column) => column.label),
+    ).toEqual([
       'STOCK',
       'VERDICT',
       'HORIZON',
@@ -332,8 +339,9 @@ describe('EquitiesComponent', () => {
 
     const nativeElement = fixture.nativeElement as HTMLElement;
     const displayedTickers = (): string[] =>
-      Array.from(nativeElement.querySelectorAll('.holdings-table tbody tr:not(.holding-details-row)'))
-        .map((row) => row.querySelector('.ticker-cell')?.textContent?.trim().split(/\s+/)[0] ?? '');
+      Array.from(
+        nativeElement.querySelectorAll('.holdings-table tbody tr:not(.holding-details-row)'),
+      ).map((row) => row.querySelector('.ticker-cell')?.textContent?.trim().split(/\s+/)[0] ?? '');
     expect(displayedTickers()).toEqual(['STRONG', 'BUY', 'WATCH']);
 
     (nativeElement.querySelector('[aria-label="Sort by PRICE"]') as HTMLButtonElement).click();
@@ -349,7 +357,9 @@ describe('EquitiesComponent', () => {
     fixture.detectChanges();
     expect(displayedTickers()).toEqual(['WATCH']);
 
-    (nativeElement.querySelector('button[aria-label="Clear filters"]') as HTMLButtonElement).click();
+    (
+      nativeElement.querySelector('button[aria-label="Clear filters"]') as HTMLButtonElement
+    ).click();
     fixture.detectChanges();
     (nativeElement.querySelector('summary[aria-label="Filter PRICE"]') as HTMLElement).click();
     const maximumPrice = nativeElement.querySelector(
@@ -395,8 +405,9 @@ describe('EquitiesComponent', () => {
     fixture.detectChanges();
 
     expect(nativeElement.querySelector('thead')?.textContent).toContain('Features · Sma 50');
-    expect((nativeElement.querySelector('input[aria-label="Select ABC"]') as HTMLInputElement).checked)
-      .toBe(true);
+    expect(
+      (nativeElement.querySelector('input[aria-label="Select ABC"]') as HTMLInputElement).checked,
+    ).toBe(true);
     fixture.destroy();
   });
 
@@ -471,6 +482,7 @@ describe('EquitiesComponent', () => {
     expect(researchWorkspace.addScannerRows).toHaveBeenCalledOnce();
     expect(researchWorkspace.addScannerRows.mock.calls[0][0]).toHaveLength(1);
     expect(researchWorkspace.addScannerRows.mock.calls[0][0][0].ticker).toBe('ABC');
+    expect(researchWorkspace.addScannerRows.mock.calls[0][1]).toEqual([row]);
 
     await fixture.whenStable();
     fixture.detectChanges();
@@ -508,8 +520,9 @@ describe('EquitiesComponent', () => {
     await fixture.whenStable();
     fixture.detectChanges();
 
-    expect(nativeElement.querySelector('[role="alert"]')?.textContent)
-      .toContain('Select one or more visible research rows');
+    expect(nativeElement.querySelector('[role="alert"]')?.textContent).toContain(
+      'Select one or more visible research rows',
+    );
     expect(researchWorkspace.addScannerRows).not.toHaveBeenCalled();
     fixture.destroy();
   });
@@ -553,5 +566,6 @@ describe('EquitiesComponent', () => {
     expect(cartRows).toHaveLength(1);
     expect(cartRows[0].equityThesis).toEqual(thesis);
     expect(cartRows[0].recommendation).toBe('STRONG_BUY');
+    expect(researchWorkspace.addScannerRows.mock.calls[0][1]).toEqual([row]);
   });
 });

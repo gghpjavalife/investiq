@@ -573,19 +573,41 @@ Reference details to preserve during later work:
 
 - **Python reference:** `src/features/cart/workspace.py`,
   `src/features/cart/row.py`, and `src/features/equities/scan_table.py`.
-- **Expected layout and controls:** Empty message plus disabled Check out;
-  otherwise one compact row per item with name/signal, whole-share quantity
-  stepper, conditional percentage-of-holding stepper, estimate, view-details,
-  review, and remove controls. Invalid quantities show warnings. Totals appear
-  only when prices and currencies are usable and consistent. “Check out all”
-  opens a review-only summary and explicitly does not place orders or send
-  anything to a broker.
-- **Angular current:** `/watchlists-cart` supports local watchlists/cart,
-  quantities, estimates, remove/review actions, and IndexedDB persistence.
-- **Gaps:** The reference cart count is not shown in the main Cart tab. Row
-  density, two-stepper behavior, conditional details, warning wording, and
-  review presentation have not been compared. Angular persistence is
-  account-scoped and must not be replaced with Python session state.
+- **Verified source behavior:** Cart identity is uppercase ticker; duplicate
+  scanner additions refresh the saved row/config snapshot without replacing
+  the edited quantity. Portfolio rows carry the source action and suggested
+  quantity (including the 25%-of-holding TRIM rule). Quantities are safe whole
+  shares, with sells capped at the recorded whole-share holding when known.
+  The percentage stepper appears only while selling a known holding. View
+  details, per-item review, remove, and “Check out all” are available; review
+  is informational and never submits a broker order. Estimates use the saved
+  row price, and totals are omitted when price/currency is unavailable or
+  currencies differ. Python Cart itself has no sort/filter, column chooser,
+  selection, pagination, copy, or CSV controls.
+- **Angular current:** `/watchlists-cart` reuses `GghpDataTableComponent<T>`
+  with those unsupported table controls hidden. It retains the existing
+  account-scoped IndexedDB, stages full published-scanner and portfolio
+  snapshots where provided, preserves duplicate edits, supports the
+  whole-share and sell-percentage steppers, saved-price estimates/details,
+  per-item review, remove, and review-all. Portfolio TRIM quantity and
+  exchange-based INR classification follow the source row rules. Stale reads
+  and UI results are discarded after the verified storage account changes.
+- **Visual evidence / gaps:** The active Python app displayed an empty Cart
+  (Cart count 0; broker disconnected), so only the empty-state rendering was
+  available for direct comparison. Nonempty Python row visuals and detail
+  content could not be captured without adding data to the reference session;
+  that was intentionally not done. InvestIQ was also verified with one genuine
+  published scanner row from batch `20261214_094728_485941` (ZENSARTECH): add,
+  expand details, quantity increase/decrease with estimate recalculation,
+  review-only summary, reload persistence, and removal back to the original
+  empty state all worked. Desktop (1440x900) and mobile (390x844) Cart views
+  were captured from the rendered Angular app; the mobile table uses internal
+  horizontal scrolling and the document has no horizontal overflow. No AI,
+  broker, or trading action was triggered. These Angular screenshots do not
+  establish populated-row visual parity with Python. InvestIQ's account-scoped
+  persistence differs from Python's Streamlit session-local state by design.
+  Angular also retains the existing watchlist section, which is not part of
+  Python's Cart workspace.
 - **Status:** PARTIAL.
 
 ### User settings

@@ -1,4 +1,8 @@
-import { ScannerResult } from '../../equities/model/equity-scanner.models';
+import {
+  type PublishedEquityScannerRow,
+  type ScannerResult,
+} from '../../equities/model/equity-scanner.models';
+import { type CalculatedHolding } from '../../portfolio/model/portfolio.models';
 
 export const DEFAULT_WATCHLIST_SYMBOLS = [
   'RELIANCE',
@@ -8,7 +12,7 @@ export const DEFAULT_WATCHLIST_SYMBOLS = [
   'TCS',
   'INFY',
   'BHARTIARTL',
-  'ITC'
+  'ITC',
 ];
 
 export interface ResearchCartItem {
@@ -21,7 +25,12 @@ export interface ResearchCartItem {
   price: number | null;
   currency: string | null;
   snapshot: ScannerResult;
+  researchSnapshot?: ResearchCartSnapshot;
 }
+
+export type ResearchCartSnapshot =
+  | { kind: 'published-scanner'; row: PublishedEquityScannerRow }
+  | { kind: 'portfolio-holding'; row: CalculatedHolding };
 
 export interface CartAddResult {
   added: number;
@@ -34,11 +43,7 @@ export interface PortfolioThesisCartAction {
 }
 
 export type PortfolioThesisCartSuggestionStatus =
-  | 'ready'
-  | 'already-in-cart'
-  | 'no-holding'
-  | 'no-safe-quantity'
-  | 'not-actionable';
+  'ready' | 'already-in-cart' | 'no-holding' | 'no-safe-quantity' | 'not-actionable';
 
 export interface PortfolioThesisCartSuggestion {
   symbol: string;

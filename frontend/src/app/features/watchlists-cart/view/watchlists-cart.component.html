@@ -1,7 +1,9 @@
 <main class="research-workspace">
-  <header>
-    <h1>Watchlist &amp; Research Cart</h1>
-    <p>Personal research data is saved in this browser. Review does not place orders.</p>
+  <header class="workspace-header">
+    <div>
+      <h1>Watchlist &amp; Research Cart</h1>
+      <p>Personal research data is saved in this browser. Review does not place orders.</p>
+    </div>
     <button mat-button type="button" [disabled]="loading()" (click)="load()">
       Reload saved data
     </button>
@@ -48,103 +50,199 @@
         </mat-card-content>
       </mat-card>
 
-      <mat-card>
-        <mat-card-header>
-          <mat-card-title>Research cart ({{ cart().length }})</mat-card-title>
-        </mat-card-header>
-        <mat-card-content>
-          @if (cart().length === 0) {
-            <p class="empty">The research cart is empty. Add a scanner result to begin.</p>
-          } @else {
-            <div class="cart-list">
-              @for (item of cart(); track item.id) {
-                <article class="cart-item">
-                  <div class="cart-heading">
-                    <strong>{{ item.ticker }}</strong>
-                    <span>{{ item.signal }}</span>
-                  </div>
-                  <p>
-                    Saved scanner price:
-                    @if (item.price === null) {
-                      <span>Unavailable</span>
-                    } @else {
-                      <span>{{ item.currency ?? 'Currency unknown' }} {{ item.price | number:'1.2-2' }}</span>
-                    }
-                    <small> · snapshot only; may be delayed</small>
-                  </p>
-                  <div class="cart-actions">
-                    <label>
-                      Signed whole-share quantity
-                      <input
-                        type="number"
-                        step="1"
-                        [value]="item.quantity"
-                        [disabled]="loading()"
-                        (change)="changeQuantity(item, $event)"
-                      />
-                    </label>
+      <section class="cart-panel" aria-labelledby="cart-title">
+        <h2 id="cart-title">Research cart ({{ cart().length }})</h2>
+        @if (cart().length === 0) {
+          <div class="cart-empty" role="status">
+            <p>Your cart is empty. Add stocks from a holdings or scanner table.</p>
+            <button mat-raised-button type="button" disabled>Check out</button>
+          </div>
+        } @else {
+          <app-gghp-data-table
+            [rows]="cart()"
+            [columns]="tableColumns()"
+            [rowIdentity]="rowIdentity"
+            [expandableConfig]="expandableConfig()"
+            [showColumnControls]="false"
+            [showFilterRow]="false"
+            [showPagination]="false"
+            [loading]="loading()"
+            ariaLabel="Research cart"
+            emptyMessage="The research cart is empty."
+            filterEmptyMessage="The research cart is empty."
+            (expandedChange)="updateExpandedRows($event)"
+          >
+            <ng-template #cartStockCell let-row>
+              <div class="cart-stock-cell">
+                <strong [title]="row.name">{{ row.name || row.ticker }}</strong>
+                <span class="cart-signal" [attr.data-signal]="row.signal">{{ row.signal }}</span>
+              </div>
+            </ng-template>
+
+            <ng-template #cartQuantityCell let-row>
+              <div class="cart-quantities">
+                <div
+                  class="cart-stepper"
+                  [class.buy]="row.quantity > 0"
+                  [class.sell]="row.quantity < 0"
+                >
+                  <input
+                    type="number"
+                    step="1"
+                    [attr.min]="minimumSellQuantity(row)"
+                    [value]="row.quantity"
+                    [title]="
+                      row.holdingQuantity > 0
+                        ? 'Whole shares; selling is limited to the recorded holding.'
+                        : 'Whole shares; holding is unknown, so a sell limit cannot be checked.'
+                    "
+                    [disabled]="loading()"
+                    [attr.aria-label]="'Quantity for ' + row.ticker"
+                    (change)="changeQuantity(row, $event)"
+                  />
+                  <span class="cart-stepper-arrows">
                     <button
-                      mat-button
                       type="button"
+                      [attr.aria-label]="'Increase quantity for ' + row.ticker"
                       [disabled]="loading()"
-                      (click)="removeCartItem(item)"
+                      (click)="stepQuantity(row, 'up')"
                     >
-                      Remove
+                      ▲
                     </button>
+                    <button
+                      type="button"
+                      [attr.aria-label]="'Decrease quantity for ' + row.ticker"
+                      [disabled]="loading() || quantityStepDisabled(row, 'down')"
+                      (click)="stepQuantity(row, 'down')"
+                    >
+                      ▼
+                    </button>
+                  </span>
+                </div>
+                @if (row.quantity < 0 && row.holdingQuantity > 0) {
+                  <div class="cart-stepper cart-percentage-stepper sell">
+                    <input
+                      readonly
+                      [value]="holdingPercentage(row)"
+                      [title]="'Read-only percentage of holding; arrows adjust the sell quantity by one share.'"
+                      [attr.aria-label]="'Percentage of holding for ' + row.ticker"
+                    />
+                    <span class="cart-stepper-arrows">
+                      <button
+                        type="button"
+                        [attr.aria-label]="'Increase sell quantity for ' + row.ticker"
+                        [disabled]="loading() || quantityStepDisabled(row, 'down')"
+                        (click)="stepSellQuantity(row, 'up')"
+                      >
+                        ▲
+                      </button>
+                      <button
+                        type="button"
+                        [attr.aria-label]="'Decrease sell quantity for ' + row.ticker"
+                        [disabled]="loading()"
+                        (click)="stepSellQuantity(row, 'down')"
+                      >
+                        ▼
+                      </button>
+                    </span>
                   </div>
-                  @if (estimate(item) !== null) {
-                    <p class="estimate">
-                      Estimate: {{ item.quantity > 0 ? item.quantity : -item.quantity }} ×
-                      {{ item.currency ?? 'unknown currency' }}
-                      {{ item.price | number:'1.2-2' }} =
-                      {{ item.currency ?? 'unknown currency' }}
-                      {{ estimate(item) }}
-                    </p>
-                  }
-                </article>
+                }
+              </div>
+              @if (quantityError(row); as warning) {
+                <span class="quantity-warning" role="alert">{{ warning }}</span>
+              }
+            </ng-template>
+
+            <ng-template #cartEstimateCell let-row>
+              <span
+                class="cart-estimate"
+                [class.unavailable]="estimate(row) === null"
+                [title]="'Saved table price may be delayed; fees and taxes excluded. Checkout is review only.'"
+              >
+                {{ estimateText(row) }}
+              </span>
+            </ng-template>
+
+            <ng-template #cartActionsCell let-row>
+              <div class="cart-row-actions">
+                <button
+                  type="button"
+                  class="review-action"
+                  [disabled]="loading() || row.quantity === 0 || quantityError(row) !== null"
+                  [attr.aria-label]="'Review ' + row.ticker + ' (no order is placed)'"
+                  (click)="reviewCart(row)"
+                >
+                  Review
+                </button>
+                <button
+                  type="button"
+                  class="remove-action"
+                  [disabled]="loading()"
+                  [attr.aria-label]="'Remove ' + row.ticker + ' from cart'"
+                  (click)="removeCartItem(row)"
+                >
+                  Remove
+                </button>
+              </div>
+            </ng-template>
+
+            <ng-template #cartRowDetails let-row>
+              @if (row.researchSnapshot) {
+                @for (group of detailGroups(row); track group.label) {
+                  <section class="cart-detail-group">
+                    <h3>{{ group.label }}</h3>
+                    <dl>
+                      @for (field of group.fields; track field.label) {
+                        <div>
+                          <dt>{{ field.label }}</dt>
+                          <dd>{{ field.value }}</dd>
+                        </div>
+                      }
+                    </dl>
+                  </section>
+                }
+              } @else {
+                <p class="details-unavailable">
+                  Stock details are unavailable. Re-add this stock from a research table.
+                </p>
+              }
+            </ng-template>
+          </app-gghp-data-table>
+
+          @if (totals(); as total) {
+            <p class="totals">
+              Estimated buy: {{ currencyPrefix(total.currency) }}{{ total.buys }} · Estimated sell:
+              {{ currencyPrefix(total.currency) }}{{ total.sells }} · Net cash needed:
+              {{ currencyPrefix(total.currency) }}{{ total.net }}
+            </p>
+          } @else if (cart().some((item) => item.quantity !== 0)) {
+            <p class="totals-unavailable">
+              Cart totals unavailable: prices must be available and share one known currency. No
+              currency conversion is applied.
+            </p>
+          }
+
+          <button
+            mat-raised-button
+            color="primary"
+            type="button"
+            [disabled]="loading() || !canReviewAll()"
+            (click)="reviewCart()"
+          >
+            Check out all
+          </button>
+          @if (reviewTarget()) {
+            <div class="review-summary">
+              <p class="review-notice" role="status">
+                Review only: checkout does not place orders or send anything to your broker.
+              </p>
+              @for (item of reviewRows(); track item.id) {
+                <p>{{ reviewText(item) }}</p>
               }
             </div>
-
-            @if (totals(); as total) {
-              <p class="totals">
-                Estimated buy: {{ total.currency }} {{ total.buys }} ·
-                Estimated sell: {{ total.currency }} {{ total.sells }} ·
-                Net cash needed: {{ total.currency }} {{ total.net }}
-              </p>
-            } @else if (cart().some(item => item.quantity !== 0)) {
-              <p class="totals-unavailable">
-                Cart totals unavailable: prices must be available and share one known currency.
-                No currency conversion is applied.
-              </p>
-            }
-
-            <button
-              mat-raised-button
-              color="primary"
-              type="button"
-              [disabled]="loading() || !cart().some(item => item.quantity !== 0)"
-              (click)="reviewCart()"
-            >
-              Review only
-            </button>
-            @if (reviewed()) {
-              <p class="review-notice" role="status">
-                Review only: no order is placed or sent to a broker.
-              </p>
-              <ul class="review-list">
-                @for (item of cart(); track item.id) {
-                  @if (item.quantity !== 0) {
-                    <li>
-                      {{ item.ticker }} · {{ item.quantity > 0 ? 'Buy' : 'Sell' }}
-                      {{ item.quantity > 0 ? item.quantity : -item.quantity }} · Signal: {{ item.signal }}
-                    </li>
-                  }
-                }
-              </ul>
-            }
           }
-        </mat-card-content>
-      </mat-card>
+        }
+      </section>
     </div>
   }
 </main>
