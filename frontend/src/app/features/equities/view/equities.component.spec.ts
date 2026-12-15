@@ -6,6 +6,7 @@ import { provideRouter } from '@angular/router';
 import { EquitiesComponent } from './equities.component';
 import { equityScannerReducer } from '../store/equity-scanner.reducer';
 import {
+  loadPublishedCatalog,
   loadPublishedCatalogSuccess,
   loadPublishedRowsSuccess,
   runEquityThesisBatch,
@@ -250,6 +251,24 @@ describe('EquitiesComponent', () => {
     expect((fixture.nativeElement as HTMLElement).textContent).toContain('High-Volume Breakouts');
   });
 
+  it('routes the shared-table Refresh action to the published catalog loader', () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+    TestBed.inject(Store).dispatch(publishRows(baseRow('ABC')));
+    fixture.detectChanges();
+    const store = TestBed.inject(Store);
+    const dispatch = vi.spyOn(store, 'dispatch');
+    dispatch.mockClear();
+
+    const refresh = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('button'),
+    ).find((button) => button.textContent?.trim() === 'Refresh') as HTMLButtonElement;
+    refresh.click();
+
+    expect(dispatch).toHaveBeenCalledWith(loadPublishedCatalog());
+    fixture.destroy();
+  });
+
   it('applies the source-equivalent quick-filter predicates', () => {
     const fixture = TestBed.createComponent(EquitiesComponent);
     fixture.detectChanges();
@@ -283,30 +302,102 @@ describe('EquitiesComponent', () => {
     expect(component.quickFilteredRows().map((row) => row.ticker)).toEqual(['COMPOUNDER']);
   });
 
-  it('sorts source verdicts, filters columns, and paginates results', () => {
+  it('renders source-ordered columns and delegates sorting and filtering to the shared table', () => {
     const fixture = TestBed.createComponent(EquitiesComponent);
     fixture.detectChanges();
     const component = fixture.componentInstance;
     const rows = [
-      baseRow('BUY', { recommendation: 'BUY' }),
-      baseRow('STRONG', { recommendation: 'STRONG BUY' }),
-      baseRow('WATCH', { recommendation: 'WATCH' }),
+      baseRow('BUY', { recommendation: 'BUY', price: 200 }),
+      baseRow('STRONG', { recommendation: 'STRONG BUY', price: 100 }),
+      baseRow('WATCH', { recommendation: 'WATCH', price: 150 }),
     ];
     TestBed.inject(Store).dispatch(publishRows(...rows));
+    fixture.detectChanges();
 
-    expect(component.filteredRows().map((row) => row.ticker)).toEqual(['STRONG', 'BUY', 'WATCH']);
-    component.setColumnFilter('priceMax', '100');
-    expect(component.filteredRows()).toHaveLength(0);
-    component.setColumnFilter('priceMax', '125');
-    expect(component.filteredRows()).toHaveLength(3);
-    component.setPageSize('10');
-    expect(component.pageRows()).toHaveLength(3);
-    component.setQuickFilter('ready-ai');
-    component.setColumnFilter('exchange', 'BSE');
-    component.clearFilters();
-    expect(component.quickFilter()).toBe('passed');
-    expect(component.columnFilters().exchange).toBe('');
-    expect(component.page()).toBe(1);
+    expect(component.scannerTableColumns().slice(0, 13).map((column) => column.label)).toEqual([
+      'STOCK',
+      'VERDICT',
+      'HORIZON',
+      'TECH SCORE',
+      'FUND. GRADE',
+      'PRICE',
+      '1D %',
+      '1M %',
+      '3M %',
+      'REL VOL',
+      'RSI 14',
+      'GATE WHY',
+      'AI THESIS',
+    ]);
+
+    const nativeElement = fixture.nativeElement as HTMLElement;
+    const displayedTickers = (): string[] =>
+      Array.from(nativeElement.querySelectorAll('.holdings-table tbody tr:not(.holding-details-row)'))
+        .map((row) => row.querySelector('.ticker-cell')?.textContent?.trim().split(/\s+/)[0] ?? '');
+    expect(displayedTickers()).toEqual(['STRONG', 'BUY', 'WATCH']);
+
+    (nativeElement.querySelector('[aria-label="Sort by PRICE"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(displayedTickers()).toEqual(['BUY', 'WATCH', 'STRONG']);
+
+    (nativeElement.querySelector('summary[aria-label="Filter STOCK"]') as HTMLElement).click();
+    const stockFilter = nativeElement.querySelector(
+      'input[aria-label="Filter STOCK"]',
+    ) as HTMLInputElement;
+    stockFilter.value = 'watch';
+    stockFilter.dispatchEvent(new Event('input', { bubbles: true }));
+    fixture.detectChanges();
+    expect(displayedTickers()).toEqual(['WATCH']);
+
+    (nativeElement.querySelector('button[aria-label="Clear filters"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    (nativeElement.querySelector('summary[aria-label="Filter PRICE"]') as HTMLElement).click();
+    const maximumPrice = nativeElement.querySelector(
+      'input[aria-label="Maximum PRICE"]',
+    ) as HTMLInputElement;
+    maximumPrice.value = '140';
+    maximumPrice.dispatchEvent(new Event('input', { bubbles: true }));
+    fixture.detectChanges();
+    expect(displayedTickers()).toEqual(['STRONG']);
+    fixture.destroy();
+  });
+
+  it('keeps selection while applying a searched optional scanner column', () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+    const row = baseRow('ABC', { features: { sma_50: 110 } });
+    TestBed.inject(Store).dispatch(publishRows(row));
+    fixture.detectChanges();
+    const nativeElement = fixture.nativeElement as HTMLElement;
+
+    (nativeElement.querySelector('input[aria-label="Select ABC"]') as HTMLInputElement).click();
+    fixture.detectChanges();
+    (nativeElement.querySelector('button[aria-label="Add filters"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    const search = nativeElement.querySelector(
+      'input[aria-label="Search fields"]',
+    ) as HTMLInputElement;
+    search.value = 'Sma 50';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    fixture.detectChanges();
+
+    const option = Array.from(nativeElement.querySelectorAll('.column-options label')).find(
+      (label) => label.textContent?.includes('Features · Sma 50'),
+    );
+    expect(option).toBeDefined();
+    (option?.querySelector('input') as HTMLInputElement).click();
+    fixture.detectChanges();
+    (
+      Array.from(nativeElement.querySelectorAll('button')).find((button) =>
+        button.textContent?.includes('Apply selected columns'),
+      ) as HTMLButtonElement
+    ).click();
+    fixture.detectChanges();
+
+    expect(nativeElement.querySelector('thead')?.textContent).toContain('Features · Sma 50');
+    expect((nativeElement.querySelector('input[aria-label="Select ABC"]') as HTMLInputElement).checked)
+      .toBe(true);
+    fixture.destroy();
   });
 
   it('allows Stage 4 only for selected Stage 2 rows with technical features', () => {
@@ -357,19 +448,70 @@ describe('EquitiesComponent', () => {
     );
   });
 
-  it('adds selected filtered research rows to the existing Cart', async () => {
+  it('routes shared-table selection and Cart actions to the existing parent workflow', async () => {
     const fixture = TestBed.createComponent(EquitiesComponent);
     fixture.detectChanges();
-    const component = fixture.componentInstance;
     const row = baseRow('ABC');
     TestBed.inject(Store).dispatch(publishRows(row));
-    component.setRowSelected(row, true);
+    fixture.detectChanges();
+    const nativeElement = fixture.nativeElement as HTMLElement;
+    const store = TestBed.inject(Store);
+    const dispatch = vi.spyOn(store, 'dispatch');
+    dispatch.mockClear();
 
-    await component.addSelectedToCart();
+    (nativeElement.querySelector('input[aria-label="Select ABC"]') as HTMLInputElement).click();
+    fixture.detectChanges();
+    (
+      Array.from(nativeElement.querySelectorAll('button')).find(
+        (button) => button.textContent?.trim() === 'Add to Cart',
+      ) as HTMLButtonElement
+    ).click();
+    await fixture.whenStable();
 
     expect(researchWorkspace.addScannerRows).toHaveBeenCalledOnce();
     expect(researchWorkspace.addScannerRows.mock.calls[0][0]).toHaveLength(1);
     expect(researchWorkspace.addScannerRows.mock.calls[0][0][0].ticker).toBe('ABC');
+
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const stageFourButton = Array.from(nativeElement.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'AI Thesis',
+    ) as HTMLButtonElement;
+    expect(stageFourButton.disabled).toBe(false);
+    stageFourButton.click();
+    expect(dispatch).toHaveBeenCalledWith(
+      runEquityThesisBatch({
+        request: {
+          instrumentKeys: [row.instrumentKey],
+          requestedInstrumentKeys: [row.instrumentKey],
+          configurationId: profile.id,
+          providerId: 'GEMINI',
+          model: profile.model,
+        },
+      }),
+    );
+    expect(intelligenceApi.equityThesisBatch).not.toHaveBeenCalled();
+    fixture.destroy();
+  });
+
+  it('surfaces an actionable message when Cart is requested without a selection', async () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+    TestBed.inject(Store).dispatch(publishRows(baseRow('ABC')));
+    fixture.detectChanges();
+    const nativeElement = fixture.nativeElement as HTMLElement;
+    const addToCart = Array.from(nativeElement.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Add to Cart',
+    ) as HTMLButtonElement;
+    expect(addToCart.disabled).toBe(false);
+    addToCart.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(nativeElement.querySelector('[role="alert"]')?.textContent)
+      .toContain('Select one or more visible research rows');
+    expect(researchWorkspace.addScannerRows).not.toHaveBeenCalled();
+    fixture.destroy();
   });
 
   it('adds only high-confidence buy theses with their result context to Cart', async () => {

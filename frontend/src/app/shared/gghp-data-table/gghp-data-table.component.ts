@@ -186,6 +186,9 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
   });
 
   ngOnChanges(changes: SimpleChanges): void {
+    if (changes['rows']) {
+      this.page.set(1);
+    }
     if (changes['columns']) {
       const columns = this.configuredColumns();
       const current = this.visibleColumnKeys();
@@ -677,7 +680,9 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
       const rightMissing = rightValue === null || rightValue === undefined;
       if (leftMissing || rightMissing) {
         if (leftMissing !== rightMissing) {
-          return (leftMissing ? -1 : 1) * direction;
+          return column.nullsLast
+            ? leftMissing ? 1 : -1
+            : (leftMissing ? -1 : 1) * direction;
         }
       } else if (typeof leftValue === 'number' && typeof rightValue === 'number') {
         const compared = leftValue - rightValue;

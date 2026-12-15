@@ -67,6 +67,7 @@ export interface GghpDataTableColumn<T> {
   sortable?: boolean;
   sortValue?: (row: T) => string | number | null;
   compare?: (left: T, right: T) => number;
+  nullsLast?: boolean;
   filter?: GghpDataTableFilter<T>;
   optional?: boolean;
   defaultVisible?: boolean;

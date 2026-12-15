@@ -637,6 +637,147 @@ app-dashboard .credential-visibility-toggle:focus-visible {
   outline-offset: 2px;
 }
 
+.gghp-data-table .table-toolbar {
+  gap: 0.6rem 0.9rem;
+  padding: 0.7rem 0.9rem;
+  border-bottom: 1px solid rgb(201 162 39 / 32%);
+  background: rgb(201 162 39 / 10%);
+}
+
+.gghp-data-table .table-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.gghp-data-table .holdings-table {
+  width: 100%;
+  min-width: max-content;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-family: inherit;
+  font-size: 0.875rem;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+
+.gghp-data-table .holdings-table th,
+.gghp-data-table .holdings-table td {
+  padding: 0.55rem 0.8rem;
+  border-bottom: 1px solid rgb(201 162 39 / 18%);
+  vertical-align: middle;
+}
+
+.gghp-data-table .holdings-table th {
+  white-space: nowrap;
+}
+
+.gghp-data-table .holdings-table thead th {
+  border-bottom: 2px solid var(--gghp-gold, #c9a227);
+  background: #141c2b;
+  color: var(--gghp-gold-bright, #f2c94c);
+  font-size: 0.75rem;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-align: left;
+  text-transform: uppercase;
+}
+
+.gghp-data-table .column-filter-row th {
+  padding: 0.4rem 0.8rem;
+  border-bottom: 2px solid var(--gghp-gold, #c9a227);
+  background: rgb(201 162 39 / 8%);
+}
+
+.gghp-data-table .selection-cell {
+  padding-right: 0.5rem !important;
+  padding-left: 0.5rem !important;
+}
+
+.gghp-data-table .financial-column,
+.gghp-data-table .financial-cell {
+  text-align: right !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.gghp-data-table .financial-cell {
+  white-space: nowrap;
+}
+
+.gghp-data-table .holdings-table th button {
+  display: inline-flex;
+  width: 100%;
+  min-height: 1.75rem;
+  align-items: center;
+  padding: 0;
+  color: var(--gghp-gold-bright, #f2c94c);
+  font: inherit;
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-align: inherit;
+  white-space: nowrap;
+}
+
+.gghp-data-table .column-filter-details > summary {
+  width: fit-content;
+  color: var(--gghp-neutral, #b5bfce);
+  cursor: pointer;
+  font-size: 0.78rem;
+  list-style: none;
+}
+
+.gghp-data-table .column-filter-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.gghp-data-table .column-filter-details > summary::after {
+  content: " ▾";
+  color: var(--gghp-gold-bright, #f2c94c);
+}
+
+.gghp-data-table .column-filter-details[open] > summary::after {
+  content: " ▴";
+}
+
+.gghp-data-table .holdings-table tbody tr:not(.holding-details-row):hover > td {
+  background: rgb(201 162 39 / 12%);
+}
+
+.gghp-data-table .holdings-table tbody tr[data-selected="true"] > td,
+.gghp-data-table .holdings-table tbody tr[data-selected="true"]:hover > td {
+  background: rgb(201 162 39 / 18%);
+}
+
+.gghp-data-table .technical-score-meter {
+  display: inline-flex;
+  min-width: 7rem;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.gghp-data-table .technical-score-track {
+  display: block;
+  min-width: 0;
+  flex: 1 1 auto;
+  height: 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgb(181 191 206 / 28%);
+}
+
+.gghp-data-table .technical-score-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--gghp-gold-bright), var(--gghp-positive));
+}
+
+.gghp-data-table .technical-score-value {
+  flex: none;
+}
+
 @keyframes gghp-gold-pulse {
   0%, 100% {
     box-shadow: 0 0 0 0 rgb(230 184 0 / 50%);

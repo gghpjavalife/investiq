@@ -1,4 +1,13 @@
-import { Component, computed, effect, inject, OnInit, signal } from '@angular/core';
+import {
+  Component,
+  computed,
+  effect,
+  inject,
+  OnInit,
+  signal,
+  type TemplateRef,
+  viewChild,
+} from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { MatCardModule } from '@angular/material/card';
 import { MatButtonModule } from '@angular/material/button';
@@ -36,41 +45,23 @@ import { selectPortfolioHoldings } from '../../portfolio/store/portfolio.selecto
 import { Holding } from '../../portfolio/model/portfolio.models';
 import { LoadingComponent } from '../../../shared/loading/loading.component';
 import { ErrorMessageComponent } from '../../../shared/error-message/error-message.component';
+import { GghpDataTableComponent } from '../../../shared/gghp-data-table/gghp-data-table.component';
+import {
+  type GghpDataTableAction,
+  type GghpDataTableActionContext,
+  type GghpDataTableActionEvent,
+  type GghpDataTableColumn,
+  type GghpDataTableDetailContext,
+  type GghpDataTableExpandable,
+  type GghpDataTableFilterOption,
+  type GghpDataTableSelection,
+  type GghpDataTableSort,
+  type GghpDataTableTone,
+} from '../../../shared/gghp-data-table/gghp-data-table.models';
 import { ResearchWorkspaceService } from '../../watchlists-cart/service/research-workspace.service';
 import { SettingsStorageService } from '../../settings/service/settings-storage.service';
 import { IntelligenceApiService } from '../../intelligence/service/intelligence-api.service';
 import { AiProviderProfilePreference } from '../../settings/model/application-preferences.models';
-
-type SortKey =
-  | 'ticker'
-  | 'exchange'
-  | 'recommendation'
-  | 'horizon'
-  | 'technical'
-  | 'fundGrade'
-  | 'price'
-  | 'dailyChangePct'
-  | 'oneMonthChangePct'
-  | 'threeMonthChangePct'
-  | 'relativeVolume'
-  | 'rsi14'
-  | 'gateReason';
-
-type ColumnFilterKey =
-  | 'ticker'
-  | 'exchange'
-  | 'fno'
-  | 'recommendation'
-  | 'horizon'
-  | 'grade'
-  | 'priceMin'
-  | 'priceMax'
-  | 'dayChange'
-  | 'oneMonthChange'
-  | 'threeMonthChange'
-  | 'relativeVolume'
-  | 'rsi'
-  | 'gate';
 
 interface ExploreStage {
   name: string;
@@ -80,10 +71,64 @@ interface ExploreStage {
   detail: string;
 }
 
+type ScannerRecordKey =
+  | 'instrument'
+  | 'quote'
+  | 'features'
+  | 'fundamentals'
+  | 'decision'
+  | 'enrichment'
+  | 'macro';
+
+interface ScannerOptionalField {
+  key: string;
+  sourceKey: ScannerRecordKey;
+  source: string;
+  path: readonly string[];
+  label: string;
+  numeric: boolean;
+}
+
+interface ScannerDetailGroup {
+  label: string;
+  fields: { key: string; label: string; value: string }[];
+}
+
+const SIGNAL_RANK: Readonly<Record<string, number>> = {
+  'ADD / STRONG BUY': 5,
+  'STRONG BUY': 4,
+  BUY: 3,
+  WATCH: 2,
+  HOLD: 2,
+  SELL: 1,
+  'STRONG SELL': 0,
+  'NOT RATED': -1,
+  REJECTED: -2,
+  'TRIM / EXIT': -2,
+};
+
+const TECHNICAL_CHECK_TOTAL = 22;
+const SCANNER_RECORDS: readonly (readonly [ScannerRecordKey, string])[] = [
+  ['instrument', 'Instrument'],
+  ['quote', 'Quote'],
+  ['features', 'Features'],
+  ['fundamentals', 'Fundamentals'],
+  ['decision', 'Decision'],
+  ['enrichment', 'Enrichment'],
+  ['macro', 'Macro'],
+] as const;
+
 @Component({
   selector: 'app-equities',
   standalone: true,
-  imports: [MatCardModule, MatButtonModule, RouterLink, LoadingComponent, ErrorMessageComponent],
+  imports: [
+    MatCardModule,
+    MatButtonModule,
+    RouterLink,
+    LoadingComponent,
+    ErrorMessageComponent,
+    GghpDataTableComponent,
+  ],
   templateUrl: './equities.component.html',
   styleUrl: './equities.component.scss',
 })
@@ -112,29 +157,14 @@ export class EquitiesComponent implements OnInit {
   readonly universe = signal<ExploreUniverse>('portfolio');
   readonly selectedInstrumentKeys = signal<string[]>([]);
   readonly selectedRowKeys = signal<string[]>([]);
+  readonly expandedRowKeys = signal<ReadonlySet<string>>(new Set());
   readonly quickFilter = signal<ExploreQuickFilter>('passed');
   readonly aiProfile = signal<AiProviderProfilePreference | null>(null);
   readonly aiCredentialReady = signal<boolean | null>(null);
-  readonly sortKey = signal<SortKey>('recommendation');
-  readonly sortDirection = signal<-1 | 1>(-1);
-  readonly page = signal(1);
-  readonly pageSize = signal(10);
-  readonly columnFilters = signal({
-    ticker: '',
-    exchange: '',
-    fno: '',
-    recommendation: '',
-    horizon: '',
-    grade: '',
-    priceMin: '',
-    priceMax: '',
-    dayChange: '',
-    oneMonthChange: '',
-    threeMonthChange: '',
-    relativeVolume: '',
-    rsi: '',
-    gate: '',
-  });
+
+  private readonly scannerRowDetails = viewChild<
+    TemplateRef<GghpDataTableDetailContext<PublishedEquityScannerRow>>
+  >('scannerRowDetails');
 
   readonly universeListings = computed(() => {
     const listings = this.catalog()?.listings ?? [];
@@ -185,47 +215,84 @@ export class EquitiesComponent implements OnInit {
   readonly quickFilteredRows = computed(() =>
     this.publishedRows().filter((row) => this.matchesQuickFilter(row)),
   );
-  readonly filteredRows = computed(() => {
-    const filters = this.columnFilters();
-    const rows = this.quickFilteredRows().filter((row) => {
-      const tickerSearch = filters.ticker.trim().toUpperCase();
-      const companyName = this.text(row.instrument['name']).toUpperCase();
-      return (
-        (!tickerSearch ||
-          row.ticker.toUpperCase().includes(tickerSearch) ||
-          companyName.includes(tickerSearch)) &&
-        (!filters.exchange || row.exchange === filters.exchange) &&
-        (!filters.fno || String(row.isFno) === filters.fno) &&
-        (!filters.recommendation || row.recommendation === filters.recommendation) &&
-        (!filters.horizon || row.horizon === filters.horizon) &&
-        (!filters.grade || this.gradeTone(row) === filters.grade) &&
-        this.withinNumericRange(row.price, filters.priceMin, filters.priceMax) &&
-        this.matchesThreshold(row.dailyChangePct, filters.dayChange) &&
-        this.matchesThreshold(row.oneMonthChangePct, filters.oneMonthChange) &&
-        this.matchesThreshold(row.threeMonthChangePct, filters.threeMonthChange) &&
-        this.matchesThreshold(row.relativeVolume, filters.relativeVolume) &&
-        this.withinNumericRange(row.rsi14, '', filters.rsi) &&
-        (!filters.gate || row.gateReason.toLowerCase().includes(filters.gate.toLowerCase()))
-      );
-    });
-    const direction = this.sortDirection();
-    const key = this.sortKey();
-    return [...rows].sort(
-      (left, right) =>
-        direction * this.compareRows(left, right, key) || left.ticker.localeCompare(right.ticker),
-    );
-  });
-  readonly pageCount = computed(() =>
-    Math.max(1, Math.ceil(this.filteredRows().length / this.pageSize())),
+  readonly scannerTableColumns = computed(() => this.buildScannerTableColumns());
+  readonly scannerDefaultSort: GghpDataTableSort = { key: 'signal', direction: 'desc' };
+  readonly scannerPageSizeOptions = [10, 25, 50, 100] as const;
+  readonly scannerRowIdentity = (row: PublishedEquityScannerRow): string => row.instrumentKey;
+  readonly scannerSelectionConfig = computed<GghpDataTableSelection<PublishedEquityScannerRow>>(
+    () => ({
+      selectedKeys: new Set(this.selectedRowKeys()),
+      selectAllLabel: 'Select all filtered scanner rows',
+      rowLabel: (row) => row.ticker,
+    }),
   );
-  readonly pageRows = computed(() => {
-    const start = (this.page() - 1) * this.pageSize();
-    return this.filteredRows().slice(start, start + this.pageSize());
-  });
-  readonly selectedVisibleRows = computed(() => {
-    const selected = new Set(this.selectedRowKeys());
-    return this.filteredRows().filter((row) => selected.has(row.instrumentKey));
-  });
+  readonly scannerExpandableConfig =
+    computed<GghpDataTableExpandable<PublishedEquityScannerRow> | null>(() => {
+      const template = this.scannerRowDetails();
+      return template
+        ? {
+            template,
+            expandedKeys: this.expandedRowKeys(),
+            rowLabel: (row) => row.ticker,
+          }
+        : null;
+    });
+  readonly scannerToolbarActions = computed<
+    readonly GghpDataTableAction<PublishedEquityScannerRow>[]
+  >(() => [
+    {
+      id: 'select-page',
+      label: 'Select page',
+      placement: 'toolbar',
+      disabled: (context) => context.pageRows.length === 0,
+    },
+    {
+      id: 'clear-selection',
+      label: 'Clear selection',
+      placement: 'toolbar',
+      disabled: () => this.selectedRowKeys().length === 0,
+    },
+    {
+      id: 'add-to-cart',
+      label: 'Add to Cart',
+      placement: 'toolbar',
+      variant: 'primary',
+    },
+    {
+      id: 'stage-four',
+      label: this.thesisLoading() ? 'Researching…' : 'AI Thesis',
+      placement: 'toolbar',
+      variant: 'primary',
+      disabled:
+        this.thesisLoading() ||
+        this.eligibleSelectedRows().length === 0 ||
+        !this.aiCredentialReady(),
+    },
+    {
+      id: 'refresh',
+      label: 'Refresh',
+      placement: 'toolbar',
+    },
+  ]);
+  readonly scannerFooterActions: readonly GghpDataTableAction<PublishedEquityScannerRow>[] = [
+    {
+      id: 'copy-page',
+      label: 'Copy page',
+      placement: 'footer',
+      disabled: (context) => context.pageRows.length === 0,
+    },
+    {
+      id: 'download-csv',
+      label: 'Export CSV',
+      placement: 'footer',
+      disabled: (context) => context.filteredRows.length === 0,
+    },
+  ];
+  readonly scannerSelectionSummary = computed(() =>
+    `${this.quickFilteredRows().filter((row) =>
+      this.selectedRowKeys().includes(row.instrumentKey),
+    ).length} selected`,
+  );
   readonly rankedThesisResults = computed(() =>
     [...this.thesisResults()].sort(
       (left, right) =>
@@ -286,7 +353,6 @@ export class EquitiesComponent implements OnInit {
       this.searchText.set('');
       this.selectedInstrumentKeys.set([]);
       this.selectedRowKeys.set([]);
-      this.page.set(1);
     }
   }
 
@@ -314,13 +380,16 @@ export class EquitiesComponent implements OnInit {
     this.setIndividualSelected(listing, (event.target as HTMLInputElement).checked);
   }
 
-  selectAllVisible(): void {
-    const visibleKeys = this.pageRows().map((row) => row.instrumentKey);
-    this.selectedRowKeys.update((current) => [...new Set([...current, ...visibleKeys])]);
-  }
-
   clearRowSelection(): void {
     this.selectedRowKeys.set([]);
+  }
+
+  updateTableSelection(keys: ReadonlySet<string>): void {
+    this.selectedRowKeys.set([...keys]);
+  }
+
+  updateExpandedRows(keys: ReadonlySet<string>): void {
+    this.expandedRowKeys.set(keys);
   }
 
   setRowSelected(row: PublishedEquityScannerRow, checked: boolean): void {
@@ -343,99 +412,57 @@ export class EquitiesComponent implements OnInit {
       value === 'compounders'
     ) {
       this.quickFilter.set(value);
-      this.page.set(1);
     }
   }
 
-  clearFilters(): void {
-    this.quickFilter.set('passed');
-    this.columnFilters.set({
-      ticker: '',
-      exchange: '',
-      fno: '',
-      recommendation: '',
-      horizon: '',
-      grade: '',
-      priceMin: '',
-      priceMax: '',
-      dayChange: '',
-      oneMonthChange: '',
-      threeMonthChange: '',
-      relativeVolume: '',
-      rsi: '',
-      gate: '',
-    });
-    this.page.set(1);
-  }
-
-  setColumnFilter(field: ColumnFilterKey, value: string): void {
-    this.columnFilters.update((filters) => ({ ...filters, [field]: value }));
-    this.page.set(1);
-  }
-
-  updateColumnFilter(event: Event, field: ColumnFilterKey): void {
-    this.setColumnFilter(field, (event.target as HTMLInputElement | HTMLSelectElement).value);
-  }
-
-  toggleSort(key: SortKey): void {
-    if (this.sortKey() === key) {
-      this.sortDirection.set(this.sortDirection() === 1 ? -1 : 1);
-    } else {
-      this.sortKey.set(key);
-      this.sortDirection.set(key === 'ticker' || key === 'exchange' ? 1 : -1);
-    }
-    this.page.set(1);
-  }
-
-  setPage(page: number): void {
-    this.page.set(Math.min(Math.max(1, Math.trunc(page)), this.pageCount()));
-  }
-
-  setPageSize(value: string): void {
-    const size = Number(value);
-    if ([10, 25, 50, 100].includes(size)) {
-      this.pageSize.set(size);
-      this.page.set(1);
+  handleScannerTableAction(event: GghpDataTableActionEvent<PublishedEquityScannerRow>): void {
+    switch (event.actionId) {
+      case 'select-page':
+        this.selectedRowKeys.update((current) => [
+          ...new Set([...current, ...event.pageRows.map((row) => row.instrumentKey)]),
+        ]);
+        break;
+      case 'clear-selection':
+        this.clearRowSelection();
+        break;
+      case 'add-to-cart':
+        void this.addSelectedToCart(this.selectedRowsInContext(event));
+        break;
+      case 'stage-four':
+        this.runStageFour();
+        break;
+      case 'refresh':
+        this.reloadCatalog();
+        break;
+      case 'copy-page':
+        void this.copyPage(event.pageRows, event.columns);
+        break;
+      case 'download-csv':
+        this.downloadCsv(event.filteredRows, event.columns);
+        break;
     }
   }
 
-  async copyPage(): Promise<void> {
-    const header = [
-      'Stock / ticker',
-      'Exchange',
-      'F&O',
-      'Verdict',
-      'Horizon',
-      'Technical score',
-      'Fundamental grade',
-      'Price',
-      '1D %',
-      '1M %',
-      '3M %',
-      'Relative volume',
-      'RSI 14',
-      'JEV gate',
-    ];
-    const rows = this.pageRows().map((row) => [
-      this.text(row.instrument['name']) || row.ticker,
-      row.exchange,
-      row.isFno ? 'Yes' : 'No',
-      row.recommendation,
-      row.horizon,
-      `${row.positiveChecks ?? ''}/22`,
-      row.fundGrade,
-      row.price ?? '',
-      row.dailyChangePct ?? '',
-      row.oneMonthChangePct ?? '',
-      row.threeMonthChangePct ?? '',
-      row.relativeVolume ?? '',
-      row.rsi14 ?? '',
-      row.gateReason,
-    ]);
-    const text = [header, ...rows].map((values) => values.join('\t')).join('\n');
+  private selectedRowsInContext(
+    context: GghpDataTableActionContext<PublishedEquityScannerRow>,
+  ): PublishedEquityScannerRow[] {
+    const filteredKeys = new Set(context.filteredRows.map((row) => row.instrumentKey));
+    return context.selectedRows.filter((row) => filteredKeys.has(row.instrumentKey));
+  }
+
+  private async copyPage(
+    rows: readonly PublishedEquityScannerRow[],
+    columns: readonly GghpDataTableColumn<PublishedEquityScannerRow>[],
+  ): Promise<void> {
+    const text = [
+      columns.map((column) => column.label),
+      ...rows.map((row) => columns.map((column) => this.copyCellValue(row, column))),
+    ]
+      .map((values) => values.join('\t'))
+      .join('\n');
     try {
       await navigator.clipboard.writeText(text);
-      this.workspaceMessage.set(`Copied ${this.pageRows().length} rows from this page.`);
+      this.workspaceMessage.set(`Copied ${rows.length} rows from this page.`);
       this.workspaceError.set(null);
     } catch (error: unknown) {
       this.workspaceError.set(
@@ -444,44 +471,16 @@ export class EquitiesComponent implements OnInit {
     }
   }
 
-  downloadCsv(): void {
-    const headers = [
-      'Stock',
-      'Ticker',
-      'Exchange',
-      'F&O',
-      'Verdict',
-      'Horizon',
-      'Technical score',
-      'Fundamental grade',
-      'Price',
-      '1D %',
-      '1M %',
-      '3M %',
-      'Relative volume',
-      'RSI 14',
-      'JEV gate',
-    ];
-    const rows = this.pageRows().map((row) => [
-      this.text(row.instrument['name']) || row.ticker,
-      row.ticker,
-      row.exchange,
-      row.isFno ? 'Yes' : 'No',
-      row.recommendation,
-      row.horizon,
-      `${row.positiveChecks ?? ''}/22`,
-      row.fundGrade,
-      row.price,
-      row.dailyChangePct,
-      row.oneMonthChangePct,
-      row.threeMonthChangePct,
-      row.relativeVolume,
-      row.rsi14,
-      row.gateReason,
-    ]);
-    const csv = [headers, ...rows]
-      .map((values) => values.map((value) => this.csvCell(value)).join(','))
-      .join('\r\n');
+  private downloadCsv(
+    rows: readonly PublishedEquityScannerRow[],
+    columns: readonly GghpDataTableColumn<PublishedEquityScannerRow>[],
+  ): void {
+    const csv = [
+      columns.map((column) => this.csvCell(column.label)).join(','),
+      ...rows.map((row) =>
+        columns.map((column) => this.csvCell(this.csvValue(row, column))).join(','),
+      ),
+    ].join('\r\n');
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     const anchor = document.createElement('a');
     anchor.href = url;
@@ -490,16 +489,40 @@ export class EquitiesComponent implements OnInit {
     URL.revokeObjectURL(url);
   }
 
-  async addSelectedToCart(): Promise<void> {
+  private copyCellValue(
+    row: PublishedEquityScannerRow,
+    column: GghpDataTableColumn<PublishedEquityScannerRow>,
+  ): string {
+    const value = column.value(row);
+    if (value === null || value === undefined || value === '') {
+      return '';
+    }
+    const formatted = column.formatter ? column.formatter(value, row) : String(value);
+    const badges = column.badges?.(row).map((badge) => badge.label) ?? [];
+    return [formatted, ...badges].join(' ');
+  }
+
+  private csvValue(
+    row: PublishedEquityScannerRow,
+    column: GghpDataTableColumn<PublishedEquityScannerRow>,
+  ): string {
+    const value = column.value(row);
+    if (value === null || value === undefined || value === '') {
+      return '';
+    }
+    const badges = column.badges?.(row).map((badge) => badge.label) ?? [];
+    return [String(value), ...badges].join(' ');
+  }
+
+  private async addSelectedToCart(rows: readonly PublishedEquityScannerRow[]): Promise<void> {
     this.workspaceError.set(null);
     this.workspaceMessage.set(null);
-    const rows = this.selectedVisibleRows().map((row) => this.toScannerResult(row));
     if (rows.length === 0) {
       this.workspaceError.set('Select one or more visible research rows before adding to Cart.');
       return;
     }
     try {
-      const result = await this.researchWorkspace.addScannerRows(rows);
+      const result = await this.researchWorkspace.addScannerRows(rows.map((row) => this.toScannerResult(row)));
       this.workspaceMessage.set(
         `${result.result.added} stock(s) added to Cart; ${result.result.skipped} already in Cart.`,
       );
@@ -570,13 +593,6 @@ export class EquitiesComponent implements OnInit {
     return score >= 0.55 ? 'MEDIUM' : 'LOW';
   }
 
-  isPageFullySelected(): boolean {
-    return (
-      this.pageRows().length > 0 &&
-      this.pageRows().every((row) => this.isRowSelected(row.instrumentKey))
-    );
-  }
-
   percent(value: number | null): string {
     return value === null || !Number.isFinite(value)
       ? '—'
@@ -589,19 +605,532 @@ export class EquitiesComponent implements OnInit {
       : `₹${value.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   }
 
-  signalClass(row: PublishedEquityScannerRow): string {
-    const signal = row.recommendation.toUpperCase();
-    return signal.includes('BUY') || signal.startsWith('ADD')
-      ? 'positive'
-      : signal.includes('SELL') || signal.includes('EXIT') || signal === 'REJECTED'
-        ? 'negative'
-        : 'neutral';
+  scannerDetailGroups(row: PublishedEquityScannerRow): ScannerDetailGroup[] {
+    return SCANNER_RECORDS.map(([source, label]) => ({
+      label,
+      fields: this.scalarFields(row[source]).map((field) => ({
+        key: `${source}.${field.path.join('.')}`,
+        label: field.path.map((part) => this.friendlyFieldLabel(part)).join(' · '),
+        value: this.displayScalar(field.value),
+      })),
+    })).filter((group) => group.fields.length > 0);
   }
 
-  technicalWidth(row: PublishedEquityScannerRow): number {
-    return row.positiveChecks === null
-      ? 0
-      : Math.min(100, Math.max(0, (row.positiveChecks / 22) * 100));
+  private buildScannerTableColumns(): GghpDataTableColumn<PublishedEquityScannerRow>[] {
+    const signals = this.filterOptions(
+      this.publishedRows().map((row) => row.recommendation),
+      true,
+    );
+    const horizons = this.filterOptions(this.publishedRows().map((row) => row.horizon));
+    const optionalFields = this.scannerOptionalFields();
+    return [
+      {
+        key: 'symbol',
+        label: 'STOCK',
+        kind: 'text',
+        value: (row) => this.normalizeTicker(row.ticker),
+        sortValue: (row) => this.stockSortValue(row),
+        defaultSortDirection: 'asc',
+        minWidth: '10rem',
+        preferredWidth: '12rem',
+        filter: {
+          type: 'text',
+          placeholder: 'Search symbol or company',
+          value: (row) =>
+            `${row.ticker} ${this.text(row.instrument['name'])} ${row.exchange}`.trim(),
+        },
+        badges: (row) => [
+          ...(row.exchange ? [{ label: row.exchange, tone: 'muted' as const }] : []),
+          ...(row.isFno === true ? [{ label: 'F&O', tone: 'gold' as const }] : []),
+        ],
+      },
+      {
+        key: 'signal',
+        label: 'VERDICT',
+        kind: 'action',
+        value: (row) => row.recommendation,
+        compare: (left, right) =>
+          this.signalSortValue(left) - this.signalSortValue(right) ||
+          left.ticker.localeCompare(right.ticker),
+        defaultSortDirection: 'desc',
+        dataAttribute: 'action',
+        filter: { type: 'select', value: (row) => row.recommendation, options: signals },
+      },
+      {
+        key: 'investment_tag',
+        label: 'HORIZON',
+        kind: 'text',
+        value: (row) => row.horizon,
+        sortValue: (row) => row.horizon || null,
+        defaultSortDirection: 'desc',
+        nullsLast: true,
+        minWidth: '8rem',
+        tone: (row) =>
+          row.horizon === 'REJECT'
+            ? 'negative'
+            : ['STRONG BUY', 'BUY'].includes(row.recommendation)
+              ? 'positive'
+              : 'neutral',
+        filter: { type: 'select', value: (row) => row.horizon, options: horizons },
+      },
+      {
+        key: 'strength',
+        label: 'TECH SCORE',
+        kind: 'technical-score',
+        value: (row) => row.positiveChecks,
+        formatter: (value) =>
+          typeof value === 'number' ? `${value}/${TECHNICAL_CHECK_TOTAL}` : '—',
+        sortValue: (row) => this.technicalStrength(row),
+        defaultSortDirection: 'desc',
+        nullsLast: true,
+        minWidth: '7rem',
+        meter: (row) =>
+          row.positiveChecks === null
+            ? null
+            : {
+                value: row.positiveChecks,
+                max: TECHNICAL_CHECK_TOTAL,
+                label: 'Technical score',
+              },
+        filter: {
+          type: 'select',
+          value: (row) => this.technicalStrength(row),
+          options: [
+            { label: '25%+', value: 25 },
+            { label: '50%+', value: 50 },
+            { label: '75%+', value: 75 },
+          ],
+          matches: (_row, value, selected) =>
+            typeof value === 'number' && value * 100 >= Number(selected),
+        },
+      },
+      {
+        key: 'fund_grade',
+        label: 'FUND. GRADE',
+        kind: 'text',
+        value: (row) => row.fundGrade,
+        sortValue: (row) => this.fundamentalSortValue(row),
+        defaultSortDirection: 'desc',
+        tone: (row) => this.fundamentalTone(row),
+        filter: {
+          type: 'select',
+          value: (row) => this.fundamentalTone(row),
+          options: [
+            { label: 'Strong', value: 'positive' },
+            { label: 'Moderate', value: 'warning' },
+            { label: 'Weak', value: 'negative' },
+            { label: 'Unavailable', value: 'neutral' },
+          ],
+        },
+      },
+      {
+        key: 'price',
+        label: 'PRICE',
+        kind: 'currency',
+        value: (row) => row.price,
+        formatter: (_value, row) => this.price(row.price),
+        sortValue: (row) => row.price,
+        defaultSortDirection: 'desc',
+        nullsLast: true,
+        filter: {
+          type: 'number',
+          value: (row) => row.price,
+          operators: ['range'],
+        },
+      },
+      {
+        key: 'chg',
+        label: '1D %',
+        kind: 'percent',
+        value: (row) => row.dailyChangePct,
+        formatter: (_value, row) => this.percent(row.dailyChangePct),
+        sortValue: (row) => row.dailyChangePct,
+        defaultSortDirection: 'desc',
+        nullsLast: true,
+        dataAttribute: 'financial-sign',
+        tone: (_row, value) => this.financialTone(value),
+        filter: {
+          type: 'select',
+          value: (row) => row.dailyChangePct,
+          options: [
+            { label: 'Gainers', value: 'up' },
+            { label: 'Losers', value: 'down' },
+          ],
+          matches: (_row, value, selected) =>
+            typeof value === 'number' && (selected === 'up' ? value >= 0 : value < 0),
+        },
+      },
+      {
+        key: 'm1',
+        label: '1M %',
+        kind: 'percent',
+        value: (row) => row.oneMonthChangePct,
+        formatter: (_value, row) => this.percent(row.oneMonthChangePct),
+        sortValue: (row) => row.oneMonthChangePct,
+        defaultSortDirection: 'desc',
+        nullsLast: true,
+        dataAttribute: 'financial-sign',
+        tone: (_row, value) => this.financialTone(value),
+        filter: {
+          type: 'select',
+          value: (row) => row.oneMonthChangePct,
+          options: [
+            { label: 'Positive', value: 0 },
+            { label: '10%+', value: 10 },
+          ],
+          matches: (_row, value, selected) =>
+            typeof value === 'number' && value >= Number(selected),
+        },
+      },
+      {
+        key: 'm3',
+        label: '3M %',
+        kind: 'percent',
+        value: (row) => row.threeMonthChangePct,
+        formatter: (_value, row) => this.percent(row.threeMonthChangePct),
+        sortValue: (row) => row.threeMonthChangePct,
+        defaultSortDirection: 'desc',
+        nullsLast: true,
+        dataAttribute: 'financial-sign',
+        tone: (_row, value) => this.financialTone(value),
+      },
+      {
+        key: 'vol',
+        label: 'REL VOL',
+        kind: 'number',
+        value: (row) => row.relativeVolume,
+        formatter: (_value, row) =>
+          row.relativeVolume === null ? '—' : `${row.relativeVolume.toFixed(2)}x`,
+        sortValue: (row) => row.relativeVolume,
+        defaultSortDirection: 'desc',
+        nullsLast: true,
+        filter: {
+          type: 'select',
+          value: (row) => row.relativeVolume,
+          options: [
+            { label: '1x+', value: 1 },
+            { label: '2x+', value: 2 },
+          ],
+          matches: (_row, value, selected) =>
+            typeof value === 'number' && value >= Number(selected),
+        },
+      },
+      {
+        key: 'rsi',
+        label: 'RSI 14',
+        kind: 'number',
+        value: (row) => row.rsi14,
+        formatter: (_value, row) => row.rsi14?.toFixed(2) ?? '—',
+        sortValue: (row) => row.rsi14,
+        defaultSortDirection: 'desc',
+        nullsLast: true,
+        tone: (_row, value) => this.rsiTone(value),
+        filter: { type: 'number', value: (row) => row.rsi14, operators: ['range'] },
+      },
+      {
+        key: 'gate_why',
+        label: 'GATE WHY',
+        kind: 'badge',
+        value: (row) => row.gateReason,
+        sortValue: (row) => row.gateReason,
+        defaultSortDirection: 'desc',
+        minWidth: '10rem',
+        maxWidth: '18rem',
+        dataAttribute: 'gate',
+        tone: (row) => this.gateTone(row),
+        filter: {
+          type: 'text',
+          placeholder: 'Search gate reason',
+          value: (row) => row.gateReason,
+        },
+      },
+      {
+        key: 'ai_confidence',
+        label: 'AI THESIS',
+        kind: 'text',
+        value: (row) => this.aiConfidence(row),
+        formatter: (_value, row) => this.formatAiConfidence(row),
+        sortValue: (row) => this.aiConfidence(row),
+        defaultSortDirection: 'desc',
+        nullsLast: true,
+        tone: (row) => this.aiConfidenceTone(row),
+      },
+      ...optionalFields.map((field) => this.optionalScannerColumn(field)),
+    ];
+  }
+
+  private optionalScannerColumn(
+    field: ScannerOptionalField,
+  ): GghpDataTableColumn<PublishedEquityScannerRow> {
+    return {
+      key: field.key,
+      label: field.label,
+      kind: field.numeric ? 'number' : 'text',
+      value: (row) => this.optionalFieldValue(row, field),
+      sortValue: (row) => this.optionalFieldValue(row, field),
+      defaultSortDirection: 'desc',
+      nullsLast: true,
+      optional: true,
+      defaultVisible: false,
+      preferredWidth: '11rem',
+      minWidth: '8rem',
+      maxWidth: '18rem',
+      align: field.numeric ? 'right' : 'left',
+      filter: field.numeric
+        ? {
+            type: 'number',
+          value: (row) => {
+            const value = this.optionalFieldValue(row, field);
+            return typeof value === 'number' ? value : null;
+          },
+            operators: ['range'],
+          }
+        : {
+            type: 'text',
+            value: (row) => this.optionalFieldValue(row, field),
+          },
+    };
+  }
+
+  private scannerOptionalFields(): ScannerOptionalField[] {
+    const valuesByKey = new Map<
+      string,
+      {
+        sourceKey: ScannerRecordKey;
+        source: string;
+        path: readonly string[];
+        values: (string | number | boolean)[];
+      }
+    >();
+    for (const row of this.publishedRows()) {
+      for (const [source, label] of SCANNER_RECORDS) {
+        for (const field of this.scalarFields(row[source])) {
+          const key = `${source}:${field.path.join('.')}`;
+          const current = valuesByKey.get(key) ?? {
+            sourceKey: source,
+            source: label,
+            path: field.path,
+            values: [],
+          };
+          current.values.push(field.value);
+          valuesByKey.set(key, current);
+        }
+      }
+    }
+    return [...valuesByKey.entries()]
+      .map(([key, field]) => ({
+        key: `raw:${key}`,
+        sourceKey: field.sourceKey,
+        source: field.source,
+        path: field.path,
+        label: `${field.source} · ${field.path.map((part) => this.friendlyFieldLabel(part)).join(' · ')}`,
+        numeric: field.values.every((value) => typeof value === 'number'),
+      }))
+      .sort(
+        (left, right) =>
+          this.optionalFieldPriority(left.label) - this.optionalFieldPriority(right.label) ||
+          left.label.localeCompare(right.label),
+      );
+  }
+
+  private scalarFields(
+    value: unknown,
+    path: readonly string[] = [],
+    depth = 0,
+  ): { path: readonly string[]; value: string | number | boolean }[] {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+      return [];
+    }
+    return Object.entries(value).flatMap(([key, fieldValue]) => {
+      const fieldPath = [...path, key];
+      if (
+        typeof fieldValue === 'string' ||
+        typeof fieldValue === 'number' ||
+        typeof fieldValue === 'boolean'
+      ) {
+        return [{ path: fieldPath, value: fieldValue }];
+      }
+      return depth < 1 ? this.scalarFields(fieldValue, fieldPath, depth + 1) : [];
+    });
+  }
+
+  private optionalFieldValue(
+    row: PublishedEquityScannerRow,
+    field: ScannerOptionalField,
+  ): string | number | null {
+    let value: unknown = row[field.sourceKey];
+    for (const part of field.path) {
+      if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+        return null;
+      }
+      value = (value as Record<string, unknown>)[part];
+    }
+    if (field.numeric) {
+      return typeof value === 'number' && Number.isFinite(value) ? value : null;
+    }
+    return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
+      ? String(value)
+      : null;
+  }
+
+  private filterOptions(values: readonly string[], mapHoldToWatch = false): GghpDataTableFilterOption[] {
+    const unique = [...new Set(values.filter((value) => value.trim() !== ''))];
+    return unique
+      .sort((left, right) => {
+        if (mapHoldToWatch) {
+          const leftRank = SIGNAL_RANK[left] ?? -99;
+          const rightRank = SIGNAL_RANK[right] ?? -99;
+          return rightRank - leftRank || left.localeCompare(right);
+        }
+        return left.localeCompare(right);
+      })
+      .map((value) => ({
+        label: mapHoldToWatch && value === 'HOLD' ? 'WATCH' : value,
+        value,
+      }));
+  }
+
+  private stockSortValue(row: PublishedEquityScannerRow): string {
+    return `${this.normalizeTicker(row.ticker)} ${this.text(row.instrument['name'])} (${row.exchange})`.toLocaleLowerCase();
+  }
+
+  private signalSortValue(row: PublishedEquityScannerRow): number {
+    return (SIGNAL_RANK[row.recommendation] ?? -1) * 1000 + (row.signalScore ?? 0);
+  }
+
+  private technicalStrength(row: PublishedEquityScannerRow): number | null {
+    return row.positiveChecks === null ? null : row.positiveChecks / TECHNICAL_CHECK_TOTAL;
+  }
+
+  private fundamentalTone(row: PublishedEquityScannerRow): GghpDataTableTone {
+    const fScore = row.piotroskiF;
+    const zScore = this.namedNumber(row, ['altman_z', 'altman_z_score']);
+    if (fScore === null && zScore === null) {
+      return 'neutral';
+    }
+    if ((fScore !== null && fScore < 4) || (zScore !== null && zScore < 1.81)) {
+      return 'negative';
+    }
+    if (fScore !== null && zScore !== null && fScore >= 6 && zScore >= 2.6) {
+      return 'positive';
+    }
+    return 'warning';
+  }
+
+  private fundamentalSortValue(row: PublishedEquityScannerRow): number {
+    switch (this.fundamentalTone(row)) {
+      case 'positive':
+        return 3;
+      case 'warning':
+        return 2;
+      case 'negative':
+        return 1;
+      default:
+        return 0;
+    }
+  }
+
+  private namedNumber(
+    row: PublishedEquityScannerRow,
+    names: readonly string[],
+  ): number | null {
+    const normalizedNames = new Set(names.map((name) => name.replace(/[^a-z0-9]/gi, '').toLowerCase()));
+    for (const [source] of SCANNER_RECORDS) {
+      for (const field of this.scalarFields(row[source])) {
+        if (
+          normalizedNames.has(
+            field.path[field.path.length - 1].replace(/[^a-z0-9]/gi, '').toLowerCase(),
+          ) &&
+          typeof field.value === 'number' &&
+          Number.isFinite(field.value)
+        ) {
+          return field.value;
+        }
+      }
+    }
+    return null;
+  }
+
+  private aiConfidence(row: PublishedEquityScannerRow): number | null {
+    return this.namedNumber(row, ['ai_confidence']);
+  }
+
+  private formatAiConfidence(row: PublishedEquityScannerRow): string {
+    const value = this.aiConfidence(row);
+    if (value === null) {
+      return '—';
+    }
+    const tier = value >= 80 ? 'HIGH' : value >= 55 ? 'MOD' : 'LOW';
+    return `${tier} (${value.toFixed(1)}%)`;
+  }
+
+  private aiConfidenceTone(row: PublishedEquityScannerRow): GghpDataTableTone | null {
+    const value = this.aiConfidence(row);
+    return value === null ? null : value >= 80 ? 'positive' : value >= 55 ? 'warning' : 'negative';
+  }
+
+  private financialTone(value: unknown): GghpDataTableTone | null {
+    return typeof value !== 'number'
+      ? null
+      : value > 0
+        ? 'positive'
+        : value < 0
+          ? 'negative'
+          : 'neutral';
+  }
+
+  private rsiTone(value: unknown): GghpDataTableTone | null {
+    if (typeof value !== 'number') {
+      return null;
+    }
+    return value >= 50 && value <= 70
+      ? 'positive'
+      : value > 75 || value < 35
+        ? 'negative'
+        : 'warning';
+  }
+
+  private gateTone(row: PublishedEquityScannerRow): GghpDataTableTone {
+    if (['REJECTED', 'TRIM / EXIT'].includes(row.recommendation)) {
+      return 'negative';
+    }
+    if (row.gateReason === 'All Gates Passed') {
+      return 'positive';
+    }
+    return row.gateReason.includes('Low Rel Vol') ? 'warning' : 'neutral';
+  }
+
+  private friendlyFieldLabel(value: string): string {
+    return value
+      .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+      .replace(/[_-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^./, (letter) => letter.toLocaleUpperCase());
+  }
+
+  private optionalFieldPriority(label: string): number {
+    const value = label.toLocaleLowerCase();
+    if (/\b(signal|score|rating|eligibility)\b/.test(value)) {
+      return 0;
+    }
+    if (/\b(price|return|change|p.?l|profit|quantity|value)\b/.test(value)) {
+      return 1;
+    }
+    if (/\b(sector|industry|event|news)\b/.test(value)) {
+      return 2;
+    }
+    if (/\b(rsi|volume|momentum|trend|technical)\b/.test(value)) {
+      return 3;
+    }
+    if (/\b(valuation|fundamentals|earnings|revenue|debt)\b/.test(value)) {
+      return 4;
+    }
+    return 5;
+  }
+
+  private displayScalar(value: string | number | boolean): string {
+    return String(value);
   }
 
   private buildStageSummary(): ExploreStage[] {
@@ -732,90 +1261,6 @@ export class EquitiesComponent implements OnInit {
     return false;
   }
 
-  private compareRows(
-    left: PublishedEquityScannerRow,
-    right: PublishedEquityScannerRow,
-    key: SortKey,
-  ): number {
-    if (key === 'recommendation') {
-      return (
-        this.signalRank(left.recommendation) - this.signalRank(right.recommendation) ||
-        this.numeric(left.signalScore) - this.numeric(right.signalScore)
-      );
-    }
-    if (
-      key === 'ticker' ||
-      key === 'exchange' ||
-      key === 'horizon' ||
-      key === 'fundGrade' ||
-      key === 'gateReason'
-    ) {
-      const leftValue =
-        key === 'ticker'
-          ? left.ticker
-          : key === 'exchange'
-            ? left.exchange
-            : key === 'horizon'
-              ? left.horizon
-              : key === 'fundGrade'
-                ? left.fundGrade
-                : left.gateReason;
-      const rightValue =
-        key === 'ticker'
-          ? right.ticker
-          : key === 'exchange'
-            ? right.exchange
-            : key === 'horizon'
-              ? right.horizon
-              : key === 'fundGrade'
-                ? right.fundGrade
-                : right.gateReason;
-      return leftValue.localeCompare(rightValue);
-    }
-    if (key === 'technical') {
-      return this.numeric(left.positiveChecks) - this.numeric(right.positiveChecks);
-    }
-    return this.numeric(left[key]) - this.numeric(right[key]);
-  }
-
-  private signalRank(signal: string): number {
-    const ranks: Record<string, number> = {
-      'ADD / STRONG BUY': 5,
-      'STRONG BUY': 4,
-      BUY: 3,
-      WATCH: 2,
-      HOLD: 2,
-      SELL: 1,
-      'STRONG SELL': 0,
-      'NOT RATED': -1,
-      REJECTED: -2,
-      'TRIM / EXIT': -2,
-    };
-    return ranks[signal] ?? -1;
-  }
-
-  private withinNumericRange(value: number | null, minimum: string, maximum: string): boolean {
-    if (minimum && (value === null || value < Number(minimum))) {
-      return false;
-    }
-    return !maximum || (value !== null && value <= Number(maximum));
-  }
-
-  private matchesThreshold(value: number | null, threshold: string): boolean {
-    if (!threshold) {
-      return true;
-    }
-    if (value === null) {
-      return false;
-    }
-    const minimum = Number(threshold);
-    return threshold === 'positive' ? value > 0 : value >= minimum;
-  }
-
-  private gradeTone(row: PublishedEquityScannerRow): string {
-    return row.fundGrade || '—';
-  }
-
   private hasTechnicalFeatures(row: PublishedEquityScannerRow): boolean {
     return this.hasValues(row.features) || this.hasValues(row.decision['features']);
   }
@@ -827,10 +1272,6 @@ export class EquitiesComponent implements OnInit {
       !Array.isArray(value) &&
       Object.keys(value).length > 0
     );
-  }
-
-  private numeric(value: number | null): number {
-    return value !== null && Number.isFinite(value) ? value : Number.NEGATIVE_INFINITY;
   }
 
   private csvCell(value: unknown): string {

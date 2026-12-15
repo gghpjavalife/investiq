@@ -148,6 +148,33 @@ describe('GghpDataTableComponent', () => {
     fixture.destroy();
   });
 
+  it('keeps missing values last in either direction when configured', async () => {
+    const fixture = await createTable();
+    fixture.componentRef.setInput('rows', [
+      { id: 'missing', name: 'Missing', score: null, action: 'WATCH' },
+      { id: 'high', name: 'High', score: 10, action: 'BUY' },
+      { id: 'low', name: 'Low', score: 1, action: 'BUY' }
+    ]);
+    fixture.componentRef.setInput('pageSizeOptions', [10]);
+    fixture.componentRef.setInput('initialPageSize', 10);
+    fixture.componentRef.setInput('columns', columns.map(column =>
+      column.key === 'score' ? { ...column, nullsLast: true } : column
+    ));
+    fixture.detectChanges();
+
+    const names = (): string[] => Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('tbody tr')
+    ).map(row => row.querySelector('td')?.textContent?.trim() ?? '');
+    expect(names()).toEqual(['Low', 'High', 'Missing']);
+
+    (fixture.nativeElement.querySelector(
+      '[aria-label="Sort by Score"]'
+    ) as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(names()).toEqual(['High', 'Low', 'Missing']);
+    fixture.destroy();
+  });
+
   it('applies text, numeric, and select filters and clears an individual filter', async () => {
     const fixture = await createTable();
     const nativeElement = fixture.nativeElement as HTMLElement;
