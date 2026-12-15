@@ -7,5 +7,6 @@
     "**/dist": true
   },
   "java.configuration.updateBuildConfiguration": "interactive",
-  "typescript.tsdk": "frontend/node_modules/typescript/lib"
+  "typescript.tsdk": "frontend/node_modules/typescript/lib",
+  "java.compile.nullAnalysis.mode": "automatic"
 }

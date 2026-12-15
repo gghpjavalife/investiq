@@ -159,7 +159,7 @@ export class EquitiesComponent implements OnInit {
       (item) =>
         !query ||
         item.ticker.toUpperCase().includes(query) ||
-        item.sector.toUpperCase().includes(query),
+        (item.sector ?? '').toUpperCase().includes(query),
     );
   });
   readonly activeInstrumentKeys = computed(() =>
@@ -172,7 +172,10 @@ export class EquitiesComponent implements OnInit {
   readonly stageSummary = computed(() => this.buildStageSummary());
   readonly eligibleRows = computed(() =>
     this.publishedRows().filter(
-      (row) => row.stage2Passed === true && this.hasDecisionTechnicalFeatures(row),
+      (row) =>
+        row.stage2Passed === true &&
+        row.recommendation !== 'REJECTED' &&
+        this.hasTechnicalFeatures(row),
     ),
   );
   readonly eligibleSelectedRows = computed(() => {
@@ -606,7 +609,7 @@ export class EquitiesComponent implements OnInit {
     const selectedCount = this.activeInstrumentKeys().length;
     const quoteCount = rows.filter((row) => this.hasValues(row.quote)).length;
     const passedCount = rows.filter(
-      (row) => row.stage2Passed === true && this.hasDecisionTechnicalFeatures(row),
+      (row) => row.stage2Passed === true && this.hasTechnicalFeatures(row),
     ).length;
     const enrichmentCount = rows.filter((row) => this.hasValues(row.enrichment)).length;
     const thesisCount = this.thesisResults().length;
@@ -710,7 +713,7 @@ export class EquitiesComponent implements OnInit {
   }
 
   private matchesQuickFilter(row: PublishedEquityScannerRow): boolean {
-    const passed = row.stage2Passed === true;
+    const passed = row.stage2Passed === true && row.recommendation !== 'REJECTED';
     switch (this.quickFilter()) {
       case 'passed':
         return passed;
@@ -813,8 +816,8 @@ export class EquitiesComponent implements OnInit {
     return row.fundGrade || '—';
   }
 
-  private hasDecisionTechnicalFeatures(row: PublishedEquityScannerRow): boolean {
-    return this.hasValues(row.decision['features']);
+  private hasTechnicalFeatures(row: PublishedEquityScannerRow): boolean {
+    return this.hasValues(row.features) || this.hasValues(row.decision['features']);
   }
 
   private hasValues(value: unknown): boolean {
