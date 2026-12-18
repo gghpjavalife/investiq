@@ -1,35 +1,4 @@
 <main class="equities">
-  <header class="page-header">
-    <div>
-      <p class="eyebrow">Explore · Equities</p>
-      <h1>Equity Scanner</h1>
-      <p class="intro">
-        Published GGHP scanner results, governed by source data and JEV decisions.
-      </p>
-    </div>
-    <a mat-button routerLink="/watchlists-cart">Open research Cart</a>
-  </header>
-
-  <section class="snapshot-status" aria-label="Published scanner status">
-    <div class="snapshot-copy">
-      <strong>Published scanner</strong>
-      @if (catalog(); as snapshot) {
-        <span>{{ snapshot.status }} · {{ snapshot.totalSymbols.toLocaleString() }} symbols</span>
-        @if (snapshot.publishedAt) {
-          <span>Published {{ snapshot.publishedAt }}</span>
-        }
-        @if (snapshot.message) {
-          <span>{{ snapshot.message }}</span>
-        }
-      } @else {
-        <span>Waiting for published snapshot metadata…</span>
-      }
-    </div>
-    @if (publishedRows().length === 0) {
-      <button mat-button type="button" (click)="reloadCatalog()">Refresh published data</button>
-    }
-  </section>
-
   <app-loading [visible]="snapshotLoading()" />
   <app-error-message [message]="snapshotError()" />
   <app-error-message [message]="workspaceError()" />
@@ -39,7 +8,7 @@
 
   <section class="scanner-toolbar" aria-label="Scanner universe and filters">
     <label class="universe-control">
-      <span>Universe</span>
+      <span>Choose which stocks to scan</span>
       <select [value]="universe()" (change)="selectUniverse($any($event.target).value)">
         <option value="portfolio">Portfolio holdings</option>
         <option value="all">All published equities</option>
@@ -49,10 +18,6 @@
         <option value="select">Choose a universe…</option>
       </select>
     </label>
-    <div class="universe-count">
-      <strong>{{ activeInstrumentKeys().length }}</strong>
-      <span>symbols selected</span>
-    </div>
     @if (universe() === 'portfolio' && activeInstrumentKeys().length === 0) {
       <p class="universe-note">No portfolio holdings match the published equity catalog.</p>
     }
@@ -85,6 +50,29 @@
           }
         </div>
       </div>
+    }
+  </section>
+
+  <section class="snapshot-status" aria-label="Published scanner status">
+    <div class="snapshot-copy">
+      <strong>Published scanner</strong>
+      @if (catalog(); as snapshot) {
+        <span>{{ snapshot.status }} · {{ snapshot.totalSymbols.toLocaleString() }} symbols</span>
+        @if (snapshot.publishedAt) {
+          <span
+            >Published
+            {{ snapshot.publishedAt | date: 'd MMM y, HH:mm' : 'Asia/Kolkata' }} IST</span
+          >
+        }
+        @if (snapshot.message) {
+          <span>{{ snapshot.message }}</span>
+        }
+      } @else {
+        <span>Waiting for published snapshot metadata…</span>
+      }
+    </div>
+    @if (publishedRows().length === 0) {
+      <button type="button" (click)="reloadCatalog()">Refresh published data</button>
     }
   </section>
 
@@ -181,30 +169,56 @@
         >
           Long-Term Compounders (3Y+ & F ≥ 7)
         </button>
-        <span class="filter-count">{{ quickFilteredRows().length }} rows after quick filter</span>
       </div>
 
       <ng-template #scannerRowDetails let-row="row">
         <div class="scanner-row-details">
-          <strong>{{ row.ticker }} · {{ row.gateReason }}</strong>
+          <div class="scanner-detail-summary">
+            <strong
+              [class.detail-positive]="scannerDecisionTone(row) === 'positive'"
+              [class.detail-negative]="scannerDecisionTone(row) === 'negative'"
+              [class.detail-warning]="scannerDecisionTone(row) === 'warning'"
+            >
+              {{ row.recommendation }}
+            </strong>
+            <span>{{ scannerDecisionSummary(row) }}</span>
+          </div>
           <div class="scanner-detail-groups">
             @for (group of scannerDetailGroups(row); track group.label) {
               <section>
                 <h3>{{ group.label }}</h3>
-                <dl>
-                  @for (field of group.fields; track field.key) {
-                    <div>
-                      <dt>{{ field.label }}</dt>
-                      <dd>{{ field.value }}</dd>
-                    </div>
-                  }
-                </dl>
+                @for (panel of group.panels; track panel.label) {
+                  <details class="scanner-detail-panel">
+                    <summary>
+                      {{ panel.label }}
+                      @if (panel.summary) {
+                        <span class="scanner-detail-rating">{{ panel.summary }}</span>
+                      }
+                    </summary>
+                    <dl>
+                      @for (field of panel.fields; track field.key) {
+                        <div>
+                          <dt [attr.title]="field.help ?? null">{{ field.label }}</dt>
+                          <dd
+                            [class.detail-positive]="field.tone === 'positive'"
+                            [class.detail-negative]="field.tone === 'negative'"
+                            [class.detail-warning]="field.tone === 'warning'"
+                            [class.detail-muted]="field.tone === 'muted'"
+                          >
+                            {{ field.value }}
+                          </dd>
+                        </div>
+                      }
+                    </dl>
+                  </details>
+                }
               </section>
             }
           </div>
         </div>
       </ng-template>
       <app-gghp-data-table
+        #scannerResultsTable
         [rows]="quickFilteredRows()"
         [columns]="scannerTableColumns()"
         [rowIdentity]="scannerRowIdentity"
@@ -238,8 +252,7 @@
 
   @if (publishedRows().length > 0 && aiCredentialReady() !== true) {
     <p class="eligibility">
-      Stage 4 is manual and only available for selected rows that passed Stage 2 JEV with technical
-      features.
+      Stage 4 is manual and only available for rows that passed Stage 2 JEV with technical features.
       <a routerLink="/settings">Configure Gemini in Settings</a>
     </p>
   }
@@ -254,100 +267,61 @@
       }
     </section>
   }
-  @if (thesisResults().length > 0) {
+  @if (stage4ShortlistRows().length > 0) {
     <section class="results-section thesis-section" aria-labelledby="thesis-title">
       <div class="results-heading">
         <div>
           <p class="eyebrow">Stage 4 · Per-equity research</p>
           <h2 id="thesis-title">AI research shortlist</h2>
-          <p>Server-provided thesis results ranked by confidence.</p>
+          <p>Server-provided recommendations ranked by confidence.</p>
         </div>
-        <button
-          mat-raised-button
-          color="primary"
-          type="button"
-          [disabled]="highConfidenceBuyResults().length === 0"
-          (click)="addHighConfidenceToCart()"
-        >
-          Add HIGH-confidence BUYs to Cart
-        </button>
       </div>
-      <div class="table-scroll" role="region" aria-label="Stage 4 shortlist" tabindex="0">
-        <table class="scanner-table thesis-table" aria-label="Stage 4 equity thesis results">
-          <thead>
-            <tr>
-              <th>Symbol</th>
-              <th>Stance</th>
-              <th>Confidence</th>
-              <th>Horizon</th>
-              <th>Entry</th>
-              <th>Stop</th>
-              <th>Target</th>
-              <th>Cache</th>
-              <th>Analyzed</th>
-              <th>Thesis</th>
-            </tr>
-          </thead>
-          <tbody>
-            @for (result of rankedThesisResults(); track result.instrumentKey) {
-              <tr>
-                <td class="stock-cell">
-                  <strong>{{ result.thesis.symbol }}</strong
-                  ><small>{{ result.instrumentKey }}</small>
-                </td>
-                <td>{{ result.thesis.stance }}</td>
-                <td>
-                  {{ confidenceTier(result.thesis.confidence_score) }} ·
-                  {{ (result.thesis.confidence_score * 100).toFixed(0) }}%
-                </td>
-                <td>{{ result.thesis.time_horizon }}</td>
-                <td class="numeric">{{ price(result.thesis.entry_price) }}</td>
-                <td class="numeric">
-                  {{ result.thesis.stop_loss === null ? '—' : price(result.thesis.stop_loss) }}
-                </td>
-                <td class="numeric">
-                  {{
-                    result.thesis.target_price === null ? '—' : price(result.thesis.target_price)
-                  }}
-                </td>
-                <td>
-                  {{ result.cacheSource }}
-                  @if (result.cacheWarning) {
-                    <small class="cache-warning">{{ result.cacheWarning }}</small>
-                  }
-                </td>
-                <td>{{ result.createdAt }}</td>
-                <td>
-                  <details>
-                    <summary>Read thesis</summary>
-                    <p>{{ result.thesis.executive_thesis }}</p>
-                    <strong>Bull catalysts</strong>
-                    <ul>
-                      @for (item of result.thesis.bull_catalysts; track item) {
-                        <li>{{ item }}</li>
-                      }
-                    </ul>
-                    <strong>Bear risks</strong>
-                    <ul>
-                      @for (item of result.thesis.bear_risks; track item) {
-                        <li>{{ item }}</li>
-                      }
-                    </ul>
-                    @if (result.thesis.data_gap_warnings.length > 0) {
-                      <strong>Data caveats</strong>
-                      <ul>
-                        @for (item of result.thesis.data_gap_warnings; track item) {
-                          <li>{{ item }}</li>
-                        }
-                      </ul>
-                    }
-                  </details>
-                </td>
-              </tr>
+      <ng-template #stage4RowDetails let-row="row">
+        <div class="scanner-row-details stage4-details">
+          <p>{{ row.summary }}</p>
+          <p>
+            {{ row.result.cacheSource }} · {{ row.result.createdAt }}
+            @if (row.result.cacheWarning) {
+              · {{ row.result.cacheWarning }}
             }
-          </tbody>
-        </table>
-      </div>
+          </p>
+          <strong>Bull catalysts</strong>
+          <ul>
+            @for (item of row.result.thesis.bull_catalysts; track item) {
+              <li>{{ item }}</li>
+            }
+          </ul>
+          <strong>Bear risks</strong>
+          <ul>
+            @for (item of row.result.thesis.bear_risks; track item) {
+              <li>{{ item }}</li>
+            }
+          </ul>
+          @if (row.result.thesis.data_gap_warnings.length > 0) {
+            <strong>Data caveats</strong>
+            <ul>
+              @for (item of row.result.thesis.data_gap_warnings; track item) {
+                <li>{{ item }}</li>
+              }
+            </ul>
+          }
+        </div>
+      </ng-template>
+      <app-gghp-data-table
+        [rows]="stage4ShortlistRows()"
+        [columns]="stage4TableColumns()"
+        [rowIdentity]="stage4RowIdentity"
+        [defaultSort]="stage4DefaultSort"
+        [selectionConfig]="stage4SelectionConfig()"
+        [expandableConfig]="stage4ExpandableConfig()"
+        [toolbarActions]="stage4ToolbarActions()"
+        [selectionSummary]="stage4SelectionSummary()"
+        [ariaLabel]="'Stage 4 AI recommendation shortlist'"
+        [emptyMessage]="'No Stage 4 recommendations are available.'"
+        (action)="handleStage4TableAction($event)"
+        (selectionChange)="updateStage4Selection($event)"
+        (expandedChange)="updateStage4ExpandedRows($event)"
+      />
     </section>
   }
 </main>

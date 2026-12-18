@@ -225,6 +225,52 @@ class AiResponseNormalizerTests {
     }
 
     @Test
+    void equityThesisRoundsBinaryFloatPricesLikePython() throws IOException {
+        var result = normalizer.normalizeEquityThesis("""
+            {
+              "symbol":"ABC",
+              "stance":"BUY",
+              "confidence_score":0.8,
+              "time_horizon":"SWING_1_5D",
+              "entry_price":2.675,
+              "stop_loss":2,
+              "target_price":3,
+              "executive_thesis":"Grounded in the supplied snapshot.",
+              "bull_catalysts":[],
+              "bear_risks":[],
+              "data_gap_warnings":[]
+            }
+            """, new ObjectMapper().readTree("""
+                {
+                  "symbol":"ABC",
+                  "live_quote":{"last_price":2.675},
+                  "missing_data_caveats":[]
+                }
+                """));
+
+        assertThat(result.path("entry_price").doubleValue()).isEqualTo(2.67);
+    }
+
+    @Test
+    void equityThesisRejectsMissingConfidenceInsteadOfInventingZero() throws IOException {
+        assertThatThrownBy(() -> normalizer.normalizeEquityThesis("""
+            {
+              "symbol":"ABC",
+              "stance":"BUY",
+              "confidence_score":null,
+              "time_horizon":"SWING_1_5D",
+              "executive_thesis":"Review the supplied snapshot.",
+              "bull_catalysts":[],
+              "bear_risks":[],
+              "data_gap_warnings":[]
+            }
+            """, new ObjectMapper().readTree("""
+                {"symbol":"ABC","live_quote":{"last_price":100},"missing_data_caveats":[]}
+                """))).isInstanceOf(AiResponseException.class)
+            .hasMessageContaining("invalid equity confidence score");
+    }
+
+    @Test
     void equityThesisRemovesInvalidPriceGeometryAndRejectsOtherSymbols() throws IOException {
         var payload = new ObjectMapper().readTree("""
             {"symbol":"ABC","live_quote":{"last_price":100},"missing_data_caveats":[]}

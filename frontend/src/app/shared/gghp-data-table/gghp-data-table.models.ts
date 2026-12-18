@@ -1,12 +1,6 @@
 import { TemplateRef } from '@angular/core';
 
-export type GghpDataTableTone =
-  | 'positive'
-  | 'negative'
-  | 'neutral'
-  | 'warning'
-  | 'muted'
-  | 'gold';
+export type GghpDataTableTone = 'positive' | 'negative' | 'neutral' | 'warning' | 'muted' | 'gold';
 
 export interface GghpDataTableBadge {
   label: string;
@@ -31,6 +25,7 @@ export type GghpDataTableFilter<T> =
       type: 'text';
       value?: (row: T) => string | number | null;
       placeholder?: string;
+      options?: readonly GghpDataTableFilterOption[];
     }
   | {
       type: 'number';
@@ -42,11 +37,7 @@ export type GghpDataTableFilter<T> =
       type: 'select';
       value?: (row: T) => string | number | null;
       options: readonly GghpDataTableFilterOption[];
-      matches?: (
-        row: T,
-        value: string | number,
-        selected: string | number
-      ) => boolean;
+      matches?: (row: T, value: string | number, selected: string | number) => boolean;
     };
 
 export interface GghpDataTableCellContext<T> {

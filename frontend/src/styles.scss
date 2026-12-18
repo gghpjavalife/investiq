@@ -1,5 +1,5 @@
-@use "@angular/material/prebuilt-themes/azure-blue.css";
-@use "tailwindcss";
+@use '@angular/material/prebuilt-themes/azure-blue.css';
+@use 'tailwindcss';
 
 html {
   color-scheme: dark;
@@ -9,7 +9,7 @@ html {
   --gghp-positive: #22c55e;
   --gghp-negative: #f87171;
   --gghp-neutral: #b5bfce;
-  --gghp-font-family: "Source Sans Pro", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --gghp-font-family: 'Source Sans Pro', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --mat-sys-background: #0b1220;
   --mat-sys-on-background: #e6eaf2;
   --mat-sys-surface: #101827;
@@ -46,9 +46,7 @@ body {
 body {
   margin: 0;
   font-family: var(--gghp-font-family);
-  background:
-    radial-gradient(130% 90% at 50% -20%, rgb(230 184 0 / 9%), transparent 62%),
-    #0b1220;
+  background: radial-gradient(130% 90% at 50% -20%, rgb(230 184 0 / 9%), transparent 62%), #0b1220;
   color: #e6eaf2;
 }
 
@@ -341,12 +339,12 @@ app-dashboard .column-filter-details > summary::-webkit-details-marker {
 }
 
 app-dashboard .column-filter-details > summary::after {
-  content: " ▾";
+  content: ' ▾';
   color: #f2c94c;
 }
 
 app-dashboard .column-filter-details[open] > summary::after {
-  content: " ▴";
+  content: ' ▴';
 }
 
 app-dashboard .column-filter-details[open] .column-filter {
@@ -366,8 +364,8 @@ app-dashboard .holdings-table tbody tr:not(.holding-details-row):hover > td {
   background: rgb(201 162 39 / 12%);
 }
 
-app-dashboard .holdings-table tbody tr[data-selected="true"] > td,
-app-dashboard .holdings-table tbody tr[data-selected="true"]:hover > td {
+app-dashboard .holdings-table tbody tr[data-selected='true'] > td,
+app-dashboard .holdings-table tbody tr[data-selected='true']:hover > td {
   background: rgb(201 162 39 / 18%);
 }
 
@@ -441,37 +439,37 @@ app-dashboard .holdings-table td[data-action] {
   font-weight: 600;
 }
 
-app-dashboard .holdings-table td[data-action="ADD / STRONG BUY"],
-app-dashboard .holdings-table td[data-action="STRONG BUY"],
-app-dashboard .holdings-table td[data-action="BUY"] {
+app-dashboard .holdings-table td[data-action='ADD / STRONG BUY'],
+app-dashboard .holdings-table td[data-action='STRONG BUY'],
+app-dashboard .holdings-table td[data-action='BUY'] {
   color: var(--gghp-positive);
 }
 
-app-dashboard .holdings-table td[data-action="WATCH"] {
+app-dashboard .holdings-table td[data-action='WATCH'] {
   color: #eab308;
 }
 
-app-dashboard .holdings-table td[data-action="HOLD"],
-app-dashboard .holdings-table td[data-action="NOT RATED"] {
+app-dashboard .holdings-table td[data-action='HOLD'],
+app-dashboard .holdings-table td[data-action='NOT RATED'] {
   color: #b5bfce;
 }
 
-app-dashboard .holdings-table td[data-action="TRIM / EXIT"],
-app-dashboard .holdings-table td[data-action="REJECTED"],
-app-dashboard .holdings-table td[data-action="SELL"],
-app-dashboard .holdings-table td[data-action="STRONG SELL"] {
+app-dashboard .holdings-table td[data-action='TRIM / EXIT'],
+app-dashboard .holdings-table td[data-action='REJECTED'],
+app-dashboard .holdings-table td[data-action='SELL'],
+app-dashboard .holdings-table td[data-action='STRONG SELL'] {
   color: var(--gghp-negative);
 }
 
-app-dashboard .holdings-table td[data-financial-sign="positive"] {
+app-dashboard .holdings-table td[data-financial-sign='positive'] {
   color: var(--gghp-positive);
 }
 
-app-dashboard .holdings-table td[data-financial-sign="negative"] {
+app-dashboard .holdings-table td[data-financial-sign='negative'] {
   color: var(--gghp-negative);
 }
 
-app-dashboard .holdings-table td[data-financial-sign="neutral"] {
+app-dashboard .holdings-table td[data-financial-sign='neutral'] {
   color: var(--gghp-neutral);
 }
 
@@ -503,19 +501,19 @@ app-dashboard .technical-score-value {
   flex: none;
 }
 
-app-dashboard .holdings-table td[data-gate="All Gates Passed"] {
+app-dashboard .holdings-table td[data-gate='All Gates Passed'] {
   color: #86efac;
 }
 
-app-dashboard .holdings-table td[data-gate*="Low Rel Vol"],
-app-dashboard .holdings-table td[data-gate*="Watch"],
-app-dashboard .holdings-table td[data-gate*="Weak"] {
+app-dashboard .holdings-table td[data-gate*='Low Rel Vol'],
+app-dashboard .holdings-table td[data-gate*='Watch'],
+app-dashboard .holdings-table td[data-gate*='Weak'] {
   color: #facc15;
 }
 
-app-dashboard .holdings-table td[data-gate="Horizon REJECT"],
-app-dashboard .holdings-table td[data-gate*="Below minimum"],
-app-dashboard .holdings-table td[data-gate*="Jev Gate"] {
+app-dashboard .holdings-table td[data-gate='Horizon REJECT'],
+app-dashboard .holdings-table td[data-gate*='Below minimum'],
+app-dashboard .holdings-table td[data-gate*='Jev Gate'] {
   color: #fca5a5;
 }
 
@@ -678,8 +676,8 @@ app-dashboard .credential-visibility-toggle:focus-visible {
   border-bottom: 2px solid var(--gghp-gold, #c9a227);
   background: #141c2b;
   color: var(--gghp-gold-bright, #f2c94c);
-  font-size: 0.75rem;
-  font-weight: 650;
+  font-size: 0.72rem;
+  font-weight: 700;
   letter-spacing: 0.08em;
   text-align: left;
   text-transform: uppercase;
@@ -698,7 +696,6 @@ app-dashboard .credential-visibility-toggle:focus-visible {
 
 .gghp-data-table .financial-column,
 .gghp-data-table .financial-cell {
-  text-align: right !important;
   font-variant-numeric: tabular-nums;
 }
 
@@ -733,20 +730,20 @@ app-dashboard .credential-visibility-toggle:focus-visible {
 }
 
 .gghp-data-table .column-filter-details > summary::after {
-  content: " ▾";
+  content: ' ▾';
   color: var(--gghp-gold-bright, #f2c94c);
 }
 
 .gghp-data-table .column-filter-details[open] > summary::after {
-  content: " ▴";
+  content: ' ▴';
 }
 
 .gghp-data-table .holdings-table tbody tr:not(.holding-details-row):hover > td {
   background: rgb(201 162 39 / 12%);
 }
 
-.gghp-data-table .holdings-table tbody tr[data-selected="true"] > td,
-.gghp-data-table .holdings-table tbody tr[data-selected="true"]:hover > td {
+.gghp-data-table .holdings-table tbody tr[data-selected='true'] > td,
+.gghp-data-table .holdings-table tbody tr[data-selected='true']:hover > td {
   background: rgb(201 162 39 / 18%);
 }
 
@@ -779,7 +776,8 @@ app-dashboard .credential-visibility-toggle:focus-visible {
 }
 
 @keyframes gghp-gold-pulse {
-  0%, 100% {
+  0%,
+  100% {
     box-shadow: 0 0 0 0 rgb(230 184 0 / 50%);
   }
   50% {
@@ -788,7 +786,8 @@ app-dashboard .credential-visibility-toggle:focus-visible {
 }
 
 @keyframes gghp-live-pulse {
-  0%, 100% {
+  0%,
+  100% {
     box-shadow: 0 0 0 0 rgb(74 222 128 / 30%);
   }
   50% {
@@ -797,7 +796,8 @@ app-dashboard .credential-visibility-toggle:focus-visible {
 }
 
 @keyframes gghp-live-dance {
-  0%, 100% {
+  0%,
+  100% {
     transform: scaleY(0.38);
   }
   50% {

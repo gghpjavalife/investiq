@@ -29,6 +29,8 @@ import com.investiq.risk.service.RiskAssessmentService;
 import com.investiq.security.AuthenticatedOwnerResolver;
 import com.investiq.security.VerifiedOwnerScope;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -244,7 +246,74 @@ class PortfolioThesisServiceTests {
         assertThat(payloadCaptor.getValue().path("instrument_key").textValue())
             .isEqualTo("NSE_EQ|ABC");
         assertThat(payloadCaptor.getValue().path("screened_candidates").size()).isEqualTo(1);
+        assertThat(fieldNames(payloadCaptor.getValue())).containsExactly(
+            "instrument_key",
+            "symbol",
+            "exchange",
+            "macro_anchors",
+            "live_quote",
+            "technical_features",
+            "gatekeeper_summary",
+            "fundamentals",
+            "screened_candidates",
+            "data_staleness_seconds",
+            "missing_data_caveats"
+        );
+        assertThat(fieldNames(payloadCaptor.getValue().path("data_staleness_seconds")))
+            .containsExactly(
+                "stage0_macro_age_s",
+                "stage1_quote_age_s",
+                "stage3_enrichment_age_s"
+            );
+        assertThat(payloadCaptor.getValue().path("gatekeeper_summary").path("reject_reasons"))
+            .isEqualTo(objectMapper.createArrayNode());
+        assertThat(payloadCaptor.getValue().get("derivatives")).isNull();
+        assertThat(payloadCaptor.getValue().get("news_and_consensus")).isNull();
         assertThat(keyCaptor.getValue()).contains('\0');
+    }
+
+    @Test
+    void equityThesisMatchesPythonGapWarningWhenEnrichmentTimestampIsNull() {
+        stubPublishedRow(scannerRow(
+            "ABC",
+            true,
+            true,
+            false,
+            Instant.now().minusSeconds(30),
+            true,
+            false
+        ));
+        when(credentials.resolve(localOwner, CONFIGURATION_ID, "GEMINI"))
+            .thenReturn(Optional.of(new TestCredential(
+                "synthetic-saved-gemini-key".toCharArray()
+            )));
+        when(gemini.generateEquityThesis(
+            any(JsonNode.class),
+            any(char[].class),
+            eq("gemini-3.8-flash")
+        )).thenReturn(VALID_EQUITY_RESPONSE);
+        ArgumentCaptor<JsonNode> payloadCaptor = ArgumentCaptor.forClass(JsonNode.class);
+
+        equityService.equityThesis(
+            localOwner,
+            new EquityThesisRequest(
+                "NSE_EQ|ABC",
+                CONFIGURATION_ID,
+                "GEMINI",
+                "gemini-3.8-flash"
+            )
+        );
+
+        verify(gemini).generateEquityThesis(
+            payloadCaptor.capture(),
+            any(char[].class),
+            eq("gemini-3.8-flash")
+        );
+        assertThat(payloadCaptor.getValue().path("missing_data_caveats").toString())
+            .contains(
+                "Stage 3 data is not enriched in DB yet; do not infer options, analyst "
+                    + "consensus, or recent headlines."
+            );
     }
 
     @Test
@@ -285,6 +354,45 @@ class PortfolioThesisServiceTests {
         );
         assertThat(staleResult.path("data_gap_warnings").toString())
             .contains("STAGE1_QUOTE_STALE");
+    }
+
+    @Test
+    void equityThesisRequiresThePublishedJevDecisionToPass() {
+        stubPublishedRow(scannerRow(
+            "ABC",
+            true,
+            false,
+            false,
+            Instant.now().minusSeconds(30)
+        ));
+
+        assertThatThrownBy(() -> equityService.equityThesis(
+            localOwner,
+            new EquityThesisRequest("NSE_EQ|ABC", CONFIGURATION_ID, "GEMINI", null)
+        )).isInstanceOf(AiConfigurationValidationException.class)
+            .hasMessageContaining("passed the Stage 2");
+        verify(credentials, never()).resolve(any(), any(), any());
+        verify(gemini, never()).generateEquityThesis(any(), any(), any());
+    }
+
+    @Test
+    void equityThesisRequiresPublishedTechnicalFeatures() {
+        stubPublishedRow(scannerRow(
+            "ABC",
+            true,
+            true,
+            false,
+            Instant.now().minusSeconds(30),
+            false
+        ));
+
+        assertThatThrownBy(() -> equityService.equityThesis(
+            localOwner,
+            new EquityThesisRequest("NSE_EQ|ABC", CONFIGURATION_ID, "GEMINI", null)
+        )).isInstanceOf(AiConfigurationValidationException.class)
+            .hasMessageContaining("passed the Stage 2");
+        verify(credentials, never()).resolve(any(), any(), any());
+        verify(gemini, never()).generateEquityThesis(any(), any(), any());
     }
 
     @Test
@@ -347,6 +455,49 @@ class PortfolioThesisServiceTests {
     }
 
     @Test
+    void equityThesisBatchKeepsTheFullEligiblePeerListForRequestedStocks()
+        throws Exception {
+        stubPublishedRows(
+            scannerRow("ABC", true, false, Instant.now().minusSeconds(30)),
+            scannerRow("XYZ", true, false, Instant.now().minusSeconds(30))
+        );
+        when(credentials.resolve(localOwner, CONFIGURATION_ID, "GEMINI"))
+            .thenReturn(Optional.of(new TestCredential(
+                "synthetic-saved-gemini-key".toCharArray()
+            )));
+        when(gemini.generateEquityThesis(
+            any(JsonNode.class),
+            any(char[].class),
+            eq("gemini-3.8-flash")
+        )).thenReturn(VALID_EQUITY_RESPONSE);
+        ArgumentCaptor<JsonNode> payloadCaptor = ArgumentCaptor.forClass(JsonNode.class);
+
+        var result = equityService.equityThesisBatch(
+            localOwner,
+            new EquityThesisBatchRequest(
+                List.of("NSE_EQ|ABC", "NSE_EQ|XYZ"),
+                List.of("NSE_EQ|ABC"),
+                CONFIGURATION_ID,
+                "GEMINI",
+                "gemini-3.8-flash"
+            )
+        );
+
+        assertThat(result.results()).hasSize(1);
+        assertThat(result.failures()).isEmpty();
+        verify(gemini).generateEquityThesis(
+            payloadCaptor.capture(),
+            any(char[].class),
+            eq("gemini-3.8-flash")
+        );
+        assertThat(payloadCaptor.getValue().path("screened_candidates").size()).isEqualTo(2);
+        assertThat(payloadCaptor.getValue().path("technical_features").path("rvol_20").asDouble())
+            .isEqualTo(1.2);
+        assertThat(payloadCaptor.getValue().path("screened_candidates").get(0)
+            .path("rsi_14").asDouble()).isEqualTo(56.0);
+    }
+
+    @Test
     void equityThesisBatchUsesFreshPublishedCacheWithoutCallingGemini() throws Exception {
         stubPublishedRow(scannerRow(
             true,
@@ -381,6 +532,12 @@ class PortfolioThesisServiceTests {
 
     private void stubPublishedRow(PublishedEquityScannerRow row) {
         stubPublishedRows(row);
+    }
+
+    private List<String> fieldNames(JsonNode node) {
+        List<String> names = new ArrayList<>();
+        node.fieldNames().forEachRemaining(names::add);
+        return names;
     }
 
     private void stubPublishedRows(PublishedEquityScannerRow... rows) {
@@ -423,7 +580,62 @@ class PortfolioThesisServiceTests {
         boolean locked,
         Instant quoteTimestamp
     ) {
+        return scannerRow(symbol, stage2Passed, stage2Passed, locked, quoteTimestamp);
+    }
+
+    private PublishedEquityScannerRow scannerRow(
+        String symbol,
+        boolean stage2Passed,
+        boolean decisionPassed,
+        boolean locked,
+        Instant quoteTimestamp
+    ) {
+        return scannerRow(
+            symbol,
+            stage2Passed,
+            decisionPassed,
+            locked,
+            quoteTimestamp,
+            true
+        );
+    }
+
+    private PublishedEquityScannerRow scannerRow(
+        String symbol,
+        boolean stage2Passed,
+        boolean decisionPassed,
+        boolean locked,
+        Instant quoteTimestamp,
+        boolean hasTechnicalFeatures
+    ) {
+        return scannerRow(
+            symbol,
+            stage2Passed,
+            decisionPassed,
+            locked,
+            quoteTimestamp,
+            hasTechnicalFeatures,
+            true
+        );
+    }
+
+    private PublishedEquityScannerRow scannerRow(
+        String symbol,
+        boolean stage2Passed,
+        boolean decisionPassed,
+        boolean locked,
+        Instant quoteTimestamp,
+        boolean hasTechnicalFeatures,
+        boolean hasEnrichmentTimestamp
+    ) {
         String timestamp = quoteTimestamp.toString();
+        Map<String, Object> technicalFeatures = hasTechnicalFeatures
+            ? Map.of("rvol_20", 1.2, "rsi_14", 56.0, "adx_14", 25.0, "last_price", 100.0)
+            : Map.of();
+        Map<String, Object> enrichment = new LinkedHashMap<>();
+        enrichment.put("fetched_at", hasEnrichmentTimestamp ? timestamp : null);
+        enrichment.put("derivatives", Map.of("status", "UNAVAILABLE"));
+        enrichment.put("news_and_consensus", Map.of("status", "UNAVAILABLE"));
         return new PublishedEquityScannerRow(
             symbol,
             "NSE_EQ|" + symbol,
@@ -454,24 +666,14 @@ class PortfolioThesisServiceTests {
                 "timestamp", timestamp,
                 "is_circuit_locked", locked
             ),
-            Map.of("rvol_20", 1.2, "rsi_14", 56.0, "sma_50", 90.0),
+            technicalFeatures,
             Map.of("piotroski_f_score", 7, "altman_z_score", 3.2),
             Map.of(
-                "passed", stage2Passed,
+                "passed", decisionPassed,
                 "score", 15,
-                "signal_tier", "STRONG_BUY",
-                "features", Map.of(
-                    "rvol_20", 1.2,
-                    "rsi_14", 56.0,
-                    "adx_14", 25.0,
-                    "last_price", 100.0
-                )
+                "signal_tier", "STRONG_BUY"
             ),
-            Map.of(
-                "fetched_at", timestamp,
-                "derivatives", Map.of("status", "UNAVAILABLE"),
-                "news_and_consensus", Map.of("status", "UNAVAILABLE")
-            ),
+            enrichment,
             Map.of("^NSEI", Map.of("close", 24_000.0)),
             timestamp
         );

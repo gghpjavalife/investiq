@@ -350,9 +350,11 @@ public class AiResponseNormalizer {
             governedPayload.get("missing_data_caveats"),
             "published data-gap warnings"
         );
-        double confidence = isFiniteNumber(parsed.get("confidence_score"))
-            ? parsed.get("confidence_score").doubleValue()
-            : 0;
+        JsonNode confidenceNode = parsed.get("confidence_score");
+        if (!isFiniteNumber(confidenceNode)) {
+            throw new AiResponseException("Gemini returned an invalid equity confidence score.");
+        }
+        double confidence = confidenceNode.doubleValue();
         confidence = Math.max(0, Math.min(1, confidence));
         if (caveats.size() >= 2
             || caveats.stream().anyMatch(value -> value.contains("STAGE1_QUOTE_STALE"))) {
@@ -434,7 +436,7 @@ public class AiResponseNormalizer {
     }
 
     private double rounded(double value, int scale) {
-        return BigDecimal.valueOf(value).setScale(scale, RoundingMode.HALF_EVEN).doubleValue();
+        return new BigDecimal(value).setScale(scale, RoundingMode.HALF_EVEN).doubleValue();
     }
 
     private List<String> stringArray(JsonNode value, String label) {

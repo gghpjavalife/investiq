@@ -5,6 +5,8 @@ import {
   type GghpDataTableActionEvent,
   type GghpDataTableCellContext,
   type GghpDataTableColumn,
+  type GghpDataTableDetailContext,
+  type GghpDataTableExpandable,
 } from './gghp-data-table.models';
 
 interface TestRow {
@@ -43,6 +45,49 @@ class RendererHostComponent implements OnInit {
         renderer: this.cell,
       },
     ];
+  }
+}
+
+@Component({
+  standalone: true,
+  imports: [GghpDataTableComponent],
+  template: `
+    <ng-template #details let-row="row">
+      <span class="row-detail">{{ row.name }}</span>
+    </ng-template>
+    <app-gghp-data-table
+      [rows]="rows"
+      [columns]="columns"
+      [rowIdentity]="rowIdentity"
+      [selectionConfig]="selectionConfig"
+      [expandableConfig]="expandableConfig"
+      (expandedChange)="updateExpanded($event)"
+    />
+  `,
+})
+class ExpandableHostComponent implements OnInit {
+  @ViewChild('details', { static: true })
+  private details!: TemplateRef<GghpDataTableDetailContext<TestRow>>;
+
+  readonly rows: readonly TestRow[] = [{ id: 'alpha', name: 'Alpha', score: 2, action: 'BUY' }];
+  readonly columns: readonly GghpDataTableColumn<TestRow>[] = [
+    { key: 'name', label: 'Name', value: (row) => row.name },
+  ];
+  readonly rowIdentity = (row: TestRow): string => row.id;
+  readonly selectionConfig = {
+    selectedKeys: new Set<string>(),
+    rowLabel: (row: TestRow) => row.name,
+  };
+  expandableConfig: GghpDataTableExpandable<TestRow> | null = null;
+
+  ngOnInit(): void {
+    this.expandableConfig = { template: this.details, expandedKeys: new Set<string>() };
+  }
+
+  updateExpanded(expandedKeys: ReadonlySet<string>): void {
+    if (this.expandableConfig) {
+      this.expandableConfig = { ...this.expandableConfig, expandedKeys };
+    }
   }
 }
 
@@ -226,6 +271,56 @@ describe('GghpDataTableComponent', () => {
     fixture.destroy();
   });
 
+  it('combines exact-value and text search for optional text fields', async () => {
+    const fixture = await createTable();
+    const nativeElement = fixture.nativeElement as HTMLElement;
+    fixture.componentRef.setInput(
+      'columns',
+      columns.map((column) =>
+        column.key === 'name'
+          ? {
+              ...column,
+              filter: {
+                type: 'text' as const,
+                value: (row: TestRow) => row.name,
+                options: [
+                  { label: 'Alpha', value: 'Alpha' },
+                  { label: 'Beta', value: 'Beta' },
+                  { label: 'Gamma', value: 'Gamma' },
+                ],
+              },
+            }
+          : column,
+      ),
+    );
+    fixture.detectChanges();
+
+    (nativeElement.querySelector('summary[aria-label="Filter Name"]') as HTMLElement).click();
+    const exactValue = nativeElement.querySelector(
+      'select[aria-label="Exact value Name"]',
+    ) as HTMLSelectElement;
+    exactValue.value = 'Beta';
+    exactValue.dispatchEvent(new Event('change', { bubbles: true }));
+    fixture.detectChanges();
+    expect(nativeElement.querySelector('tbody')?.textContent).toContain('Beta');
+    expect(nativeElement.querySelector('tbody')?.textContent).not.toContain('Alpha');
+
+    const search = nativeElement.querySelector(
+      'input[aria-label="Filter Name"]',
+    ) as HTMLInputElement;
+    search.value = 'alp';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    fixture.detectChanges();
+    expect(nativeElement.querySelector('tbody')?.textContent).not.toContain('Alpha');
+    expect(nativeElement.querySelector('tbody')?.textContent).not.toContain('Beta');
+
+    (nativeElement.querySelector('[aria-label="Clear filters"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(nativeElement.querySelector('tbody')?.textContent).toContain('Alpha');
+    expect(nativeElement.querySelector('tbody')?.textContent).toContain('Gamma');
+    fixture.destroy();
+  });
+
   it('supports equal, greater-than, less-than, and inclusive numeric-range filters', async () => {
     const fixture = await createTable();
     const nativeElement = fixture.nativeElement as HTMLElement;
@@ -369,6 +464,25 @@ describe('GghpDataTableComponent', () => {
     expect(fixture.nativeElement.querySelector('.custom-renderer')?.textContent).toBe(
       'Rendered:Rendered',
     );
+    fixture.destroy();
+  });
+
+  it('expands from a row click without treating selection as an expansion click', async () => {
+    await TestBed.configureTestingModule({
+      imports: [ExpandableHostComponent],
+    }).compileComponents();
+    const fixture = TestBed.createComponent(ExpandableHostComponent);
+    fixture.detectChanges();
+    const nativeElement = fixture.nativeElement as HTMLElement;
+    const row = nativeElement.querySelector('tbody tr') as HTMLTableRowElement;
+
+    (row.querySelector('input[type="checkbox"]') as HTMLInputElement).click();
+    fixture.detectChanges();
+    expect(nativeElement.querySelector('.holding-details-row')).toBeNull();
+
+    (row.querySelectorAll('td')[2] as HTMLTableCellElement).click();
+    fixture.detectChanges();
+    expect(nativeElement.querySelector('.row-detail')?.textContent).toContain('Alpha');
     fixture.destroy();
   });
 

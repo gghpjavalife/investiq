@@ -8,9 +8,9 @@ import {
   type TemplateRef,
   viewChild,
 } from '@angular/core';
+import { DatePipe } from '@angular/common';
 import { RouterLink } from '@angular/router';
 import { MatCardModule } from '@angular/material/card';
-import { MatButtonModule } from '@angular/material/button';
 import { Store } from '@ngrx/store';
 import { firstValueFrom } from 'rxjs';
 import {
@@ -85,7 +85,36 @@ interface ScannerOptionalField {
 
 interface ScannerDetailGroup {
   label: string;
-  fields: { key: string; label: string; value: string }[];
+  panels: ScannerDetailPanel[];
+}
+
+interface ScannerDetailPanel {
+  label: string;
+  summary?: string;
+  fields: ScannerDetailField[];
+}
+
+interface ScannerDetailField {
+  key: string;
+  label: string;
+  value: string;
+  tone?: GghpDataTableTone;
+  help?: string;
+}
+
+interface Stage4ShortlistRow {
+  instrumentKey: string;
+  ticker: string;
+  horizon: string;
+  confidenceScore: number;
+  confidenceTier: 'HIGH' | 'MEDIUM' | 'LOW';
+  stance: EquityThesisBatchResult['thesis']['stance'];
+  entryPrice: number;
+  stopLoss: number | null;
+  targetPrice: number | null;
+  summary: string;
+  result: EquityThesisBatchResult;
+  sourceRow: PublishedEquityScannerRow;
 }
 
 const SIGNAL_RANK: Readonly<Record<string, number>> = {
@@ -112,12 +141,57 @@ const SCANNER_RECORDS: readonly (readonly [ScannerRecordKey, string])[] = [
   ['macro', 'Macro'],
 ] as const;
 
+const TECHNICAL_DETAIL_FIELDS = [
+  ['sma_20', 'SMA 20', 'Current price above average is a positive short-term trend.'],
+  ['sma_50', 'SMA 50', 'Current price above average is a positive medium-term trend.'],
+  ['sma_200', 'SMA 200', 'Current price above average is a positive long-term trend.'],
+  ['ema_21', 'EMA 21', 'Current price above average is a positive recent trend.'],
+  ['macd_line', 'MACD line', 'MACD above its signal line indicates positive momentum.'],
+  ['macd_signal', 'MACD signal', 'A positive signal-line value supports upward momentum.'],
+  ['macd_hist', 'MACD histogram', 'A positive histogram means MACD is above its signal.'],
+  ['rsi_14', 'RSI 14', '50–70 is constructive; above 70 or below 40 is weak or extended.'],
+  ['bb_upper', 'Bollinger upper', 'Upper 20-day band; context only, not a directional pass.'],
+  [
+    'bb_lower',
+    'Bollinger lower',
+    'Price above the lower band indicates it is not below the lower range.',
+  ],
+  ['bb_width_pct', 'Bollinger width %', 'Band width describes volatility; it is not directional.'],
+  ['atr_14', 'ATR 14', 'Average daily price range; risk context, not directional.'],
+  ['atr_percentile', 'ATR percentile', 'Relative volatility rank; risk context, not directional.'],
+  [
+    'squeeze_alert',
+    'Bollinger/Keltner squeeze',
+    'A squeeze flags volatility compression, not direction.',
+  ],
+  ['adx_14', 'ADX 14', 'ADX at or above the configured trend threshold indicates trend strength.'],
+  [
+    'choppiness_14',
+    'Choppiness 14',
+    'A lower value indicates a more directional rather than choppy regime.',
+  ],
+  ['mfi_14', 'MFI 14', 'MFI at or above 50 indicates positive volume-weighted momentum.'],
+  ['vpt', 'Volume-price trend', 'Positive cumulative volume-price trend is treated as supportive.'],
+  [
+    'rvol_20',
+    'Relative volume 20',
+    'At or above 1.0 means volume is at or above its 20-day average.',
+  ],
+  ['stoch_k', 'Stochastic %K', '20–80 is treated as a constructive, non-extreme range.'],
+  ['roc_10', 'Rate of change 10', 'Positive 10-session rate of change indicates upward momentum.'],
+  [
+    'dist_52w_high_pct',
+    'Distance from 52-week high %',
+    'Within 10% of the 52-week high indicates relative strength.',
+  ],
+] as const;
+
 @Component({
   selector: 'app-equities',
   standalone: true,
   imports: [
     MatCardModule,
-    MatButtonModule,
+    DatePipe,
     RouterLink,
     LoadingComponent,
     ErrorMessageComponent,
@@ -145,6 +219,15 @@ export class EquitiesComponent implements OnInit {
   readonly thesisLoading = this.store.selectSignal(selectEquityThesisLoading);
   readonly thesisError = this.store.selectSignal(selectEquityThesisError);
   readonly portfolioHoldings = this.store.selectSignal(selectPortfolioHoldings);
+  readonly thesisByInstrumentKey = computed(
+    () =>
+      new Map(
+        this.thesisResults().map((result) => [
+          this.normalizeInstrumentKey(result.instrumentKey),
+          result,
+        ]),
+      ),
+  );
   readonly workspaceMessage = signal<string | null>(null);
   readonly workspaceError = signal<string | null>(null);
   readonly searchText = signal('');
@@ -152,6 +235,8 @@ export class EquitiesComponent implements OnInit {
   readonly selectedInstrumentKeys = signal<string[]>([]);
   readonly selectedRowKeys = signal<string[]>([]);
   readonly expandedRowKeys = signal<ReadonlySet<string>>(new Set());
+  readonly stage4SelectedKeys = signal<ReadonlySet<string>>(new Set());
+  readonly stage4ExpandedKeys = signal<ReadonlySet<string>>(new Set());
   readonly quickFilter = signal<ExploreQuickFilter>('passed');
   readonly aiProfile = signal<AiProviderProfilePreference | null>(null);
   readonly aiCredentialReady = signal<boolean | null>(null);
@@ -160,6 +245,11 @@ export class EquitiesComponent implements OnInit {
     viewChild<TemplateRef<GghpDataTableDetailContext<PublishedEquityScannerRow>>>(
       'scannerRowDetails',
     );
+
+  private readonly stage4RowDetails =
+    viewChild<TemplateRef<GghpDataTableDetailContext<Stage4ShortlistRow>>>('stage4RowDetails');
+  private readonly scannerTable =
+    viewChild<GghpDataTableComponent<PublishedEquityScannerRow>>('scannerResultsTable');
 
   readonly universeListings = computed(() => {
     const listings = this.catalog()?.listings ?? [];
@@ -196,16 +286,12 @@ export class EquitiesComponent implements OnInit {
   );
   readonly stageSummary = computed(() => this.buildStageSummary());
   readonly eligibleRows = computed(() =>
-    this.publishedRows().filter(
-      (row) =>
-        row.stage2Passed === true &&
-        row.recommendation !== 'REJECTED' &&
-        this.hasTechnicalFeatures(row),
-    ),
+    this.publishedRows().filter((row) => this.isStage4Eligible(row)),
   );
-  readonly eligibleSelectedRows = computed(() => {
-    const selected = new Set(this.selectedRowKeys());
-    return this.eligibleRows().filter((row) => selected.has(row.instrumentKey));
+  readonly activeFilteredEligibleRows = computed(() => {
+    const table = this.scannerTable();
+    const rows = table?.inputsReady() ? table.filteredRows() : this.quickFilteredRows();
+    return rows.filter((row) => this.isStage4Eligible(row));
   });
   readonly quickFilteredRows = computed(() =>
     this.publishedRows().filter((row) => this.matchesQuickFilter(row)),
@@ -236,32 +322,20 @@ export class EquitiesComponent implements OnInit {
     readonly GghpDataTableAction<PublishedEquityScannerRow>[]
   >(() => [
     {
-      id: 'select-page',
-      label: 'Select page',
-      placement: 'toolbar',
-      disabled: (context) => context.pageRows.length === 0,
-    },
-    {
-      id: 'clear-selection',
-      label: 'Clear selection',
-      placement: 'toolbar',
-      disabled: () => this.selectedRowKeys().length === 0,
-    },
-    {
       id: 'add-to-cart',
-      label: 'Add to Cart',
+      label: 'Add to cart',
       placement: 'toolbar',
       variant: 'primary',
     },
     {
-      id: 'stage-four',
+      id: 'stage-four-filtered',
       label: this.thesisLoading() ? 'Researching…' : 'AI Thesis',
       placement: 'toolbar',
       variant: 'primary',
-      disabled:
+      disabled: (context) =>
         this.thesisLoading() ||
-        this.eligibleSelectedRows().length === 0 ||
-        !this.aiCredentialReady(),
+        !this.aiCredentialReady() ||
+        !context.filteredRows.some((row) => this.isStage4Eligible(row)),
     },
     {
       id: 'refresh',
@@ -278,7 +352,7 @@ export class EquitiesComponent implements OnInit {
     },
     {
       id: 'download-csv',
-      label: 'Export CSV',
+      label: 'Download CSV',
       placement: 'footer',
       disabled: (context) => context.filteredRows.length === 0,
     },
@@ -290,19 +364,97 @@ export class EquitiesComponent implements OnInit {
           .length
       } selected`,
   );
+  readonly stage4ShortlistRows = computed(() => {
+    const results = this.thesisResults();
+    if (results.length === 0) {
+      return [];
+    }
+    const sourceRows = new Map<string, PublishedEquityScannerRow>();
+    for (const row of this.activeFilteredEligibleRows()) {
+      sourceRows.set(this.normalizeInstrumentKey(row.instrumentKey), row);
+    }
+    return results
+      .flatMap((result) => {
+        const instrumentKey = this.normalizeInstrumentKey(result.instrumentKey);
+        const sourceRow = sourceRows.get(instrumentKey);
+        const confidenceScore = result.thesis.confidence_score;
+        if (!sourceRow || !Number.isFinite(confidenceScore)) {
+          return [];
+        }
+        return [
+          {
+            instrumentKey,
+            ticker: sourceRow.ticker || result.thesis.symbol,
+            horizon: result.thesis.time_horizon,
+            confidenceScore,
+            confidenceTier: this.confidenceTier(confidenceScore),
+            stance: result.thesis.stance,
+            entryPrice: result.thesis.entry_price,
+            stopLoss: result.thesis.stop_loss,
+            targetPrice: result.thesis.target_price,
+            summary: result.thesis.executive_thesis,
+            result,
+            sourceRow,
+          },
+        ];
+      })
+      .sort(
+        (left, right) =>
+          right.confidenceScore - left.confidenceScore ||
+          this.compareTicker(left.ticker, right.ticker),
+      );
+  });
   readonly rankedThesisResults = computed(() =>
-    [...this.thesisResults()].sort(
-      (left, right) =>
-        right.thesis.confidence_score - left.thesis.confidence_score ||
-        left.thesis.symbol.localeCompare(right.thesis.symbol),
-    ),
+    this.stage4ShortlistRows().map((row) => row.result),
   );
   readonly highConfidenceBuyResults = computed(() =>
-    this.thesisResults().filter(
-      (result) =>
-        result.thesis.confidence_score >= 0.8 &&
-        ['BUY', 'STRONG_BUY'].includes(result.thesis.stance),
-    ),
+    this.stage4ShortlistRows()
+      .filter((row) => this.isHighConfidenceBuy(row))
+      .map((row) => row.result),
+  );
+  readonly stage4TableColumns = computed(() => this.buildStage4TableColumns());
+  readonly stage4DefaultSort: GghpDataTableSort = {
+    key: 'confidence',
+    direction: 'desc',
+  };
+  readonly stage4RowIdentity = (row: Stage4ShortlistRow): string => row.instrumentKey;
+  readonly stage4SelectionConfig = computed<GghpDataTableSelection<Stage4ShortlistRow>>(() => ({
+    selectedKeys: this.stage4SelectedKeys(),
+    selectAllLabel: 'Select all filtered AI recommendations',
+    rowLabel: (row) => row.ticker,
+  }));
+  readonly stage4ExpandableConfig = computed<GghpDataTableExpandable<Stage4ShortlistRow> | null>(
+    () => {
+      const template = this.stage4RowDetails();
+      return template
+        ? {
+            template,
+            expandedKeys: this.stage4ExpandedKeys(),
+            rowLabel: (row) => row.ticker,
+          }
+        : null;
+    },
+  );
+  readonly stage4ToolbarActions = computed<readonly GghpDataTableAction<Stage4ShortlistRow>[]>(
+    () => [
+      {
+        id: 'add-selected-picks',
+        label: 'Add Selected Picks to Cart',
+        placement: 'toolbar',
+        variant: 'primary',
+        disabled: (context) => this.stage4RowsInContext(context, true).length === 0,
+      },
+      {
+        id: 'add-high-confidence-picks',
+        label: `Add High-Confidence Picks to Cart (${this.highConfidenceBuyResults().length})`,
+        placement: 'toolbar',
+        disabled: (context) => !context.filteredRows.some((row) => this.isHighConfidenceBuy(row)),
+      },
+    ],
+  );
+  readonly stage4SelectionSummary = computed(
+    () =>
+      `${this.stage4ShortlistRows().filter((row) => this.stage4SelectedKeys().has(row.instrumentKey)).length} selected`,
   );
 
   constructor() {
@@ -389,6 +541,14 @@ export class EquitiesComponent implements OnInit {
     this.expandedRowKeys.set(keys);
   }
 
+  updateStage4Selection(keys: ReadonlySet<string>): void {
+    this.stage4SelectedKeys.set(keys);
+  }
+
+  updateStage4ExpandedRows(keys: ReadonlySet<string>): void {
+    this.stage4ExpandedKeys.set(keys);
+  }
+
   setRowSelected(row: PublishedEquityScannerRow, checked: boolean): void {
     this.selectedRowKeys.update((current) => {
       const next = new Set(current);
@@ -425,8 +585,8 @@ export class EquitiesComponent implements OnInit {
       case 'add-to-cart':
         void this.addSelectedToCart(this.selectedRowsInContext(event));
         break;
-      case 'stage-four':
-        this.runStageFour();
+      case 'stage-four-filtered':
+        this.runStageFourForRows(event.filteredRows);
         break;
       case 'refresh':
         this.reloadCatalog();
@@ -440,11 +600,34 @@ export class EquitiesComponent implements OnInit {
     }
   }
 
+  handleStage4TableAction(event: GghpDataTableActionEvent<Stage4ShortlistRow>): void {
+    switch (event.actionId) {
+      case 'add-selected-picks':
+        void this.addShortlistRowsToCart(this.stage4RowsInContext(event, true), false);
+        break;
+      case 'add-high-confidence-picks':
+        void this.addShortlistRowsToCart(
+          event.filteredRows.filter((row) => this.isHighConfidenceBuy(row)),
+          true,
+        );
+        break;
+    }
+  }
+
   private selectedRowsInContext(
     context: GghpDataTableActionContext<PublishedEquityScannerRow>,
   ): PublishedEquityScannerRow[] {
     const filteredKeys = new Set(context.filteredRows.map((row) => row.instrumentKey));
     return context.selectedRows.filter((row) => filteredKeys.has(row.instrumentKey));
+  }
+
+  private stage4RowsInContext(
+    context: GghpDataTableActionContext<Stage4ShortlistRow>,
+    selectedOnly: boolean,
+  ): Stage4ShortlistRow[] {
+    const filteredKeys = new Set(context.filteredRows.map((row) => row.instrumentKey));
+    const candidates = selectedOnly ? context.selectedRows : context.filteredRows;
+    return candidates.filter((row) => filteredKeys.has(row.instrumentKey));
   }
 
   private async copyPage(
@@ -511,6 +694,114 @@ export class EquitiesComponent implements OnInit {
     return [String(value), ...badges].join(' ');
   }
 
+  private buildStage4TableColumns(): GghpDataTableColumn<Stage4ShortlistRow>[] {
+    const rows = this.stage4ShortlistRows();
+    const horizons = this.filterOptions(rows.map((row) => row.horizon));
+    const stances = this.filterOptions(rows.map((row) => row.stance));
+    return [
+      {
+        key: 'ticker',
+        label: 'TICKER',
+        kind: 'text',
+        value: (row) => row.ticker,
+        sortValue: (row) => row.ticker.toLowerCase(),
+        minWidth: '9rem',
+        filter: { type: 'text', value: (row) => row.ticker, placeholder: 'Search ticker' },
+      },
+      {
+        key: 'horizon',
+        label: 'HORIZON',
+        kind: 'text',
+        value: (row) => row.horizon,
+        minWidth: '9rem',
+        filter: { type: 'select', value: (row) => row.horizon, options: horizons },
+      },
+      {
+        key: 'confidence',
+        label: 'CONFIDENCE',
+        kind: 'badge',
+        value: (row) => row.confidenceScore,
+        formatter: (_value, row) =>
+          `${row.confidenceTier} · ${this.confidencePercent(row.confidenceScore)}`,
+        sortValue: (row) => row.confidenceScore,
+        compare: (left, right) =>
+          left.confidenceScore - right.confidenceScore ||
+          this.compareTicker(right.ticker, left.ticker),
+        defaultSortDirection: 'desc',
+        minWidth: '9rem',
+        tone: (row) =>
+          row.confidenceTier === 'HIGH'
+            ? 'positive'
+            : row.confidenceTier === 'MEDIUM'
+              ? 'warning'
+              : 'negative',
+        filter: {
+          type: 'number',
+          value: (row) => row.confidenceScore * 100,
+          operators: ['range'],
+          placeholder: 'Percent',
+        },
+      },
+      {
+        key: 'stance',
+        label: 'SIGNAL',
+        kind: 'action',
+        value: (row) => row.stance,
+        dataAttribute: 'action',
+        minWidth: '8rem',
+        tone: (row) =>
+          ['STRONG_BUY', 'BUY'].includes(row.stance)
+            ? 'positive'
+            : row.stance === 'SELL'
+              ? 'negative'
+              : row.stance === 'AVOID'
+                ? 'warning'
+                : 'neutral',
+        filter: { type: 'select', value: (row) => row.stance, options: stances },
+      },
+      {
+        key: 'entry',
+        label: 'ENTRY',
+        kind: 'currency',
+        value: (row) => row.entryPrice,
+        formatter: (_value, row) => this.price(row.entryPrice),
+        sortValue: (row) => row.entryPrice,
+        align: 'right',
+        filter: { type: 'number', value: (row) => row.entryPrice, operators: ['range'] },
+      },
+      {
+        key: 'stop',
+        label: 'STOP',
+        kind: 'currency',
+        value: (row) => row.stopLoss,
+        formatter: (_value, row) => this.price(row.stopLoss),
+        sortValue: (row) => row.stopLoss,
+        nullsLast: true,
+        align: 'right',
+        filter: { type: 'number', value: (row) => row.stopLoss, operators: ['range'] },
+      },
+      {
+        key: 'target',
+        label: 'TARGET',
+        kind: 'currency',
+        value: (row) => row.targetPrice,
+        formatter: (_value, row) => this.price(row.targetPrice),
+        sortValue: (row) => row.targetPrice,
+        nullsLast: true,
+        align: 'right',
+        filter: { type: 'number', value: (row) => row.targetPrice, operators: ['range'] },
+      },
+      {
+        key: 'thesis',
+        label: 'THESIS',
+        kind: 'text',
+        value: (row) => row.summary,
+        minWidth: '18rem',
+        filter: { type: 'text', value: (row) => row.summary, placeholder: 'Search thesis' },
+      },
+    ];
+  }
+
   private async addSelectedToCart(rows: readonly PublishedEquityScannerRow[]): Promise<void> {
     this.workspaceError.set(null);
     this.workspaceMessage.set(null);
@@ -533,9 +824,15 @@ export class EquitiesComponent implements OnInit {
     }
   }
 
-  runStageFour(): void {
+  private runStageFourForRows(rows: readonly PublishedEquityScannerRow[]): void {
     const profile = this.aiProfile();
-    const keys = this.eligibleSelectedRows().map((row) => row.instrumentKey);
+    const keys = [
+      ...new Set(
+        rows
+          .filter((row) => this.isStage4Eligible(row))
+          .map((row) => this.normalizeInstrumentKey(row.instrumentKey)),
+      ),
+    ];
     if (!profile || !this.aiCredentialReady()) {
       this.workspaceError.set('Configure and verify a saved Gemini credential in Settings first.');
       return;
@@ -561,25 +858,35 @@ export class EquitiesComponent implements OnInit {
   }
 
   async addHighConfidenceToCart(): Promise<void> {
+    await this.addShortlistRowsToCart(
+      this.stage4ShortlistRows().filter((row) => this.isHighConfidenceBuy(row)),
+      true,
+    );
+  }
+
+  private async addShortlistRowsToCart(
+    recommendations: readonly Stage4ShortlistRow[],
+    highConfidenceOnly: boolean,
+  ): Promise<void> {
     this.workspaceError.set(null);
     this.workspaceMessage.set(null);
     try {
-      const recommendations = this.highConfidenceBuyResults();
-      const rows = recommendations.map((result) => this.toScannerResultForThesis(result));
-      if (rows.length === 0) {
-        this.workspaceError.set('No HIGH-confidence BUY recommendations are available to add.');
+      if (recommendations.length === 0) {
+        this.workspaceError.set(
+          highConfidenceOnly
+            ? 'No HIGH-confidence BUY recommendations are available to add.'
+            : 'Select one or more AI recommendations before adding to Cart.',
+        );
         return;
       }
-      const sourceRows = recommendations.map((result) => {
-        const row = this.rowForResult(result);
-        if (!row) {
-          throw new Error(`Published scanner row for ${result.thesis.symbol} is unavailable.`);
-        }
-        return row;
-      });
-      const response = await this.researchWorkspace.addScannerRows(rows, sourceRows);
+      const response = await this.researchWorkspace.addScannerRows(
+        recommendations.map((row) => this.toScannerResultForThesis(row.result)),
+        recommendations.map((row) => row.sourceRow),
+      );
       this.workspaceMessage.set(
-        `${response.result.added} high-confidence recommendation(s) added; ${response.result.skipped} already in Cart.`,
+        highConfidenceOnly
+          ? `${response.result.added} high-confidence recommendation(s) added; ${response.result.skipped} already in Cart.`
+          : `${response.result.added} selected pick(s) added; ${response.result.skipped} already in Cart.`,
       );
     } catch (error: unknown) {
       this.workspaceError.set(
@@ -589,7 +896,10 @@ export class EquitiesComponent implements OnInit {
   }
 
   rowForResult(result: EquityThesisBatchResult): PublishedEquityScannerRow | undefined {
-    return this.publishedRows().find((row) => row.instrumentKey === result.instrumentKey);
+    const key = this.normalizeInstrumentKey(result.instrumentKey);
+    return this.publishedRows().find(
+      (row) => this.normalizeInstrumentKey(row.instrumentKey) === key,
+    );
   }
 
   confidenceTier(score: number): 'HIGH' | 'MEDIUM' | 'LOW' {
@@ -597,6 +907,14 @@ export class EquitiesComponent implements OnInit {
       return 'HIGH';
     }
     return score >= 0.55 ? 'MEDIUM' : 'LOW';
+  }
+
+  private confidencePercent(score: number): string {
+    const percent = score * 100;
+    const lower = Math.floor(percent);
+    const fraction = percent - lower;
+    const rounded = fraction === 0.5 ? (lower % 2 === 0 ? lower : lower + 1) : Math.round(percent);
+    return `${rounded}%`;
   }
 
   percent(value: number | null): string {
@@ -612,14 +930,650 @@ export class EquitiesComponent implements OnInit {
   }
 
   scannerDetailGroups(row: PublishedEquityScannerRow): ScannerDetailGroup[] {
-    return SCANNER_RECORDS.map(([source, label]) => ({
-      label,
-      fields: this.scalarFields(row[source]).map((field) => ({
-        key: `${source}.${field.path.join('.')}`,
-        label: field.path.map((part) => this.friendlyFieldLabel(part)).join(' · '),
-        value: this.displayScalar(field.value),
-      })),
-    })).filter((group) => group.fields.length > 0);
+    const groups: ScannerDetailGroup[] = [];
+    const instrument = row.instrument;
+    const quote = row.quote;
+    const features = this.scannerFeatures(row);
+    const decision = row.decision;
+    const classification = this.record(decision['investment_classification']);
+    const enrichment = row.enrichment;
+    const derivatives = this.record(enrichment['derivatives']);
+    const analyst = this.record(enrichment['news_and_consensus']);
+    const company = this.firstValue(instrument, ['name', 'company_name']) ?? row.ticker;
+    const segment = this.text(instrument['segment']).toUpperCase();
+    const exchange =
+      this.text(instrument['exchange']) || row.exchange || (segment === 'BSE_EQ' ? 'BSE' : 'NSE');
+
+    this.addDetailGroup(groups, 'Company & ownership', [
+      this.detailPanel('Company and listing', [
+        this.detailField('instrument.company', 'Company', company),
+        this.detailField('instrument.ticker', 'Ticker', row.ticker),
+        this.detailField('instrument.exchange', 'Exchange', exchange),
+        this.detailField('instrument.isin', 'ISIN', this.firstValue(instrument, ['isin', 'ISIN'])),
+        this.detailField('instrument.key', 'Instrument key', row.instrumentKey),
+      ]),
+    ]);
+
+    const quoteFields = [
+      this.detailField('quote.last_price', 'Last traded price', quote['last_price']),
+      this.detailField('quote.open', 'Open', quote['open']),
+      this.detailField('quote.high', 'Day high', quote['high']),
+      this.detailField('quote.low', 'Day low', quote['low']),
+      this.detailField('quote.close', 'Previous close', quote['close']),
+      this.detailField('quote.volume', 'Traded volume', quote['volume']),
+      this.detailField('quote.vwap', 'VWAP', quote['vwap']),
+      this.detailField('quote.spread', 'Bid/ask spread %', quote['bid_ask_spread_pct']),
+      this.detailField('quote.locked', 'Circuit locked', quote['is_circuit_locked']),
+      this.detailField('quote.lower_circuit', 'Lower circuit limit', quote['lower_circuit_limit']),
+      this.detailField('quote.upper_circuit', 'Upper circuit limit', quote['upper_circuit_limit']),
+      this.detailField('quote.timestamp', 'Quote time', quote['timestamp']),
+    ];
+    this.addDetailGroup(groups, 'Live market data', [
+      this.detailPanel(
+        'Live quote',
+        quoteFields.some((field) => field !== null)
+          ? quoteFields
+          : [this.detailField('quote.status', 'Status', 'Quote not available')],
+      ),
+    ]);
+
+    const technicalSummary =
+      row.positiveChecks === null
+        ? undefined
+        : `${row.positiveChecks} positive of ${TECHNICAL_CHECK_TOTAL} assessed`;
+    const technicalFields = TECHNICAL_DETAIL_FIELDS.map(([key, label, help]) => {
+      const value = features[key];
+      return this.detailField(
+        `features.${key}`,
+        label,
+        value === null || value === undefined ? 'Unavailable' : value,
+        value === null || value === undefined
+          ? 'muted'
+          : this.technicalDetailTone(key, value, features),
+        help,
+      );
+    });
+    this.addDetailGroup(groups, 'Trend & momentum', [
+      this.detailPanel('Technical indicators', technicalFields, technicalSummary),
+    ]);
+
+    const signalTier = this.text(decision['signal_tier']) || row.recommendation;
+    const decisionScore = this.finiteNumber(decision['score']);
+    const rejectReasons = this.stringList(decision['reject_reasons']);
+    this.addDetailGroup(groups, 'JEV screening', [
+      this.detailPanel('Jev screening', [
+        this.detailField(
+          'decision.signal',
+          'Decision',
+          decisionScore === null ? signalTier : `${signalTier} · ${decisionScore.toFixed(1)}/100`,
+          row.stage2Passed === true ? 'positive' : 'neutral',
+        ),
+        this.detailField(
+          'decision.gate_reason',
+          'Gate rationale',
+          this.scannerGateReason(row),
+          this.scannerGateReason(row) === 'All Gates Passed' ? 'positive' : 'neutral',
+        ),
+        this.detailField(
+          'decision.reject_reasons',
+          'Rejection reasons',
+          rejectReasons.length > 0 ? rejectReasons.join('; ') : 'None',
+          rejectReasons.length > 0 ? 'negative' : 'positive',
+        ),
+      ]),
+    ]);
+
+    const marketRegimeWarning = classification['market_regime_warning'] === true;
+    const niftyPrice = this.firstValue(classification, ['nifty_price']);
+    const niftyDma = this.firstValue(classification, ['nifty_dma_200']);
+    const broadMarket = marketRegimeWarning
+      ? 'Bear Market Regime: Stagger Entries'
+      : niftyPrice !== null &&
+          niftyPrice !== undefined &&
+          niftyDma !== null &&
+          niftyDma !== undefined
+        ? 'Above Nifty 50 200-DMA'
+        : 'Unavailable';
+    const missingMetrics = this.stringList(classification['missing_metrics']);
+    const failedShort = this.stringList(classification['failed_short']);
+    const failedLong = this.stringList(classification['failed_long']);
+    this.addDetailGroup(groups, 'Investment classification', [
+      this.detailPanel('Investment classification', [
+        this.detailField(
+          'classification.investment_tag',
+          'Automatic investment tag',
+          this.firstValue(classification, ['investment_tag']) ?? 'REJECT',
+        ),
+        this.detailField(
+          'classification.pass_short',
+          'Short-term gate (3–12 months)',
+          classification['pass_short'],
+        ),
+        this.detailField(
+          'classification.pass_long',
+          'Long-term gate (3+ years)',
+          classification['pass_long'],
+        ),
+        this.detailField(
+          'classification.market_regime',
+          'Broad market regime',
+          broadMarket,
+          marketRegimeWarning ? 'warning' : 'positive',
+        ),
+        this.detailField('classification.is_lender', 'Lender rules', classification['is_lender']),
+        this.detailField(
+          'classification.partial_data_warning',
+          'Partial data warning',
+          classification['partial_data_warning'],
+          classification['partial_data_warning'] === true ? 'warning' : 'positive',
+        ),
+        this.detailField(
+          'classification.missing_metrics',
+          'Missing expected metrics',
+          missingMetrics.length > 0 ? missingMetrics.join(', ') : 'None',
+          missingMetrics.length > 0 ? 'warning' : 'positive',
+        ),
+        this.detailField(
+          'classification.failed_short',
+          'Short-term failed rules',
+          failedShort.length > 0 ? failedShort.join(', ') : 'None',
+          failedShort.length > 0 ? 'negative' : 'positive',
+        ),
+        this.detailField(
+          'classification.failed_long',
+          'Long-term failed rules',
+          failedLong.length > 0 ? failedLong.join(', ') : 'None',
+          failedLong.length > 0 ? 'negative' : 'positive',
+        ),
+      ]),
+    ]);
+
+    const fundamentalFields = this.flattenDetailFields(row.fundamentals, 100);
+    this.addDetailGroup(groups, 'Fundamentals & outlook', [
+      this.detailPanel(
+        'Fundamentals',
+        fundamentalFields.length > 0
+          ? fundamentalFields
+          : [this.detailField('fundamentals.status', 'Status', 'No cached fundamentals available')],
+      ),
+    ]);
+
+    const analystFields = [
+      this.detailField(
+        'enrichment.news.status',
+        'News/analyst status',
+        this.firstValue(analyst, ['status']) ?? 'Not enriched in DB yet.',
+      ),
+      this.detailField('enrichment.news.sector', 'Sector', analyst['sector']),
+      this.detailField('enrichment.news.industry', 'Industry', analyst['industry']),
+      this.detailField(
+        'enrichment.news.recommendation',
+        'Recommendation',
+        analyst['recommendation_key'],
+      ),
+      this.detailField('enrichment.news.analyst_count', 'Analyst count', analyst['analyst_count']),
+      this.detailField(
+        'enrichment.news.target_mean',
+        'Average analyst target',
+        analyst['target_mean_price'],
+      ),
+      this.detailField(
+        'enrichment.news.target_low',
+        'Low analyst target',
+        analyst['target_low_price'],
+      ),
+      this.detailField(
+        'enrichment.news.target_high',
+        'High analyst target',
+        analyst['target_high_price'],
+      ),
+      this.detailField('enrichment.news.summary', 'Business overview', analyst['business_summary']),
+    ];
+    const newsPanels = [this.detailPanel('Analyst outlook', analystFields)];
+    const headlines = this.recordList(analyst['recent_headlines']);
+    if (headlines.length > 0) {
+      newsPanels.push(
+        this.detailPanel(
+          'Recent news',
+          headlines.flatMap((headline, index) => {
+            const title = this.firstValue(headline, ['title']);
+            if (title === null || title === undefined) {
+              return [];
+            }
+            return [
+              this.detailField(`news.${index}.title`, `Headline ${index + 1}`, title),
+              this.detailField(
+                `news.${index}.publisher`,
+                'Publisher',
+                headline['publisher'] ?? 'Unknown publisher',
+              ),
+              this.detailField(
+                `news.${index}.published`,
+                'Published',
+                headline['published_at'] ?? 'Date unavailable',
+              ),
+            ];
+          }),
+        ),
+      );
+    }
+    this.addDetailGroup(groups, 'News & events', newsPanels);
+
+    this.addDetailGroup(groups, 'Market context', [
+      this.detailPanel('Market context', this.flattenDetailFields(row.macro, 20)),
+    ]);
+
+    const optionFields = [
+      this.detailField(
+        'enrichment.derivatives.status',
+        'Options status',
+        this.firstValue(derivatives, ['status']) ??
+          (row.isFno === false ? 'NOT_FNO' : 'Not enriched in DB yet.'),
+      ),
+      this.detailField(
+        'enrichment.derivatives.is_fno_eligible',
+        'F&O eligible',
+        derivatives['is_fno_eligible'],
+      ),
+      this.detailField('enrichment.derivatives.expiry', 'Expiry', derivatives['expiry']),
+      this.detailField('enrichment.derivatives.pcr_oi', 'Open-interest PCR', derivatives['pcr_oi']),
+      this.detailField(
+        'enrichment.derivatives.pcr_volume',
+        'Volume PCR',
+        derivatives['pcr_volume'],
+      ),
+      this.detailField(
+        'enrichment.derivatives.max_pain',
+        'Max pain strike',
+        derivatives['max_pain_strike'],
+      ),
+      this.detailField(
+        'enrichment.derivatives.call_oi',
+        'Total call open interest',
+        derivatives['total_call_oi'],
+      ),
+      this.detailField(
+        'enrichment.derivatives.put_oi',
+        'Total put open interest',
+        derivatives['total_put_oi'],
+      ),
+    ];
+    const greeks = this.record(derivatives['atm_greeks']);
+    optionFields.push(
+      ...Object.entries(greeks).map(([name, value]) =>
+        this.detailField(
+          `enrichment.derivatives.atm_greeks.${name}`,
+          `ATM ${this.friendlyFieldLabel(name)}`,
+          value,
+        ),
+      ),
+    );
+    this.addDetailGroup(groups, 'Derivatives', [
+      this.detailPanel('Derivatives and options', optionFields),
+    ]);
+    return groups;
+  }
+
+  scannerGateReason(row: PublishedEquityScannerRow): string {
+    const storedReason = row.gateReason.trim();
+    if (storedReason && storedReason !== 'Research unavailable') {
+      return storedReason;
+    }
+
+    const classification = this.record(row.decision['investment_classification']);
+    const investmentTag =
+      this.text(classification['investment_tag']) ||
+      this.text(row.decision['investment_tag']) ||
+      (row.horizon === '3–12M • 3Y+' ? 'SHORT + LONG' : row.horizon);
+    if (investmentTag.trim().toUpperCase() === 'REJECT') {
+      return 'Horizon REJECT';
+    }
+    if (row.positiveChecks !== null && row.positiveChecks < 8) {
+      return `Tech < ${Math.trunc(row.positiveChecks)}/22`;
+    }
+    if (row.stage2Passed === true) {
+      const relativeVolume = row.relativeVolume;
+      if (
+        row.recommendation === 'BUY' &&
+        row.positiveChecks !== null &&
+        row.positiveChecks >= 14 &&
+        investmentTag.trim().toUpperCase() === 'SHORT + LONG' &&
+        (relativeVolume === null || relativeVolume < 1.2)
+      ) {
+        return relativeVolume === null
+          ? 'Low Rel Vol (—)'
+          : `Low Rel Vol (${relativeVolume.toFixed(2)}x)`;
+      }
+      return 'All Gates Passed';
+    }
+    return storedReason || 'Research unavailable';
+  }
+
+  scannerDecisionSummary(row: PublishedEquityScannerRow): string {
+    const positiveChecks = row.positiveChecks;
+    if (positiveChecks === null) {
+      return this.scannerGateReason(row);
+    }
+    const classification = this.record(row.decision['investment_classification']);
+    const investmentTag =
+      this.text(classification['investment_tag']) ||
+      this.text(row.decision['investment_tag']) ||
+      (row.horizon === '3–12M • 3Y+' ? 'SHORT + LONG' : row.horizon);
+    const relativeVolume = row.relativeVolume;
+    if (
+      row.recommendation === 'BUY' &&
+      positiveChecks >= 14 &&
+      investmentTag.trim().toUpperCase() === 'SHORT + LONG' &&
+      (relativeVolume === null || relativeVolume < 1.2)
+    ) {
+      const shownVolume = relativeVolume === null ? 'unavailable' : `${relativeVolume.toFixed(2)}x`;
+      return `Downgraded to BUY: relative volume ${shownVolume} is below 1.20x for STRONG BUY.`;
+    }
+    if (positiveChecks >= 12) {
+      return `Signal based on ${positiveChecks} of ${TECHNICAL_CHECK_TOTAL} positive checks.`;
+    }
+    if (positiveChecks >= 8) {
+      return `Hold: 8–11 of ${TECHNICAL_CHECK_TOTAL} technical checks are positive.`;
+    }
+    return `Positive checks ${positiveChecks}/${TECHNICAL_CHECK_TOTAL} below the minimum of 8.`;
+  }
+
+  scannerDecisionTone(row: PublishedEquityScannerRow): GghpDataTableTone {
+    if (['REJECTED', 'TRIM / EXIT', 'SELL', 'STRONG SELL'].includes(row.recommendation)) {
+      return 'negative';
+    }
+    if (['STRONG BUY', 'BUY'].includes(row.recommendation)) {
+      return 'positive';
+    }
+    return ['WATCH', 'HOLD'].includes(row.recommendation) ? 'warning' : 'neutral';
+  }
+
+  scannerDailyChange(row: PublishedEquityScannerRow): number | null {
+    const quoteChange = this.numberFrom(row.quote, 'change_pct');
+    if (quoteChange !== null && quoteChange !== 0) {
+      return quoteChange;
+    }
+    return this.scannerReturn(row, 'return_1d_pct', row.dailyChangePct);
+  }
+
+  private scannerReturn(
+    row: PublishedEquityScannerRow,
+    field: string,
+    fallback: number | null,
+  ): number | null {
+    const featureValue = this.numberFrom(this.scannerFeatures(row), field);
+    return featureValue ?? fallback;
+  }
+
+  private scannerFeatures(row: PublishedEquityScannerRow): Record<string, unknown> {
+    return {
+      ...this.record(row.decision['features']),
+      ...row.features,
+    };
+  }
+
+  private detailField(
+    key: string,
+    label: string,
+    value: unknown,
+    tone?: GghpDataTableTone,
+    help?: string,
+  ): ScannerDetailField | null {
+    const formatted =
+      (label === 'Quote time' || label === 'Published') && typeof value === 'string'
+        ? this.formatDetailTime(value)
+        : this.detailScalar(value);
+    return formatted === null ? null : { key, label, value: formatted, tone, help };
+  }
+
+  private detailPanel(
+    label: string,
+    fields: readonly (ScannerDetailField | null)[],
+    summary?: string,
+  ): ScannerDetailPanel | null {
+    const availableFields = fields.filter((field): field is ScannerDetailField => field !== null);
+    return availableFields.length > 0 ? { label, summary, fields: availableFields } : null;
+  }
+
+  private addDetailGroup(
+    groups: ScannerDetailGroup[],
+    label: string,
+    panels: readonly (ScannerDetailPanel | null)[],
+  ): void {
+    const availablePanels = panels.filter((panel): panel is ScannerDetailPanel => panel !== null);
+    if (availablePanels.length > 0) {
+      groups.push({ label, panels: availablePanels });
+    }
+  }
+
+  private record(value: unknown): Record<string, unknown> {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+      return {};
+    }
+    return Object.fromEntries(Object.entries(value));
+  }
+
+  private firstValue(record: Record<string, unknown>, keys: readonly string[]): unknown {
+    for (const key of keys) {
+      if (record[key] !== null && record[key] !== undefined) {
+        return record[key];
+      }
+    }
+    return null;
+  }
+
+  private finiteNumber(value: unknown): number | null {
+    return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  }
+
+  private stringList(value: unknown): string[] {
+    return Array.isArray(value)
+      ? value.filter((item): item is string => typeof item === 'string')
+      : [];
+  }
+
+  private recordList(value: unknown): Record<string, unknown>[] {
+    return Array.isArray(value)
+      ? value
+          .filter(
+            (item): item is Record<string, unknown> =>
+              typeof item === 'object' && item !== null && !Array.isArray(item),
+          )
+          .map((item) => this.record(item))
+      : [];
+  }
+
+  private flattenDetailFields(value: Record<string, unknown>, limit: number): ScannerDetailField[] {
+    const fields: ScannerDetailField[] = [];
+    const visit = (item: unknown, path: readonly string[], depth: number): void => {
+      if (fields.length >= limit || item === null || item === undefined) {
+        return;
+      }
+      if (typeof item === 'object' && !Array.isArray(item)) {
+        if (depth < 2) {
+          for (const [key, nested] of Object.entries(item)) {
+            visit(nested, [...path, key], depth + 1);
+            if (fields.length >= limit) {
+              return;
+            }
+          }
+        }
+        return;
+      }
+      if (Array.isArray(item)) {
+        return;
+      }
+      const label = path.map((part) => this.detailLabel(part)).join(' · ');
+      const field = this.detailField(`raw.${path.join('.')}`, label, item);
+      if (field) {
+        fields.push(field);
+      }
+    };
+    for (const [key, item] of Object.entries(value)) {
+      visit(item, [key], 0);
+      if (fields.length >= limit) {
+        break;
+      }
+    }
+    return fields;
+  }
+
+  private detailLabel(value: string): string {
+    return value
+      .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+      .replace(/[_-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLocaleLowerCase()
+      .replace(/\b[a-z]/g, (letter) => letter.toLocaleUpperCase());
+  }
+
+  private detailScalar(value: unknown): string | null {
+    if (value === null || value === undefined) {
+      return null;
+    }
+    if (typeof value === 'boolean') {
+      return value ? 'Yes' : 'No';
+    }
+    if (typeof value === 'number') {
+      return Number.isFinite(value) ? this.pythonNumber(value) : 'Unavailable';
+    }
+    if (typeof value === 'string') {
+      const clean = value.trim();
+      return clean ? clean.slice(0, 600) : null;
+    }
+    return null;
+  }
+
+  private pythonNumber(value: number): string {
+    if (value === 0) {
+      return '0';
+    }
+
+    const absolute = Math.abs(value);
+    const exponent = Math.floor(Math.log10(absolute));
+    const decimalExponent = 3 - exponent;
+    const roundedValue =
+      this.exactHalfwayRoundedValue(value, decimalExponent) ?? Number(value.toPrecision(4));
+    const roundedAbsolute = Math.abs(roundedValue);
+
+    if (roundedAbsolute >= 10_000 || (roundedAbsolute > 0 && roundedAbsolute < 0.0001)) {
+      const [mantissa = '', exponentText = '0'] = roundedValue.toExponential(3).split('e');
+      const compactMantissa = mantissa.replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '');
+      const exponentValue = Number(exponentText);
+      const sign = exponentValue >= 0 ? '+' : '-';
+      return `${compactMantissa}e${sign}${String(Math.abs(exponentValue)).padStart(2, '0')}`;
+    }
+    return new Intl.NumberFormat('en-IN', {
+      useGrouping: true,
+      maximumSignificantDigits: 4,
+    }).format(roundedValue);
+  }
+
+  private exactHalfwayRoundedValue(value: number, decimalExponent: number): number | null {
+    if (Math.abs(decimalExponent) > 308) {
+      return null;
+    }
+
+    const view = new DataView(new ArrayBuffer(8));
+    view.setFloat64(0, Math.abs(value));
+    const bits = view.getBigUint64(0);
+    const exponentBits = Number((bits >> 52n) & 0x7ffn);
+    const fractionBits = bits & ((1n << 52n) - 1n);
+    const significand = exponentBits === 0 ? fractionBits : (1n << 52n) | fractionBits;
+    let binaryExponent = (exponentBits === 0 ? 1 : exponentBits) - 1023 - 52;
+    let numerator = significand;
+    let denominator = 1n;
+
+    if (decimalExponent >= 0) {
+      numerator *= 5n ** BigInt(decimalExponent);
+      binaryExponent += decimalExponent;
+    } else {
+      denominator *= 5n ** BigInt(-decimalExponent);
+      binaryExponent += decimalExponent;
+    }
+    if (binaryExponent >= 0) {
+      numerator <<= BigInt(binaryExponent);
+    } else {
+      denominator <<= BigInt(-binaryExponent);
+    }
+
+    const lower = numerator / denominator;
+    if ((numerator % denominator) * 2n !== denominator) {
+      return null;
+    }
+
+    const rounded = lower + (lower % 2n === 0n ? 0n : 1n);
+    return Math.sign(value) * (Number(rounded) * 10 ** -decimalExponent);
+  }
+
+  private formatDetailTime(value: string): string {
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime())) {
+      return value.trim().slice(0, 600);
+    }
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    }).formatToParts(date);
+    const part = (type: Intl.DateTimeFormatPartTypes): string =>
+      parts.find((item) => item.type === type)?.value ?? '';
+    return `${part('day')} ${part('month')} ${part('year')}, ${part('hour')}:${part('minute')} ${part('dayPeriod').toUpperCase()} IST`;
+  }
+
+  private technicalDetailTone(
+    key: string,
+    value: unknown,
+    features: Record<string, unknown>,
+  ): GghpDataTableTone {
+    const currentValue = this.finiteNumber(value);
+    if (currentValue === null) {
+      return 'muted';
+    }
+    const price = this.finiteNumber(features['last_price']);
+    const macdSignal = this.finiteNumber(features['macd_signal']);
+    if (['sma_20', 'sma_50', 'sma_200', 'ema_21'].includes(key)) {
+      return price !== null && price > currentValue ? 'positive' : 'negative';
+    }
+    if (key === 'macd_line') {
+      const line = this.finiteNumber(features['macd_line']);
+      return macdSignal === null || line === null
+        ? 'neutral'
+        : line > macdSignal
+          ? 'positive'
+          : 'negative';
+    }
+    if (['macd_signal', 'macd_hist', 'vpt', 'roc_10'].includes(key)) {
+      return currentValue > 0 ? 'positive' : 'negative';
+    }
+    if (key === 'rsi_14') {
+      return currentValue >= 50 && currentValue <= 70
+        ? 'positive'
+        : currentValue > 70 || currentValue < 40
+          ? 'negative'
+          : 'neutral';
+    }
+    if (key === 'bb_lower') {
+      return price !== null && price >= currentValue ? 'positive' : 'negative';
+    }
+    if (key === 'mfi_14') {
+      return currentValue >= 50 ? 'positive' : 'negative';
+    }
+    if (key === 'rvol_20') {
+      return currentValue >= 1 ? 'positive' : 'negative';
+    }
+    if (key === 'stoch_k') {
+      return currentValue >= 20 && currentValue <= 80 ? 'positive' : 'neutral';
+    }
+    if (key === 'dist_52w_high_pct') {
+      return currentValue >= -10 ? 'positive' : 'negative';
+    }
+    return 'neutral';
   }
 
   private buildScannerTableColumns(): GghpDataTableColumn<PublishedEquityScannerRow>[] {
@@ -738,6 +1692,7 @@ export class EquitiesComponent implements OnInit {
         sortValue: (row) => row.price,
         defaultSortDirection: 'desc',
         nullsLast: true,
+        align: 'left',
         filter: {
           type: 'number',
           value: (row) => row.price,
@@ -748,16 +1703,17 @@ export class EquitiesComponent implements OnInit {
         key: 'chg',
         label: '1D %',
         kind: 'percent',
-        value: (row) => row.dailyChangePct,
-        formatter: (_value, row) => this.percent(row.dailyChangePct),
-        sortValue: (row) => row.dailyChangePct,
+        value: (row) => this.scannerDailyChange(row),
+        formatter: (_value, row) => this.percent(this.scannerDailyChange(row)),
+        sortValue: (row) => this.scannerDailyChange(row),
         defaultSortDirection: 'desc',
         nullsLast: true,
+        align: 'left',
         dataAttribute: 'financial-sign',
         tone: (_row, value) => this.financialTone(value),
         filter: {
           type: 'select',
-          value: (row) => row.dailyChangePct,
+          value: (row) => this.scannerDailyChange(row),
           options: [
             { label: 'Gainers', value: 'up' },
             { label: 'Losers', value: 'down' },
@@ -770,16 +1726,18 @@ export class EquitiesComponent implements OnInit {
         key: 'm1',
         label: '1M %',
         kind: 'percent',
-        value: (row) => row.oneMonthChangePct,
-        formatter: (_value, row) => this.percent(row.oneMonthChangePct),
-        sortValue: (row) => row.oneMonthChangePct,
+        value: (row) => this.scannerReturn(row, 'return_1m_pct', row.oneMonthChangePct),
+        formatter: (_value, row) =>
+          this.percent(this.scannerReturn(row, 'return_1m_pct', row.oneMonthChangePct)),
+        sortValue: (row) => this.scannerReturn(row, 'return_1m_pct', row.oneMonthChangePct),
         defaultSortDirection: 'desc',
         nullsLast: true,
+        align: 'left',
         dataAttribute: 'financial-sign',
         tone: (_row, value) => this.financialTone(value),
         filter: {
           type: 'select',
-          value: (row) => row.oneMonthChangePct,
+          value: (row) => this.scannerReturn(row, 'return_1m_pct', row.oneMonthChangePct),
           options: [
             { label: 'Positive', value: 0 },
             { label: '10%+', value: 10 },
@@ -792,11 +1750,13 @@ export class EquitiesComponent implements OnInit {
         key: 'm3',
         label: '3M %',
         kind: 'percent',
-        value: (row) => row.threeMonthChangePct,
-        formatter: (_value, row) => this.percent(row.threeMonthChangePct),
-        sortValue: (row) => row.threeMonthChangePct,
+        value: (row) => this.scannerReturn(row, 'return_3m_pct', row.threeMonthChangePct),
+        formatter: (_value, row) =>
+          this.percent(this.scannerReturn(row, 'return_3m_pct', row.threeMonthChangePct)),
+        sortValue: (row) => this.scannerReturn(row, 'return_3m_pct', row.threeMonthChangePct),
         defaultSortDirection: 'desc',
         nullsLast: true,
+        align: 'left',
         dataAttribute: 'financial-sign',
         tone: (_row, value) => this.financialTone(value),
       },
@@ -810,6 +1770,7 @@ export class EquitiesComponent implements OnInit {
         sortValue: (row) => row.relativeVolume,
         defaultSortDirection: 'desc',
         nullsLast: true,
+        align: 'left',
         filter: {
           type: 'select',
           value: (row) => row.relativeVolume,
@@ -830,6 +1791,7 @@ export class EquitiesComponent implements OnInit {
         sortValue: (row) => row.rsi14,
         defaultSortDirection: 'desc',
         nullsLast: true,
+        align: 'left',
         tone: (_row, value) => this.rsiTone(value),
         filter: { type: 'number', value: (row) => row.rsi14, operators: ['range'] },
       },
@@ -837,8 +1799,8 @@ export class EquitiesComponent implements OnInit {
         key: 'gate_why',
         label: 'GATE WHY',
         kind: 'badge',
-        value: (row) => row.gateReason,
-        sortValue: (row) => row.gateReason,
+        value: (row) => this.scannerGateReason(row),
+        sortValue: (row) => this.scannerGateReason(row),
         defaultSortDirection: 'desc',
         minWidth: '10rem',
         maxWidth: '18rem',
@@ -881,7 +1843,7 @@ export class EquitiesComponent implements OnInit {
       preferredWidth: '11rem',
       minWidth: '8rem',
       maxWidth: '18rem',
-      align: field.numeric ? 'right' : 'left',
+      align: 'left',
       filter: field.numeric
         ? {
             type: 'number',
@@ -893,6 +1855,17 @@ export class EquitiesComponent implements OnInit {
           }
         : {
             type: 'text',
+            options: [
+              ...new Set(
+                this.publishedRows()
+                  .map((row) => this.optionalFieldValue(row, field))
+                  .filter((value): value is string | number => value !== null)
+                  .map(String),
+              ),
+            ]
+              .sort((left, right) => left.localeCompare(right))
+              .map((value) => ({ label: value, value })),
+            placeholder: 'Search text',
             value: (row) => this.optionalFieldValue(row, field),
           },
     };
@@ -1060,7 +2033,9 @@ export class EquitiesComponent implements OnInit {
   }
 
   private aiConfidence(row: PublishedEquityScannerRow): number | null {
-    return this.namedNumber(row, ['ai_confidence']);
+    const score = this.thesisByInstrumentKey().get(this.normalizeInstrumentKey(row.instrumentKey))
+      ?.thesis.confidence_score;
+    return typeof score === 'number' && Number.isFinite(score) ? score * 100 : null;
   }
 
   private formatAiConfidence(row: PublishedEquityScannerRow): string {
@@ -1102,10 +2077,11 @@ export class EquitiesComponent implements OnInit {
     if (['REJECTED', 'TRIM / EXIT'].includes(row.recommendation)) {
       return 'negative';
     }
-    if (row.gateReason === 'All Gates Passed') {
+    const gateReason = this.scannerGateReason(row);
+    if (gateReason === 'All Gates Passed') {
       return 'positive';
     }
-    return row.gateReason.includes('Low Rel Vol') ? 'warning' : 'neutral';
+    return gateReason.includes('Low Rel Vol') ? 'warning' : 'neutral';
   }
 
   private friendlyFieldLabel(value: string): string {
@@ -1137,19 +2113,16 @@ export class EquitiesComponent implements OnInit {
     return 5;
   }
 
-  private displayScalar(value: string | number | boolean): string {
-    return String(value);
-  }
-
   private buildStageSummary(): ExploreStage[] {
     const rows = this.publishedRows();
     const selectedCount = this.activeInstrumentKeys().length;
     const quoteCount = rows.filter((row) => this.hasValues(row.quote)).length;
-    const passedCount = rows.filter(
-      (row) => row.stage2Passed === true && this.hasTechnicalFeatures(row),
-    ).length;
+    const passedCount = rows.filter((row) => this.isStage4Eligible(row)).length;
     const enrichmentCount = rows.filter((row) => this.hasValues(row.enrichment)).length;
-    const thesisCount = this.thesisResults().length;
+    const thesisCount = this.stage4ShortlistRows().length;
+    const stage4CandidateCount = this.quickFilteredRows().filter((row) =>
+      this.isStage4Eligible(row),
+    ).length;
     const snapshotLoaded =
       this.publishedRowsStatus() === 'AVAILABLE' || this.publishedRowsStatus() === 'PARTIAL';
     const rowTotal = snapshotLoaded ? rows.length : selectedCount;
@@ -1202,22 +2175,22 @@ export class EquitiesComponent implements OnInit {
       {
         name: 'AI Thesis',
         count: thesisCount,
-        total: this.eligibleRows().length,
+        total: stage4CandidateCount,
         status: this.thesisLoading()
           ? 'loading'
           : this.thesisError() !== null
             ? 'partial'
             : thesisCount > 0
-              ? thesisCount === this.eligibleRows().length
+              ? thesisCount === stage4CandidateCount
                 ? 'ready'
                 : 'partial'
-              : this.eligibleRows().length > 0
+              : stage4CandidateCount > 0
                 ? 'idle'
                 : 'unavailable',
         detail:
           thesisCount > 0
             ? `${thesisCount} AI thesis result(s)`
-            : `${this.eligibleRows().length} candidates eligible; run explicitly`,
+            : `${stage4CandidateCount} candidates eligible; run explicitly`,
       },
     ];
   }
@@ -1270,7 +2243,29 @@ export class EquitiesComponent implements OnInit {
   }
 
   private hasTechnicalFeatures(row: PublishedEquityScannerRow): boolean {
-    return this.hasValues(row.features) || this.hasValues(row.decision['features']);
+    return this.hasValues(row.decision['features']) || this.hasValues(row.features);
+  }
+
+  private isStage4Eligible(row: PublishedEquityScannerRow): boolean {
+    const prefix = `${row.exchange.trim().toUpperCase()}_EQ|`;
+    const key = this.normalizeInstrumentKey(row.instrumentKey);
+    return (
+      row.stage2Passed === true &&
+      row.decision['passed'] === true &&
+      key.startsWith(prefix) &&
+      key.length > prefix.length &&
+      this.hasTechnicalFeatures(row)
+    );
+  }
+
+  private isHighConfidenceBuy(row: Stage4ShortlistRow): boolean {
+    return row.confidenceTier === 'HIGH' && ['BUY', 'STRONG_BUY'].includes(row.stance);
+  }
+
+  private compareTicker(left: string, right: string): number {
+    const normalizedLeft = left.toLowerCase();
+    const normalizedRight = right.toLowerCase();
+    return normalizedLeft < normalizedRight ? -1 : normalizedLeft > normalizedRight ? 1 : 0;
   }
 
   private hasValues(value: unknown): boolean {

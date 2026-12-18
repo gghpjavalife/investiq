@@ -8,6 +8,22 @@ import {
 } from '../model/equity-scanner.models';
 import * as actions from './equity-scanner.actions';
 
+const mergeThesisResults = (
+  current: readonly EquityThesisBatchResult[],
+  incoming: readonly EquityThesisBatchResult[],
+): EquityThesisBatchResult[] => {
+  const results = new Map(
+    current.map((result) => [
+      result.instrumentKey.trim().toUpperCase().replace(/:/g, '|'),
+      result,
+    ]),
+  );
+  incoming.forEach((result) =>
+    results.set(result.instrumentKey.trim().toUpperCase().replace(/:/g, '|'), result),
+  );
+  return [...results.values()];
+};
+
 export interface EquityScannerState {
   results: ScannerResult[];
   loading: boolean;
@@ -124,12 +140,11 @@ export const equityScannerReducer = createReducer(
     thesisLoading: true,
     thesisError: null,
     thesisFailures: [],
-    thesisResults: [],
   })),
   on(actions.runEquityThesisBatchSuccess, (state, { response }) => ({
     ...state,
     thesisLoading: false,
-    thesisResults: response.results,
+    thesisResults: mergeThesisResults(state.thesisResults, response.results),
     thesisFailures: response.failures,
   })),
   on(actions.equityThesisBatchFailure, (state, { message }) => ({

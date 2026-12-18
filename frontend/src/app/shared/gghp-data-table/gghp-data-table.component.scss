@@ -2,7 +2,7 @@
   display: block;
   min-width: 0;
   color: #e6eaf2;
-  font: 14px/1.45 var(--gghp-font-family, "Source Sans Pro", system-ui, sans-serif);
+  font: 14px/1.45 var(--gghp-font-family, 'Source Sans Pro', system-ui, sans-serif);
 }
 
 .gghp-data-table {
@@ -100,17 +100,17 @@
   vertical-align: middle;
 }
 
-.holdings-table td[data-tone="positive"],
-.holdings-table td[data-financial-sign="positive"] {
+.holdings-table td[data-tone='positive'],
+.holdings-table td[data-financial-sign='positive'] {
   color: var(--gghp-positive, #22c55e);
 }
 
-.holdings-table td[data-tone="negative"],
-.holdings-table td[data-financial-sign="negative"] {
+.holdings-table td[data-tone='negative'],
+.holdings-table td[data-financial-sign='negative'] {
   color: var(--gghp-negative, #f87171);
 }
 
-.holdings-table td[data-tone="gold"] {
+.holdings-table td[data-tone='gold'] {
   color: var(--gghp-gold-bright, #e6b800);
 }
 
@@ -188,7 +188,7 @@
   white-space: nowrap;
 }
 
-.data-table-badge[data-tone="gold"] {
+.data-table-badge[data-tone='gold'] {
   border-color: rgb(212 175 55 / 45%);
   color: #e6b800;
 }
@@ -198,25 +198,25 @@
   white-space: nowrap;
 }
 
-.data-table-signal[data-action="ADD / STRONG BUY"],
-.data-table-signal[data-action="STRONG BUY"],
-.data-table-signal[data-action="BUY"] {
+.data-table-signal[data-action='ADD / STRONG BUY'],
+.data-table-signal[data-action='STRONG BUY'],
+.data-table-signal[data-action='BUY'] {
   color: var(--gghp-positive, #22c55e);
 }
 
-.data-table-signal[data-action="WATCH"] {
+.data-table-signal[data-action='WATCH'] {
   color: #eab308;
 }
 
-.data-table-signal[data-action="TRIM / EXIT"],
-.data-table-signal[data-action="REJECTED"],
-.data-table-signal[data-action="SELL"],
-.data-table-signal[data-action="STRONG SELL"] {
+.data-table-signal[data-action='TRIM / EXIT'],
+.data-table-signal[data-action='REJECTED'],
+.data-table-signal[data-action='SELL'],
+.data-table-signal[data-action='STRONG SELL'] {
   color: var(--gghp-negative, #f87171);
 }
 
-.data-table-signal[data-action="NOT RATED"],
-.data-table-signal[data-action="HOLD"] {
+.data-table-signal[data-action='NOT RATED'],
+.data-table-signal[data-action='HOLD'] {
   color: var(--gghp-neutral, #b5bfce);
 }
 
@@ -229,30 +229,30 @@
   white-space: nowrap;
 }
 
-.data-table-tag[data-tone="positive"] {
+.data-table-tag[data-tone='positive'] {
   border-color: rgb(34 197 94 / 45%);
   background: rgb(34 197 94 / 10%);
   color: var(--gghp-positive, #22c55e);
 }
 
-.data-table-tag[data-tone="negative"] {
+.data-table-tag[data-tone='negative'] {
   border-color: rgb(248 113 113 / 45%);
   background: rgb(248 113 113 / 10%);
   color: var(--gghp-negative, #f87171);
 }
 
-.data-table-tag[data-tone="warning"] {
+.data-table-tag[data-tone='warning'] {
   border-color: rgb(234 179 8 / 45%);
   background: rgb(234 179 8 / 10%);
   color: #eab308;
 }
 
-.holdings-table td[data-tone="warning"] {
+.holdings-table td[data-tone='warning'] {
   color: #facc15;
 }
 
-.holdings-table td[data-tone="muted"],
-.holdings-table td[data-tone="neutral"] {
+.holdings-table td[data-tone='muted'],
+.holdings-table td[data-tone='neutral'] {
   color: var(--gghp-neutral, #b5bfce);
 }
 
@@ -393,6 +393,10 @@
 
 .column-options label:hover {
   background: rgb(201 162 39 / 12%);
+}
+
+.holdings-table tbody tr.expandable-row {
+  cursor: pointer;
 }
 
 .column-options span,

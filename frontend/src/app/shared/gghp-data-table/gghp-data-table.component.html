@@ -175,6 +175,18 @@
                         <summary [attr.aria-label]="'Filter ' + column.label">Filter</summary>
                         <div class="column-filter">
                           @if (filter.type === 'text') {
+                            @if (filter.options?.length) {
+                              <select
+                                [attr.aria-label]="'Exact value ' + column.label"
+                                [value]="filterState(column.key).selected"
+                                (change)="setSelectFilter(column, $event)"
+                              >
+                                <option value="">All values</option>
+                                @for (option of filter.options; track option.value) {
+                                  <option [value]="option.value">{{ option.label }}</option>
+                                }
+                              </select>
+                            }
                             <input
                               type="search"
                               [attr.aria-label]="'Filter ' + column.label"
@@ -257,7 +269,11 @@
           </thead>
           <tbody>
             @for (row of pageRows(); track rowIdentity()(row); let rowIndex = $index) {
-              <tr [attr.data-selected]="isRowSelected(row) ? 'true' : null">
+              <tr
+                [attr.data-selected]="isRowSelected(row) ? 'true' : null"
+                [class.expandable-row]="!!expandableConfig()"
+                (click)="handleRowClick(row, $event)"
+              >
                 @if (expandableConfig(); as expandable) {
                   <td class="expansion-cell">
                     <button
@@ -270,7 +286,7 @@
                         ' details for ' +
                         rowLabel(row)
                       "
-                      (click)="toggleRowExpansion(row)"
+                      (click)="toggleRowExpansion(row); $event.stopPropagation()"
                     >
                       <span aria-hidden="true">{{ isRowExpanded(row) ? '▾' : '▸' }}</span>
                     </button>

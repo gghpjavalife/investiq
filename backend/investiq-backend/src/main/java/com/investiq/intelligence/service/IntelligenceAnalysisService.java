@@ -23,6 +23,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -502,11 +503,10 @@ public class IntelligenceAnalysisService {
         String cacheKey,
         ObjectNode payload
     ) {
-        Optional<CachedEquityThesis> cached = Optional.ofNullable(
-            equityThesisMemoryCache.get(cacheKey)
-        );
+        Optional<CachedEquityThesis> cached =
+            researchRepository.findCachedEquityThesis(cacheKey);
         if (cached.isEmpty()) {
-            cached = researchRepository.findCachedEquityThesis(cacheKey);
+            cached = Optional.ofNullable(equityThesisMemoryCache.get(cacheKey));
         }
         if (cached.isEmpty() || !isFresh(cached.get())) {
             equityThesisMemoryCache.remove(cacheKey);
@@ -622,7 +622,15 @@ public class IntelligenceAnalysisService {
             || !isExpectedInstrumentKey(row.instrumentKey(), row.exchange())) {
             return false;
         }
-        return !objectValue(objectValue(row.decision()).get("features")).isEmpty();
+        Map<String, Object> decision = objectValue(row.decision());
+        return Boolean.TRUE.equals(decision.get("passed"))
+            && !technicalFeatures(row).isEmpty();
+    }
+
+    private Map<String, Object> technicalFeatures(PublishedEquityScannerRow row) {
+        Map<String, Object> decisionFeatures =
+            objectValue(objectValue(row.decision()).get("features"));
+        return decisionFeatures.isEmpty() ? objectValue(row.features()) : decisionFeatures;
     }
 
     private boolean isExpectedInstrumentKey(String key, String exchange) {
@@ -785,7 +793,7 @@ public class IntelligenceAnalysisService {
         if (selected.fundamentals() == null || selected.fundamentals().isEmpty()) {
             caveats.add("FUNDAMENTALS_PENDING_OR_UNAVAILABLE");
         }
-        if (!enrichment.containsKey("fetched_at")
+        if (isFalsy(enrichment.get("fetched_at"))
             || !(enrichment.get("derivatives") instanceof Map<?, ?>)
             || !(enrichment.get("news_and_consensus") instanceof Map<?, ?>)) {
             caveats.add(
@@ -815,7 +823,7 @@ public class IntelligenceAnalysisService {
         addUnavailableCaveat(caveats, enrichment.get("news_and_consensus"), "NEWS_CONSENSUS");
 
         Map<String, Object> decision = objectValue(selected.decision());
-        Map<String, Object> decisionFeatures = objectValue(decision.get("features"));
+        Map<String, Object> decisionFeatures = technicalFeatures(selected);
         Map<String, Object> news = objectValue(enrichment.get("news_and_consensus"));
         ObjectNode compactNews = compactNews(news);
         Map<String, Object> quoteFields = quoteFields(quote);
@@ -824,36 +832,33 @@ public class IntelligenceAnalysisService {
         payload.put("instrument_key", normalizeInstrumentKey(selected.instrumentKey()));
         payload.put("symbol", symbolBase(selected.ticker()));
         payload.put("exchange", selected.exchange().trim().toUpperCase(java.util.Locale.ROOT));
+        payload.set("macro_anchors", objectMapperNode(macro));
         payload.set("live_quote", objectMapperNode(quoteFields));
         payload.set("technical_features", objectMapperNode(decisionFeatures));
         ObjectNode gatekeeper = objectMapper.createObjectNode();
         gatekeeper.put("passed", Boolean.TRUE.equals(selected.stage2Passed()));
         putValue(gatekeeper, "signal_tier", decision.get("signal_tier"));
         putValue(gatekeeper, "score", decision.get("score"));
+        Object rejectReasons = decision.get("reject_reasons");
         gatekeeper.set(
             "reject_reasons",
-            objectMapper.valueToTree(decision.getOrDefault("reject_reasons", List.of()))
+            objectMapper.valueToTree(rejectReasons == null ? List.of() : rejectReasons)
         );
         payload.set("gatekeeper_summary", gatekeeper);
-        payload.set("macro_anchors", objectMapperNode(macro));
-        payload.set("fundamentals", objectMapperNode(
-            selected.fundamentals() == null || selected.fundamentals().isEmpty()
-                ? null
-                : selected.fundamentals()
-        ));
+        if (selected.fundamentals() != null && !selected.fundamentals().isEmpty()) {
+            payload.set("fundamentals", objectMapperNode(selected.fundamentals()));
+        }
         Map<String, Object> derivatives = objectValue(enrichment.get("derivatives"));
-        payload.set(
-            "derivatives",
-            objectMapperNode("OK".equals(derivatives.get("status")) ? derivatives : null)
-        );
-        payload.set("news_and_consensus", objectMapperNode(
-            compactNews.isEmpty() ? null : compactNews
-        ));
+        if ("OK".equals(derivatives.get("status"))) {
+            payload.set("derivatives", objectMapperNode(derivatives));
+        }
+        if (!compactNews.isEmpty()) {
+            payload.set("news_and_consensus", compactNews);
+        }
         ArrayNode candidates = payload.putArray("screened_candidates");
         for (PublishedEquityScannerRow peer : screenedPeers) {
             Map<String, Object> peerDecision = objectValue(peer.decision());
-            Map<String, Object> peerFeatures =
-                objectValue(peerDecision.get("features"));
+            Map<String, Object> peerFeatures = technicalFeatures(peer);
             Map<String, Object> peerQuote = objectValue(peer.quote());
             ObjectNode candidate = candidates.addObject();
             candidate.put(
@@ -875,8 +880,8 @@ public class IntelligenceAnalysisService {
             putValue(candidate, "relative_volume_20d", peerFeatures.get("rvol_20"));
         }
         ObjectNode staleness = payload.putObject("data_staleness_seconds");
-        staleness.put("stage1_quote_age_s", quoteAge);
         putAge(staleness, "stage0_macro_age_s", macroTimestamp, now);
+        staleness.put("stage1_quote_age_s", quoteAge);
         putAge(staleness, "stage3_enrichment_age_s", enrichmentTimestamp, now);
         payload.set("missing_data_caveats", objectMapperNode(caveats));
         return payload;
@@ -907,6 +912,15 @@ public class IntelligenceAnalysisService {
         } else {
             target.put(name, Math.max(0, now - timestamp));
         }
+    }
+
+    private boolean isFalsy(Object value) {
+        return value == null
+            || Boolean.FALSE.equals(value)
+            || value instanceof String text && text.isEmpty()
+            || value instanceof Number number && number.doubleValue() == 0
+            || value instanceof Collection<?> collection && collection.isEmpty()
+            || value instanceof Map<?, ?> map && map.isEmpty();
     }
 
     private long epochSeconds(Object value) {

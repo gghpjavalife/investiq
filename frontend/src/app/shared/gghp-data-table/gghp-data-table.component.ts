@@ -80,6 +80,7 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
 
   readonly page = signal(1);
   readonly pageSize = signal(10);
+  readonly inputsReady = signal(false);
   readonly columnFilters = signal<Readonly<Record<string, ColumnFilterState>>>({});
   readonly visibleColumnKeys = signal<ReadonlySet<string>>(new Set());
   readonly stagedColumnKeys = signal<ReadonlySet<string>>(new Set());
@@ -216,6 +217,7 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
         this.pageSize.set(initialSize);
       }
     }
+    this.inputsReady.set(true);
   }
 
   filtersId(): string {
@@ -513,6 +515,20 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
     this.expandedChange.emit(next);
   }
 
+  handleRowClick(row: T, event: MouseEvent): void {
+    if (!this.expandableConfig()) {
+      return;
+    }
+    const target = event.target;
+    if (
+      !(target instanceof Element) ||
+      target.closest('button, input, select, textarea, a, label, [role="button"]')
+    ) {
+      return;
+    }
+    this.toggleRowExpansion(row);
+  }
+
   detailsId(row: T): string {
     return (
       this.expandableConfig()?.detailsId?.(row) ??
@@ -604,12 +620,17 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
       return true;
     }
     const value = filter.value ? filter.value(row) : column.value(row);
-    if (filter.type === 'text' && state.text.trim()) {
-      return (
-        value !== null &&
-        value !== undefined &&
-        String(value).toLocaleLowerCase().includes(state.text.trim().toLocaleLowerCase())
-      );
+    if (filter.type === 'text') {
+      if (state.selected !== '' && String(value) !== state.selected) {
+        return false;
+      }
+      if (state.text.trim()) {
+        return (
+          value !== null &&
+          value !== undefined &&
+          String(value).toLocaleLowerCase().includes(state.text.trim().toLocaleLowerCase())
+        );
+      }
     }
     if (filter.type === 'number') {
       const operator = this.numericOperator(column);
