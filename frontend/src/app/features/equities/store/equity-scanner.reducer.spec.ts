@@ -9,8 +9,14 @@ import {
   runEquityThesisBatchSuccess,
   runScannerPipelineSuccess,
   scanEquitiesSuccess,
+  updateJevSettings,
 } from './equity-scanner.actions';
-import { EquityThesisBatchResult, PublishedEquityScannerRow } from '../model/equity-scanner.models';
+import {
+  DEFAULT_JEV_ELIGIBILITY_SETTINGS,
+  EquityThesisBatchResult,
+  JevEligibilitySettings,
+  PublishedEquityScannerRow,
+} from '../model/equity-scanner.models';
 
 const thesisResult = (symbol: string, confidence: number): EquityThesisBatchResult => ({
   instrumentKey: `NSE_EQ|${symbol}`,
@@ -71,6 +77,30 @@ const publishedRow = (
 });
 
 describe('equityScannerReducer', () => {
+  const defaultSettings = DEFAULT_JEV_ELIGIBILITY_SETTINGS;
+  const settings = (overrides: Partial<JevEligibilitySettings> = {}): JevEligibilitySettings => ({
+    ...defaultSettings,
+    ...overrides,
+  });
+
+  it('restores session-only JEV settings to defaults when reset', () => {
+    const changed = equityScannerReducer(
+      initialEquityScannerState,
+      updateJevSettings({
+        settings: settings({ minLastPrice: 3000, minHistoryBars: 60 }),
+      }),
+    );
+    const reset = equityScannerReducer(
+      changed,
+      updateJevSettings({ settings: defaultSettings }),
+    );
+
+    expect(changed.jevSettings.minLastPrice).toBe(3000);
+    expect(changed.jevSettings.minHistoryBars).toBe(60);
+    expect(reset.jevSettings).toEqual(defaultSettings);
+    expect(reset.jevSettings).toEqual(DEFAULT_JEV_ELIGIBILITY_SETTINGS);
+  });
+
   it('stores server-ranked scanner results', () => {
     const state = equityScannerReducer(
       initialEquityScannerState,
@@ -124,7 +154,7 @@ describe('equityScannerReducer', () => {
   it('retains the published batch status and clears stale rows', () => {
     const loading = equityScannerReducer(
       initialEquityScannerState,
-      loadPublishedRows({ instrumentKeys: ['NSE_EQ|ABC'] }),
+      loadPublishedRows({ instrumentKeys: ['NSE_EQ|ABC'], jevSettings: defaultSettings }),
     );
     const loaded = equityScannerReducer(
       loading,
@@ -153,7 +183,7 @@ describe('equityScannerReducer', () => {
   it('completes loading and exposes the provider failure message', () => {
     const loading = equityScannerReducer(
       initialEquityScannerState,
-      loadPublishedRows({ instrumentKeys: ['NSE_EQ|ABC'] }),
+      loadPublishedRows({ instrumentKeys: ['NSE_EQ|ABC'], jevSettings: defaultSettings }),
     );
     const failed = equityScannerReducer(
       loading,
@@ -179,7 +209,10 @@ describe('equityScannerReducer', () => {
     );
     const loading = equityScannerReducer(
       loaded,
-      loadPublishedRows({ instrumentKeys: [existing.instrumentKey] }),
+      loadPublishedRows({
+        instrumentKeys: [existing.instrumentKey],
+        jevSettings: defaultSettings,
+      }),
     );
     const partial = equityScannerReducer(
       loading,
@@ -215,7 +248,10 @@ describe('equityScannerReducer', () => {
 
     const refreshing = equityScannerReducer(
       partial,
-      loadPublishedRows({ instrumentKeys: [existing.instrumentKey] }),
+      loadPublishedRows({
+        instrumentKeys: [existing.instrumentKey],
+        jevSettings: defaultSettings,
+      }),
     );
     const failed = equityScannerReducer(
       refreshing,
@@ -267,5 +303,25 @@ describe('equityScannerReducer', () => {
     expect(completed.thesisFailures).toEqual([
       { instrumentKey: 'NSE_EQ|MISS', message: 'Unavailable' },
     ]);
+  });
+
+  it('starts with Python defaults and clears stale results when settings change', () => {
+    const populated: PublishedEquityScannerRow = publishedRow('ABC');
+    const loaded = equityScannerReducer(
+      {
+        ...initialEquityScannerState,
+        publishedRows: [populated],
+        publishedRowsStatus: 'AVAILABLE',
+        publishedRowsBatchId: 'snapshot-1',
+        thesisResults: [thesisResult('ABC', 0.9)],
+      },
+      updateJevSettings({ settings: settings({ minLastPrice: 101 }) }),
+    );
+
+    expect(initialEquityScannerState.jevSettings).toEqual(defaultSettings);
+    expect(loaded.jevSettings.minLastPrice).toBe(101);
+    expect(loaded.publishedRows).toEqual([]);
+    expect(loaded.publishedRowsStatus).toBeNull();
+    expect(loaded.thesisResults).toEqual([]);
   });
 });

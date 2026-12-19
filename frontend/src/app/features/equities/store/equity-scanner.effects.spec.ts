@@ -4,7 +4,10 @@ import { Store, provideStore } from '@ngrx/store';
 import { Observable, of, throwError } from 'rxjs';
 import { IntelligenceApiService } from '../../intelligence/service/intelligence-api.service';
 import { EquityScannerApiService } from '../service/equity-scanner-api.service';
-import { PublishedEquityScannerRowsResponse } from '../model/equity-scanner.models';
+import {
+  DEFAULT_JEV_ELIGIBILITY_SETTINGS,
+  PublishedEquityScannerRowsResponse,
+} from '../model/equity-scanner.models';
 import { equityScannerReducer } from './equity-scanner.reducer';
 import { selectEquityScannerState } from './equity-scanner.selectors';
 import { EquityScannerEffects } from './equity-scanner.effects';
@@ -59,14 +62,32 @@ describe('EquityScannerEffects published rows', () => {
 
     const store = TestBed.inject(Store);
     const scanner = store.selectSignal(selectEquityScannerState);
-    store.dispatch(loadPublishedRows({ instrumentKeys: ['NSE_EQ|OLD'] }));
+    const updatedSettings = {
+      ...DEFAULT_JEV_ELIGIBILITY_SETTINGS,
+      minLastPrice: 101,
+    };
+    store.dispatch(
+      loadPublishedRows({
+        instrumentKeys: ['NSE_EQ|OLD'],
+        jevSettings: DEFAULT_JEV_ELIGIBILITY_SETTINGS,
+      }),
+    );
     expect(scanner().snapshotLoading).toBe(true);
 
-    store.dispatch(loadPublishedRows({ instrumentKeys: ['NSE_EQ|LATEST'] }));
+    store.dispatch(
+      loadPublishedRows({
+        instrumentKeys: ['NSE_EQ|LATEST'],
+        jevSettings: updatedSettings,
+      }),
+    );
     expect(firstRequestCancelled).toBe(true);
     await vi.waitFor(() => expect(scanner().snapshotLoading).toBe(false));
 
-    expect(api.publishedRows).toHaveBeenNthCalledWith(2, ['NSE_EQ|LATEST']);
+    expect(api.publishedRows).toHaveBeenNthCalledWith(
+      2,
+      ['NSE_EQ|LATEST'],
+      updatedSettings,
+    );
     expect(scanner().publishedRowsStatus).toBe('AVAILABLE');
     expect(scanner().snapshotError).toBeNull();
   });
@@ -76,7 +97,12 @@ describe('EquityScannerEffects published rows', () => {
 
     const store = TestBed.inject(Store);
     const scanner = store.selectSignal(selectEquityScannerState);
-    store.dispatch(loadPublishedRows({ instrumentKeys: ['NSE_EQ|ABC'] }));
+    store.dispatch(
+      loadPublishedRows({
+        instrumentKeys: ['NSE_EQ|ABC'],
+        jevSettings: DEFAULT_JEV_ELIGIBILITY_SETTINGS,
+      }),
+    );
     await vi.waitFor(() => expect(scanner().snapshotLoading).toBe(false));
 
     expect(scanner().snapshotError).toBe('Turso read failed');

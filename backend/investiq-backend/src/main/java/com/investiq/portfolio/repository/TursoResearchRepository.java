@@ -1,5 +1,6 @@
 package com.investiq.portfolio.repository;
 
+import com.investiq.equities.service.JevEligibilityPolicy;
 import com.investiq.portfolio.model.HoldingResearchEnrichment;
 import com.investiq.portfolio.model.HoldingResearchIdentity;
 import com.investiq.portfolio.model.PublishedEquityScannerCatalog;
@@ -29,6 +30,21 @@ public interface TursoResearchRepository {
         String activeAccessTokenFingerprint
     ) {
         return findPublishedEquityScannerRows(instrumentKeys);
+    }
+    default PublishedEquityScannerRows findPublishedEquityScannerRows(
+        List<String> instrumentKeys,
+        String activeAccessTokenFingerprint,
+        JevEligibilityPolicy.Settings jevSettings
+    ) {
+        if (jevSettings == null || jevSettings.equals(JevEligibilityPolicy.Settings.defaults())) {
+            return findPublishedEquityScannerRows(
+                instrumentKeys,
+                activeAccessTokenFingerprint
+            );
+        }
+        return PublishedEquityScannerRows.unavailable(
+            "The published equity scanner source does not support editable JEV settings."
+        );
     }
     default Optional<CachedEquityThesis> findCachedEquityThesis(String thesisKey) {
         return Optional.empty();

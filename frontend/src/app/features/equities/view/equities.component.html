@@ -126,22 +126,140 @@
           </div>
         </div>
         @if (index === 2) {
-          <details class="jev-settings-popover">
+          <details #jevSettingsPopover class="jev-settings-popover">
             <summary
               class="jev-settings-trigger"
-              aria-label="JEV settings availability"
-              title="JEV settings availability"
+              [attr.aria-disabled]="jevSettingsDisabled()"
+              aria-label="Configure JEV settings"
+              title="Configure JEV settings"
+              (click)="onJevSettingsTrigger($event)"
             >
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="m14 5 5 5M4 20l4.2-.8L20 7.4 16.6 4 4.8 15.8z" />
               </svg>
             </summary>
-            <section class="jev-settings-panel empty-state" role="dialog" aria-label="JEV settings unavailable">
-              <h2>JEV settings are server-managed</h2>
+            <section class="jev-settings-panel results-section" role="dialog" aria-label="JEV settings">
+              <header class="jev-settings-heading">
+                <p>
+                  Enabled rules use the shown threshold. Changes recalculate published features;
+                  market data is not refreshed.
+                </p>
+                <button
+                  type="button"
+                  class="jev-settings-close"
+                  aria-label="Close JEV settings"
+                  (click)="closeJevSettings(jevSettingsPopover)"
+                >
+                  Close
+                </button>
+              </header>
+              <div class="jev-settings-grid">
+                @for (control of jevRuleControls; track control.key) {
+                  <article class="jev-setting-control">
+                    <div class="jev-setting-copy">
+                      <strong>{{ control.label }}</strong>
+                      <span class="jev-info-icon" role="img" [attr.aria-label]="'Info: ' + control.help" [title]="control.help">i</span>
+                      <small [id]="'jev-help-' + control.key">{{ control.help }}</small>
+                    </div>
+                    <label class="jev-toggle">
+                      <input
+                        type="checkbox"
+                        [checked]="jevRuleEnabled(control)"
+                        [disabled]="jevSettingsDisabled()"
+                        [attr.aria-label]="'Enable ' + control.label"
+                        (change)="onJevRuleToggle(control, $event)"
+                      />
+                      <span>On</span>
+                    </label>
+                    <input
+                      type="number"
+                      [id]="'jev-' + control.key"
+                      [attr.aria-label]="control.label + ' threshold'"
+                      [attr.aria-describedby]="'jev-help-' + control.key"
+                      [value]="jevRuleValue(control)"
+                      min="0"
+                      [step]="control.step"
+                      [disabled]="!jevRuleEnabled(control) || jevSettingsDisabled()"
+                      (input)="onJevValueInput(control.key, $event)"
+                      (change)="onJevValueChange(control.key, $event, control.integer)"
+                    />
+                    @if (jevInputErrors()[control.key]; as error) {
+                      <span class="jev-input-error" role="alert">{{ error }}</span>
+                    }
+                  </article>
+                }
+                <article class="jev-setting-control jev-history-control">
+                  <div class="jev-setting-copy">
+                    <strong>Required history bars</strong>
+                    <span
+                      class="jev-info-icon"
+                      role="img"
+                      aria-label="Info: Minimum daily candle history needed for technical calculations; this is not a JEV rejection rule."
+                      title="Minimum daily candle history needed for technical calculations; this is not a JEV rejection rule."
+                    >i</span>
+                    <small id="jev-help-minHistoryBars">
+                      Minimum daily candle history needed for technical calculations; this is not a
+                      JEV rejection rule.
+                    </small>
+                  </div>
+                  <span class="muted">Data quality</span>
+                  <input
+                    type="number"
+                    id="jev-minHistoryBars"
+                    aria-label="Required history bars"
+                    aria-describedby="jev-help-minHistoryBars"
+                    [value]="jevHistoryValue()"
+                    min="50"
+                    step="10"
+                    [disabled]="jevSettingsDisabled()"
+                    (input)="onJevValueInput('minHistoryBars', $event)"
+                    (change)="onJevValueChange('minHistoryBars', $event)"
+                  />
+                  @if (jevInputErrors().minHistoryBars; as error) {
+                    <span class="jev-input-error" role="alert">{{ error }}</span>
+                  }
+                </article>
+              </div>
+              <hr />
+              <strong>Automatic investment classification</strong>
               <p>
-                The backend does not expose a safe editable JEV configuration contract.
-                Explore cannot change thresholds or apply settings.
+                These investment rules run automatically and stay independent from JEV's
+                technical/trading gate; they do not add manual toggles.
               </p>
+              <div class="jev-settings-grid">
+                <section>
+                  <h3>Short-term · 3–12 months</h3>
+                  <ul>
+                    <li>Price above DMA 200</li>
+                    <li>YoY sales / PAT / operating-profit growth: ≥12% / ≥15% / ≥10%</li>
+                    <li>PEG: &gt;0 and ≤1.5; otherwise forward P/E ≤25 when PAT growth is &gt;20%</li>
+                    <li>Daily turnover ≥₹1 crore; promoter pledge ≤15%</li>
+                  </ul>
+                </section>
+                <section>
+                  <h3>Long-term · 3+ years</h3>
+                  <ul>
+                    <li>3-year sales / profit CAGR: ≥10% / ≥12%</li>
+                    <li>
+                      Lenders: ROA ≥1.2%, net NPA ≤1.2%, CAR ≥15%; skip debt/equity, OCF/PAT,
+                      Altman and Piotroski
+                    </li>
+                    <li>
+                      Other industries: ROCE (or ROE) ≥15%, debt/equity ≤0.6, 3-year OCF/PAT ≥0.8
+                    </li>
+                    <li>Pledge ≤5%; P/B or P/E ≤120% of its 5-year median</li>
+                  </ul>
+                </section>
+              </div>
+              <p class="muted">
+                A horizon passes when at least 80% of its available checks pass. Missing metrics are
+                excluded and shown as a partial-data warning.
+              </p>
+              @if (jevSettingsDisabled()) {
+                <p class="muted" role="status">
+                  Settings are unavailable while a Stage 4 analysis is running.
+                </p>
+              }
             </section>
           </details>
         }

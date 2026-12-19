@@ -2,6 +2,7 @@ import { createAction, props } from '@ngrx/store';
 import {
   EquityThesisBatchRequest,
   EquityThesisBatchResponse,
+  JevEligibilitySettings,
   PublishedEquityScannerCatalog,
   PublishedEquityScannerRowsResponse,
   ScannerFilters,
@@ -39,7 +40,11 @@ export const loadPublishedCatalogSuccess = createAction(
 );
 export const loadPublishedRows = createAction(
   '[Equity Scanner] Load Published Rows',
-  props<{ instrumentKeys: string[] }>(),
+  props<{ instrumentKeys: string[]; jevSettings: JevEligibilitySettings }>(),
+);
+export const updateJevSettings = createAction(
+  '[Equity Scanner] Update JEV Settings',
+  props<{ settings: JevEligibilitySettings }>(),
 );
 export const clearPublishedRows = createAction('[Equity Scanner] Clear Published Rows');
 export const loadPublishedRowsSuccess = createAction(

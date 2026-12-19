@@ -37,6 +37,10 @@ export const selectPublishedRowsMessage = createSelector(
   selectEquityScannerState,
   (state) => state.publishedRowsMessage,
 );
+export const selectJevSettings = createSelector(
+  selectEquityScannerState,
+  (state) => state.jevSettings,
+);
 export const selectSnapshotLoading = createSelector(
   selectEquityScannerState,
   (state) => state.snapshotLoading,

@@ -6,6 +6,7 @@ import {
 } from '@angular/common/http/testing';
 import { firstValueFrom } from 'rxjs';
 import { EquityScannerApiService } from './equity-scanner-api.service';
+import { DEFAULT_JEV_ELIGIBILITY_SETTINGS } from '../model/equity-scanner.models';
 import { environment } from '../../../../environments/environment';
 
 describe('EquityScannerApiService', () => {
@@ -52,12 +53,17 @@ describe('EquityScannerApiService', () => {
   });
 
   it('loads only the explicitly selected published rows', async () => {
-    const result = firstValueFrom(service.publishedRows(['NSE_EQ|ABC']));
+    const result = firstValueFrom(
+      service.publishedRows(['NSE_EQ|ABC'], DEFAULT_JEV_ELIGIBILITY_SETTINGS),
+    );
     const request = http.expectOne(
       `${environment.apiUrl}/api/v1/equities/scanner/snapshot/rows`
     );
     expect(request.request.method).toBe('POST');
-    expect(request.request.body).toEqual({ instrumentKeys: ['NSE_EQ|ABC'] });
+    expect(request.request.body).toEqual({
+      instrumentKeys: ['NSE_EQ|ABC'],
+      jevSettings: DEFAULT_JEV_ELIGIBILITY_SETTINGS,
+    });
     request.flush({
       success: true,
       data: {

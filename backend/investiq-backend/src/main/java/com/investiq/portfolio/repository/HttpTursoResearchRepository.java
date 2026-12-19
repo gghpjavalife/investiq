@@ -354,6 +354,22 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
         List<String> instrumentKeys,
         String activeAccessTokenFingerprint
     ) {
+        return findPublishedEquityScannerRows(
+            instrumentKeys,
+            activeAccessTokenFingerprint,
+            JevEligibilityPolicy.Settings.defaults()
+        );
+    }
+
+    @Override
+    public PublishedEquityScannerRows findPublishedEquityScannerRows(
+        List<String> instrumentKeys,
+        String activeAccessTokenFingerprint,
+        JevEligibilityPolicy.Settings jevSettings
+    ) {
+        JevEligibilityPolicy.Settings configuredSettings = jevSettings == null
+            ? JevEligibilityPolicy.Settings.defaults()
+            : jevSettings;
         if (instrumentKeys == null || instrumentKeys.isEmpty()) {
             return PublishedEquityScannerRows.unavailable(
                 "Select at least one listing before loading scanner data."
@@ -459,7 +475,7 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
             for (JsonNode row : sourceRows) {
                 jevInputs.put(
                     normalizeKey(text(row, "instrument_key")),
-                    publishedJevInput(row)
+                    publishedJevInput(row, configuredSettings)
                 );
             }
             boolean spreadGateSkipped =
@@ -468,7 +484,7 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
             jevInputs.forEach((key, input) ->
                 jevEvaluations.put(
                     key,
-                    JevEligibilityPolicy.evaluate(input, spreadGateSkipped)
+                    JevEligibilityPolicy.evaluate(input, spreadGateSkipped, configuredSettings)
                 )
             );
             ArrayNode stage3Candidates = objectMapper.createArrayNode();
@@ -866,7 +882,10 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
         return value == null || value.signum() == 0;
     }
 
-    private JevEligibilityPolicy.Input publishedJevInput(JsonNode row) {
+    private JevEligibilityPolicy.Input publishedJevInput(
+        JsonNode row,
+        JevEligibilityPolicy.Settings settings
+    ) {
         JsonNode payload = payload(row);
         JsonNode scannerFields = payload.path("scanner_fields");
         JsonNode quote = payload.path("quote");
@@ -894,7 +913,7 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
         } else if (row.has("history_bars")) {
             historyBars = integer(row, "history_bars");
         } else {
-            historyBars = featureValues.isEmpty() ? 0 : 50;
+            historyBars = featureValues.isEmpty() ? 0 : settings.minHistoryBars();
         }
         JsonNode locked = scannerFields.isObject() && scannerFields.has("is_locked")
             ? scannerFields.get("is_locked")

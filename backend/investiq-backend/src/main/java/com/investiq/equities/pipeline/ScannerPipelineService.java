@@ -3,6 +3,7 @@ package com.investiq.equities.pipeline;
 import com.investiq.equities.model.ScannerFilters;
 import com.investiq.equities.model.ScannerResult;
 import com.investiq.equities.model.ScannerRow;
+import com.investiq.equities.service.JevEligibilityPolicy;
 import com.investiq.equities.service.EquityScannerService;
 import com.investiq.portfolio.model.PublishedEquityScannerCatalog;
 import com.investiq.portfolio.model.PublishedEquityScannerRows;
@@ -48,12 +49,25 @@ public class ScannerPipelineService {
         List<String> instrumentKeys,
         String activeAccessTokenFingerprint
     ) {
+        return publishedRows(
+            instrumentKeys,
+            activeAccessTokenFingerprint,
+            JevEligibilityPolicy.Settings.defaults()
+        );
+    }
+
+    public PublishedEquityScannerRows publishedRows(
+        List<String> instrumentKeys,
+        String activeAccessTokenFingerprint,
+        JevEligibilityPolicy.Settings jevSettings
+    ) {
         if (researchRepository == null) {
             throw new IllegalStateException("The scanner research source is not configured.");
         }
         return researchRepository.findPublishedEquityScannerRows(
             instrumentKeys,
-            activeAccessTokenFingerprint
+            activeAccessTokenFingerprint,
+            jevSettings
         );
     }
 

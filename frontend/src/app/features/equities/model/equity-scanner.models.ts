@@ -100,6 +100,68 @@ export interface PublishedEquityScannerRowsResponse {
   message: string | null;
 }
 
+export interface JevEligibilitySettings {
+  enableMinLastPrice: boolean;
+  minLastPrice: number;
+  enableMaxSpreadPct: boolean;
+  maxSpreadPct: number;
+  enableMinDailyVolume: boolean;
+  minDailyVolume: number;
+  enableMinAdxTrend: boolean;
+  minAdxTrend: number;
+  enableMaxChoppinessIndex: boolean;
+  maxChoppinessIndex: number;
+  enableMinPiotroskiScore: boolean;
+  minPiotroskiScore: number;
+  enableMinAltmanZScore: boolean;
+  minAltmanZScore: number;
+  enableMaxPromoterPledgePct: boolean;
+  maxPromoterPledgePct: number;
+  minHistoryBars: number;
+}
+
+export type JevRuleValueKey =
+  | 'minLastPrice'
+  | 'maxSpreadPct'
+  | 'minDailyVolume'
+  | 'minAdxTrend'
+  | 'maxChoppinessIndex'
+  | 'minPiotroskiScore'
+  | 'minAltmanZScore'
+  | 'maxPromoterPledgePct';
+
+export type JevRuleEnabledKey =
+  | 'enableMinLastPrice'
+  | 'enableMaxSpreadPct'
+  | 'enableMinDailyVolume'
+  | 'enableMinAdxTrend'
+  | 'enableMaxChoppinessIndex'
+  | 'enableMinPiotroskiScore'
+  | 'enableMinAltmanZScore'
+  | 'enableMaxPromoterPledgePct';
+
+export type JevNumericSettingKey = JevRuleValueKey | 'minHistoryBars';
+
+export const DEFAULT_JEV_ELIGIBILITY_SETTINGS: JevEligibilitySettings = {
+  enableMinLastPrice: true,
+  minLastPrice: 20,
+  enableMaxSpreadPct: true,
+  maxSpreadPct: 0.75,
+  enableMinDailyVolume: true,
+  minDailyVolume: 50_000,
+  enableMinAdxTrend: true,
+  minAdxTrend: 18,
+  enableMaxChoppinessIndex: true,
+  maxChoppinessIndex: 61.8,
+  enableMinPiotroskiScore: true,
+  minPiotroskiScore: 4,
+  enableMinAltmanZScore: true,
+  minAltmanZScore: 1.81,
+  enableMaxPromoterPledgePct: true,
+  maxPromoterPledgePct: 25,
+  minHistoryBars: 50,
+};
+
 export type ExploreUniverse = 'portfolio' | 'all' | 'nse' | 'bse' | 'individual' | 'select';
 
 export type ExploreQuickFilter = 'passed' | 'ready-ai' | 'volume' | 'compounders';

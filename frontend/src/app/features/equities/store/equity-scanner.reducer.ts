@@ -1,6 +1,8 @@
 import { createReducer, on } from '@ngrx/store';
 import {
   EquityThesisBatchResult,
+  DEFAULT_JEV_ELIGIBILITY_SETTINGS,
+  JevEligibilitySettings,
   PublishedEquityScannerCatalog,
   PublishedEquityScannerRow,
   ScannerPipelineResponse,
@@ -50,6 +52,7 @@ export interface EquityScannerState {
   publishedRowsMessage: string | null;
   snapshotLoading: boolean;
   snapshotError: string | null;
+  jevSettings: JevEligibilitySettings;
   thesisResults: EquityThesisBatchResult[];
   thesisFailures: { instrumentKey: string; message: string }[];
   thesisLoading: boolean;
@@ -69,6 +72,7 @@ export const initialEquityScannerState: EquityScannerState = {
   publishedRowsMessage: null,
   snapshotLoading: false,
   snapshotError: null,
+  jevSettings: { ...DEFAULT_JEV_ELIGIBILITY_SETTINGS },
   thesisResults: [],
   thesisFailures: [],
   thesisLoading: false,
@@ -111,6 +115,23 @@ export const equityScannerReducer = createReducer(
     thesisFailures: [],
     thesisError: null,
   })),
+  on(actions.updateJevSettings, (state, { settings }) => {
+    if (JSON.stringify(state.jevSettings) === JSON.stringify(settings)) {
+      return state;
+    }
+    return {
+      ...state,
+      jevSettings: { ...settings },
+      publishedRows: [],
+      publishedRowsStatus: null,
+      publishedRowsBatchId: null,
+      publishedRowsMessage: null,
+      snapshotError: null,
+      thesisResults: [],
+      thesisFailures: [],
+      thesisError: null,
+    };
+  }),
   on(actions.clearPublishedRows, (state) => ({
     ...state,
     publishedRows: [],

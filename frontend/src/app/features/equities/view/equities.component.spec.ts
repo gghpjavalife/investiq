@@ -20,6 +20,7 @@ import { portfolioLoaded } from '../../portfolio/store/portfolio.actions';
 import { SettingsStorageService } from '../../settings/service/settings-storage.service';
 import { IntelligenceApiService } from '../../intelligence/service/intelligence-api.service';
 import {
+  DEFAULT_JEV_ELIGIBILITY_SETTINGS,
   EquityThesisBatchResult,
   PublishedEquityScannerCatalog,
   PublishedEquityScannerListing,
@@ -341,6 +342,67 @@ describe('EquitiesComponent', () => {
     fixture.destroy();
   });
 
+  it('recalculates the same published universe after a valid JEV settings edit', async () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    const store = TestBed.inject(Store);
+    const dispatch = vi.spyOn(store, 'dispatch');
+    const rowListing = listing('ABC');
+    component.selectUniverse('all');
+    store.dispatch(loadPublishedCatalogSuccess({ catalog: catalog([rowListing]) }));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    dispatch.mockClear();
+
+    store.dispatch(publishRows(baseRow('ABC')));
+    component.selectedRowKeys.set([rowListing.instrumentKey]);
+    fixture.detectChanges();
+
+    const trigger = (fixture.nativeElement as HTMLElement).querySelector(
+      '.jev-settings-trigger',
+    ) as HTMLElement;
+    trigger.click();
+    fixture.detectChanges();
+    const minPrice = (fixture.nativeElement as HTMLElement).querySelector(
+      '#jev-minLastPrice',
+    ) as HTMLInputElement;
+
+    minPrice.value = '-1';
+    minPrice.dispatchEvent(new Event('input', { bubbles: true }));
+    minPrice.dispatchEvent(new Event('change', { bubbles: true }));
+    fixture.detectChanges();
+    expect(component.jevSettings().minLastPrice).toBe(DEFAULT_JEV_ELIGIBILITY_SETTINGS.minLastPrice);
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain(
+      'Value must be at least 0.',
+    );
+
+    minPrice.value = '101';
+    minPrice.dispatchEvent(new Event('input', { bubbles: true }));
+    minPrice.dispatchEvent(new Event('change', { bubbles: true }));
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(component.jevSettings().minLastPrice).toBe(101);
+    expect(component.selectedRowKeys()).toEqual([rowListing.instrumentKey]);
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: '[Equity Scanner] Load Published Rows',
+        instrumentKeys: [rowListing.instrumentKey],
+        jevSettings: { ...DEFAULT_JEV_ELIGIBILITY_SETTINGS, minLastPrice: 101 },
+      }),
+    );
+
+    store.dispatch(
+      publishRows(baseRow('ABC', { stage2Passed: false, recommendation: 'REJECTED' })),
+    );
+    fixture.detectChanges();
+    expect(component.stageSummary()[2].count).toBe(0);
+    expect(component.selectedRowKeys()).toEqual([rowListing.instrumentKey]);
+    expect(intelligenceApi.equityThesisBatch).not.toHaveBeenCalled();
+    fixture.destroy();
+  });
+
   it('filters published listings whose sector is missing without throwing', () => {
     const fixture = TestBed.createComponent(EquitiesComponent);
     fixture.detectChanges();
@@ -494,7 +556,7 @@ describe('EquitiesComponent', () => {
     fixture.destroy();
   });
 
-  it('renders the five pipeline icons and explains that JEV settings are not editable', () => {
+  it('renders the five pipeline icons and Python-default editable JEV controls', () => {
     const fixture = TestBed.createComponent(EquitiesComponent);
     fixture.detectChanges();
 
@@ -511,9 +573,120 @@ describe('EquitiesComponent', () => {
 
     expect(settings.open).toBe(true);
     expect(settings.querySelector('[role="dialog"]')?.textContent).toContain(
-      'backend does not expose a safe editable JEV configuration contract',
+      'Changes recalculate published features; market data is not refreshed.',
     );
-    expect(settings.querySelectorAll('input, select')).toHaveLength(0);
+    expect(settings.querySelectorAll('input[type="checkbox"]')).toHaveLength(8);
+    expect(settings.querySelectorAll('input[type="number"]')).toHaveLength(9);
+    expect(
+      (settings.querySelector('#jev-minLastPrice') as HTMLInputElement).value,
+    ).toBe('20');
+    expect(
+      (settings.querySelector('#jev-minHistoryBars') as HTMLInputElement).value,
+    ).toBe('50');
+    expect(
+      (settings.querySelector('#jev-minHistoryBars') as HTMLInputElement).min,
+    ).toBe('50');
+    expect(
+      (settings.querySelector('#jev-minHistoryBars') as HTMLInputElement).step,
+    ).toBe('10');
+    expect(
+      Array.from(settings.querySelectorAll('input[type="checkbox"]')).every(
+        (toggle) => (toggle as HTMLInputElement).checked,
+      ),
+    ).toBe(true);
+    fixture.destroy();
+  });
+
+  it('rejects invalid history bars and recalculates the selected universe', async () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    const store = TestBed.inject(Store);
+    const dispatch = vi.spyOn(store, 'dispatch');
+    const rowListing = listing('ABC');
+    component.selectUniverse('all');
+    store.dispatch(loadPublishedCatalogSuccess({ catalog: catalog([rowListing]) }));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    store.dispatch(publishRows(baseRow('ABC')));
+    component.selectedRowKeys.set([rowListing.instrumentKey]);
+    fixture.detectChanges();
+    dispatch.mockClear();
+
+    const settings = (fixture.nativeElement as HTMLElement).querySelector(
+      '.jev-settings-popover',
+    ) as HTMLDetailsElement;
+    settings.querySelector('summary')?.click();
+    fixture.detectChanges();
+    const historyBars = settings.querySelector(
+      '#jev-minHistoryBars',
+    ) as HTMLInputElement;
+
+    historyBars.value = '49';
+    historyBars.dispatchEvent(new Event('input', { bubbles: true }));
+    historyBars.dispatchEvent(new Event('change', { bubbles: true }));
+    fixture.detectChanges();
+    expect(component.jevSettings().minHistoryBars).toBe(50);
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain(
+      'Value must be at least 50.',
+    );
+    expect(dispatch).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: '[Equity Scanner] Update JEV Settings' }),
+    );
+
+    historyBars.value = '60';
+    historyBars.dispatchEvent(new Event('input', { bubbles: true }));
+    historyBars.dispatchEvent(new Event('change', { bubbles: true }));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(component.jevSettings().minHistoryBars).toBe(60);
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: '[Equity Scanner] Load Published Rows',
+        instrumentKeys: [rowListing.instrumentKey],
+        jevSettings: { ...DEFAULT_JEV_ELIGIBILITY_SETTINGS, minHistoryBars: 60 },
+      }),
+    );
+
+    store.dispatch(
+      publishRows(baseRow('ABC', { stage2Passed: false, recommendation: 'REJECTED' })),
+    );
+    fixture.detectChanges();
+    expect(component.stageSummary()[2].count).toBe(0);
+
+    historyBars.value = '50';
+    historyBars.dispatchEvent(new Event('input', { bubbles: true }));
+    historyBars.dispatchEvent(new Event('change', { bubbles: true }));
+    fixture.detectChanges();
+    expect(component.jevSettings().minHistoryBars).toBe(50);
+    fixture.destroy();
+  });
+
+  it('updates each JEV rule toggle independently', () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    const settings = (fixture.nativeElement as HTMLElement).querySelector(
+      '.jev-settings-popover',
+    ) as HTMLDetailsElement;
+    settings.querySelector('summary')?.click();
+    fixture.detectChanges();
+
+    for (const control of component.jevRuleControls) {
+      const toggle = settings.querySelector(
+        `[aria-label="Enable ${control.label}"]`,
+      ) as HTMLInputElement;
+      toggle.checked = false;
+      toggle.dispatchEvent(new Event('change', { bubbles: true }));
+      fixture.detectChanges();
+      expect(component.jevSettings()[control.enabledKey]).toBe(false);
+
+      toggle.checked = true;
+      toggle.dispatchEvent(new Event('change', { bubbles: true }));
+      fixture.detectChanges();
+      expect(component.jevSettings()[control.enabledKey]).toBe(true);
+    }
+
     fixture.destroy();
   });
 

@@ -66,7 +66,7 @@ export class EquityScannerEffects {
         if (action.type === actions.clearPublishedRows.type) {
           return EMPTY;
         }
-        return this.api.publishedRows(action.instrumentKeys).pipe(
+        return this.api.publishedRows(action.instrumentKeys, action.jevSettings).pipe(
           map((response) => actions.loadPublishedRowsSuccess({ response })),
           catchError((error) => [
             actions.publishedSnapshotFailure({

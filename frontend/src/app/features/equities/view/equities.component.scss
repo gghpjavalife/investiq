@@ -78,6 +78,7 @@ h2 {
   min-width: min(16rem, 100%);
 }
 input[type='search'],
+input[type='number'],
 select {
   box-sizing: border-box;
   min-width: 0;
@@ -247,9 +248,8 @@ select {
 .jev-settings-popover {
   position: absolute;
   z-index: 3;
-  top: 50%;
+  top: calc(50% - 0.725rem);
   right: 1.1rem;
-  transform: translateY(-50%);
 }
 .jev-settings-popover[open] {
   z-index: 30;
@@ -284,11 +284,96 @@ select {
   filter: drop-shadow(0 0 3px rgb(120 200 255 / 80%));
 }
 .jev-settings-panel {
-  position: absolute;
-  top: calc(100% + 0.45rem);
-  right: 0;
-  width: min(22rem, calc(100vw - 2rem));
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  width: min(44rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
   margin: 0;
+  overflow: auto;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0.8rem 2rem rgb(0 0 0 / 40%);
+}
+.jev-settings-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.65rem;
+}
+.jev-settings-heading p {
+  margin: 0;
+  color: var(--gghp-neutral, #a5afbf);
+  font-size: 0.76rem;
+}
+.jev-settings-close {
+  flex: 0 0 auto;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid rgb(201 162 39 / 45%);
+  border-radius: 0.3rem;
+  background: #0b1220;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.72rem;
+}
+.jev-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+.jev-setting-control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 5.3rem;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+  padding: 0.55rem;
+  border: 1px solid rgb(201 162 39 / 28%);
+}
+.jev-setting-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.15rem 0.35rem;
+  min-width: 0;
+  font-size: 0.72rem;
+}
+.jev-setting-copy strong {
+  overflow-wrap: anywhere;
+}
+.jev-setting-copy small { display: none; }
+.jev-info-icon {
+  display: inline-grid;
+  width: 0.9rem;
+  height: 0.9rem;
+  place-items: center;
+  border: 1px solid #91a2b8;
+  border-radius: 50%;
+  font-size: 0.62rem;
+}
+.jev-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.2rem;
+  font-size: 0.68rem;
+}
+.jev-toggle input {
+  margin: 0;
+  accent-color: #45aaff;
+}
+.jev-setting-control > input[type='number'] {
+  width: 5.3rem;
+  font-size: 0.76rem;
+}
+.jev-history-control {
+  grid-column: 1 / -1;
+  grid-template-columns: minmax(0, 1fr) auto 5.3rem;
+}
+.jev-input-error {
+  grid-column: 1 / -1;
+  color: #ffd9dc;
+  font-size: 0.67rem;
 }
 .results-section {
   padding: 0.75rem;
@@ -390,4 +475,5 @@ select {
     font-size: 0.57rem;
   }
   .jev-settings-popover {right: 0.8rem;}
+  .jev-settings-grid {grid-template-columns: minmax(0, 1fr);}
 }

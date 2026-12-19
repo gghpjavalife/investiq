@@ -16,6 +16,9 @@ import {
   ExploreQuickFilter,
   ExploreUniverse,
   EquityThesisBatchResult,
+  JevNumericSettingKey,
+  JevRuleEnabledKey,
+  JevRuleValueKey,
   PublishedEquityScannerListing,
   PublishedEquityScannerRow,
   ScannerResult,
@@ -25,12 +28,14 @@ import {
   loadPublishedCatalog,
   loadPublishedRows,
   runEquityThesisBatch,
+  updateJevSettings,
 } from '../store/equity-scanner.actions';
 import {
   selectEquityThesisError,
   selectEquityThesisFailures,
   selectEquityThesisLoading,
   selectEquityThesisResults,
+  selectJevSettings,
   selectPublishedCatalog,
   selectPublishedRows,
   selectPublishedRowsBatchId,
@@ -117,6 +122,15 @@ interface Stage4ShortlistRow {
   summary: string;
   result: EquityThesisBatchResult;
   sourceRow: PublishedEquityScannerRow;
+}
+
+interface JevRuleControl {
+  key: JevRuleValueKey;
+  enabledKey: JevRuleEnabledKey;
+  label: string;
+  help: string;
+  step: number;
+  integer: boolean;
 }
 
 const SIGNAL_RANK: Readonly<Record<string, number>> = {
@@ -208,6 +222,7 @@ export class EquitiesComponent implements OnInit {
   private readonly intelligenceApi = inject(IntelligenceApiService);
   private lastRowsRequest = '';
   private lastRowsScope = '';
+  private lastRowsSettingsKey = '';
 
   readonly catalog = this.store.selectSignal(selectPublishedCatalog);
   readonly publishedRows = this.store.selectSignal(selectPublishedRows);
@@ -221,6 +236,76 @@ export class EquitiesComponent implements OnInit {
   readonly thesisLoading = this.store.selectSignal(selectEquityThesisLoading);
   readonly thesisError = this.store.selectSignal(selectEquityThesisError);
   readonly portfolioHoldings = this.store.selectSignal(selectPortfolioHoldings);
+  readonly jevSettings = this.store.selectSignal(selectJevSettings);
+  readonly jevRuleControls: readonly JevRuleControl[] = [
+    {
+      key: 'minLastPrice',
+      enabledKey: 'enableMinLastPrice',
+      label: 'Min price (₹)',
+      help: 'Reject stocks priced below this value.',
+      step: 0.1,
+      integer: false,
+    },
+    {
+      key: 'maxSpreadPct',
+      enabledKey: 'enableMaxSpreadPct',
+      label: 'Max spread (%)',
+      help: 'Reject stocks whose bid/ask spread exceeds this percentage.',
+      step: 0.1,
+      integer: false,
+    },
+    {
+      key: 'minDailyVolume',
+      enabledKey: 'enableMinDailyVolume',
+      label: 'Min daily volume',
+      help: 'Reject stocks with lower daily trading volume.',
+      step: 1,
+      integer: true,
+    },
+    {
+      key: 'minAdxTrend',
+      enabledKey: 'enableMinAdxTrend',
+      label: 'Min ADX trend',
+      help: 'Require at least this ADX value for trend strength.',
+      step: 0.1,
+      integer: false,
+    },
+    {
+      key: 'maxChoppinessIndex',
+      enabledKey: 'enableMaxChoppinessIndex',
+      label: 'Max choppiness',
+      help: 'Reject stocks with a choppiness index above this value.',
+      step: 0.1,
+      integer: false,
+    },
+    {
+      key: 'minPiotroskiScore',
+      enabledKey: 'enableMinPiotroskiScore',
+      label: 'Min Piotroski score',
+      help: 'Require this minimum Piotroski F-score (0–9).',
+      step: 1,
+      integer: true,
+    },
+    {
+      key: 'minAltmanZScore',
+      enabledKey: 'enableMinAltmanZScore',
+      label: 'Min Altman Z-score',
+      help: 'Require this minimum Altman Z-score.',
+      step: 0.1,
+      integer: false,
+    },
+    {
+      key: 'maxPromoterPledgePct',
+      enabledKey: 'enableMaxPromoterPledgePct',
+      label: 'Max pledge (%)',
+      help: 'Reject stocks with promoter pledge above this percentage.',
+      step: 0.1,
+      integer: false,
+    },
+  ];
+  readonly jevInputErrors = signal<Partial<Record<JevNumericSettingKey, string>>>({});
+  readonly jevSettingsDisabled = computed(() => this.thesisLoading());
+  private readonly jevDraftValues = signal<Partial<Record<JevNumericSettingKey, string>>>({});
   readonly thesisByInstrumentKey = computed(
     () =>
       new Map(
@@ -463,23 +548,34 @@ export class EquitiesComponent implements OnInit {
     effect(() => {
       const catalog = this.catalog();
       const keys = this.activeInstrumentKeys();
+      const settings = this.jevSettings();
       if (!catalog || !['AVAILABLE', 'PARTIAL'].includes(catalog.status)) {
         return;
       }
-      const requestKey = `${catalog.batchId ?? ''}:${keys.join(',')}`;
+      const scopeKey = `${catalog.batchId ?? ''}:${keys.join(',')}`;
+      const settingsKey = JSON.stringify(settings);
+      const requestKey = `${scopeKey}:${settingsKey}`;
       if (requestKey === this.lastRowsRequest) {
         return;
       }
-      if (requestKey !== this.lastRowsScope) {
+      const scopeChanged = scopeKey !== this.lastRowsScope;
+      const settingsOnlyChanged =
+        !scopeChanged &&
+        this.lastRowsSettingsKey !== '' &&
+        settingsKey !== this.lastRowsSettingsKey;
+      if (scopeChanged) {
         if (this.lastRowsScope || this.publishedRows().length > 0) {
           this.store.dispatch(clearPublishedRows());
         }
-        this.lastRowsScope = requestKey;
+        this.lastRowsScope = scopeKey;
+        this.selectedRowKeys.set([]);
+      } else if (!settingsOnlyChanged) {
+        this.selectedRowKeys.set([]);
       }
       this.lastRowsRequest = requestKey;
-      this.selectedRowKeys.set([]);
+      this.lastRowsSettingsKey = settingsKey;
       if (keys.length > 0) {
-        this.store.dispatch(loadPublishedRows({ instrumentKeys: keys }));
+        this.store.dispatch(loadPublishedRows({ instrumentKeys: keys, jevSettings: settings }));
       } else {
         this.store.dispatch(clearPublishedRows());
       }
@@ -523,6 +619,77 @@ export class EquitiesComponent implements OnInit {
       }
       return [...next];
     });
+  }
+
+  jevRuleEnabled(control: JevRuleControl): boolean {
+    return this.jevSettings()[control.enabledKey];
+  }
+
+  jevRuleValue(control: JevRuleControl): string {
+    return this.jevDraftValues()[control.key] ?? String(this.jevSettings()[control.key]);
+  }
+
+  jevHistoryValue(): string {
+    return this.jevDraftValues().minHistoryBars ?? String(this.jevSettings().minHistoryBars);
+  }
+
+  onJevRuleToggle(control: JevRuleControl, event: Event): void {
+    const enabled = (event.target as HTMLInputElement).checked;
+    const settings = { ...this.jevSettings() };
+    settings[control.enabledKey] = enabled;
+    this.store.dispatch(updateJevSettings({ settings }));
+  }
+
+  onJevSettingsTrigger(event: MouseEvent): void {
+    if (this.jevSettingsDisabled()) {
+      event.preventDefault();
+    }
+  }
+
+  closeJevSettings(popover: HTMLDetailsElement): void {
+    popover.open = false;
+  }
+
+  onJevValueInput(key: JevNumericSettingKey, event: Event): void {
+    const value = (event.target as HTMLInputElement).value;
+    this.jevDraftValues.update((draft) => ({ ...draft, [key]: value }));
+    this.jevInputErrors.update((errors) => {
+      const { [key]: _removed, ...remaining } = errors;
+      return remaining;
+    });
+  }
+
+  onJevValueChange(
+    key: JevNumericSettingKey,
+    event: Event,
+    integer = key === 'minDailyVolume' || key === 'minPiotroskiScore' || key === 'minHistoryBars',
+  ): void {
+    const input = event.target as HTMLInputElement;
+    const value = input.valueAsNumber;
+    const minimum = key === 'minHistoryBars' ? 50 : 0;
+    const error = !input.value.trim() || !Number.isFinite(value)
+      ? 'Enter a valid number.'
+      : value < minimum
+        ? `Value must be at least ${minimum}.`
+        : integer && !Number.isInteger(value)
+          ? 'Enter a whole number.'
+          : null;
+    if (error) {
+      this.jevInputErrors.update((errors) => ({ ...errors, [key]: error }));
+      return;
+    }
+
+    this.jevDraftValues.update((draft) => {
+      const { [key]: _removed, ...remaining } = draft;
+      return remaining;
+    });
+    this.jevInputErrors.update((errors) => {
+      const { [key]: _removed, ...remaining } = errors;
+      return remaining;
+    });
+    const settings = { ...this.jevSettings() };
+    settings[key] = value;
+    this.store.dispatch(updateJevSettings({ settings }));
   }
 
   isIndividualSelected(instrumentKey: string): boolean {

@@ -8,16 +8,59 @@ import java.util.Locale;
 import java.util.Map;
 
 public final class JevEligibilityPolicy {
-    private static final double MIN_PRICE = 20.0;
-    private static final double MAX_SPREAD_PCT = 0.75;
-    private static final double MIN_DAILY_VOLUME = 50_000.0;
-    private static final double MIN_ADX = 18.0;
-    private static final double MAX_CHOPPINESS = 61.8;
-    private static final double MIN_PIOTROSKI = 4.0;
-    private static final double MIN_ALTMAN_Z = 1.81;
-    private static final double MAX_PROMOTER_PLEDGE = 25.0;
-    private static final int MIN_HISTORY_BARS = 50;
+    private static final double POSITIVE_CHECK_ADX = 18.0;
+    private static final double POSITIVE_CHECK_MAX_CHOPPINESS = 61.8;
     private static final int MIN_POSITIVE_CHECKS = 8;
+
+    public record Settings(
+        boolean enableMinLastPrice,
+        double minLastPrice,
+        boolean enableMaxSpreadPct,
+        double maxSpreadPct,
+        boolean enableMinDailyVolume,
+        double minDailyVolume,
+        boolean enableMinAdxTrend,
+        double minAdxTrend,
+        boolean enableMaxChoppinessIndex,
+        double maxChoppinessIndex,
+        boolean enableMinPiotroskiScore,
+        double minPiotroskiScore,
+        boolean enableMinAltmanZScore,
+        double minAltmanZScore,
+        boolean enableMaxPromoterPledgePct,
+        double maxPromoterPledgePct,
+        int minHistoryBars
+    ) {
+        public Settings {
+            requireNonNegative("minLastPrice", minLastPrice);
+            requireNonNegative("maxSpreadPct", maxSpreadPct);
+            requireNonNegative("minDailyVolume", minDailyVolume);
+            requireInteger("minDailyVolume", minDailyVolume);
+            requireNonNegative("minAdxTrend", minAdxTrend);
+            requireNonNegative("maxChoppinessIndex", maxChoppinessIndex);
+            requireNonNegative("minPiotroskiScore", minPiotroskiScore);
+            requireInteger("minPiotroskiScore", minPiotroskiScore);
+            requireNonNegative("minAltmanZScore", minAltmanZScore);
+            requireNonNegative("maxPromoterPledgePct", maxPromoterPledgePct);
+            if (minHistoryBars < 50) {
+                throw new IllegalArgumentException("At least 50 history bars are required.");
+            }
+        }
+
+        public static Settings defaults() {
+            return new Settings(
+                true, 20.0,
+                true, 0.75,
+                true, 50_000.0,
+                true, 18.0,
+                true, 61.8,
+                true, 4.0,
+                true, 1.81,
+                true, 25.0,
+                50
+            );
+        }
+    }
 
     public record Input(
         Double lastPrice,
@@ -70,38 +113,72 @@ public final class JevEligibilityPolicy {
     }
 
     public static boolean passesCoreGates(Input input, boolean spreadGateSkipped) {
-        if (input == null || !atLeast(input.lastPrice(), MIN_PRICE)) {
+        return passesCoreGates(input, spreadGateSkipped, Settings.defaults());
+    }
+
+    public static boolean passesCoreGates(
+        Input input,
+        boolean spreadGateSkipped,
+        Settings settings
+    ) {
+        Settings configured = settings == null ? Settings.defaults() : settings;
+        if (input == null
+            || !atLeast(input.lastPrice(), 0.0)
+            || input.lastPrice() <= 0) {
             return false;
         }
-        if (!spreadGateSkipped
+        if (configured.enableMinLastPrice() && input.lastPrice() < configured.minLastPrice()) {
+            return false;
+        }
+        if (configured.enableMaxSpreadPct()
+            && !spreadGateSkipped
             && (!isUsableSpread(input.spreadPct())
-                || input.spreadPct() > MAX_SPREAD_PCT)) {
+                || input.spreadPct() > configured.maxSpreadPct())) {
             return false;
         }
-        if (!atLeast(input.volume(), MIN_DAILY_VOLUME)
-            || !atLeast(input.adx(), MIN_ADX)
-            || !atMost(input.choppiness(), MAX_CHOPPINESS)) {
+        if (configured.enableMinDailyVolume()
+            && !atLeast(input.volume(), configured.minDailyVolume())) {
             return false;
         }
-        if (below(input.piotroskiF(), MIN_PIOTROSKI)
-            || below(input.altmanZ(), MIN_ALTMAN_Z)
-            || above(input.promoterPledgePct(), MAX_PROMOTER_PLEDGE)) {
+        if (configured.enableMinAdxTrend()
+            && !atLeast(input.adx(), configured.minAdxTrend())) {
+            return false;
+        }
+        if (configured.enableMaxChoppinessIndex()
+            && !atMost(input.choppiness(), configured.maxChoppinessIndex())) {
+            return false;
+        }
+        if (configured.enableMinPiotroskiScore()
+                && below(input.piotroskiF(), configured.minPiotroskiScore())
+            || configured.enableMinAltmanZScore()
+                && below(input.altmanZ(), configured.minAltmanZScore())
+            || configured.enableMaxPromoterPledgePct()
+                && above(input.promoterPledgePct(), configured.maxPromoterPledgePct())) {
             return false;
         }
         return !Boolean.TRUE.equals(input.locked());
     }
 
     public static Evaluation evaluate(Input input, boolean spreadGateSkipped) {
+        return evaluate(input, spreadGateSkipped, Settings.defaults());
+    }
+
+    public static Evaluation evaluate(
+        Input input,
+        boolean spreadGateSkipped,
+        Settings settings
+    ) {
+        Settings configured = settings == null ? Settings.defaults() : settings;
         Input source = input == null
             ? new Input(null, null, null, null, null, null, null, null,
                 null, "REJECT", false, null, Map.of(), List.of(), List.of())
             : input;
         int positives = positiveIndicatorCount(source.features());
         int score = technicalScore(source.features());
-        boolean passed = passesCoreGates(source, spreadGateSkipped)
+        boolean passed = passesCoreGates(source, spreadGateSkipped, configured)
             && !isReject(source.horizonTag())
             && source.historyBars() != null
-            && source.historyBars() >= MIN_HISTORY_BARS
+            && source.historyBars() >= configured.minHistoryBars()
             && positives >= MIN_POSITIVE_CHECKS;
         String signal = mapSignal(
             positives,
@@ -109,13 +186,19 @@ public final class JevEligibilityPolicy {
             source.horizonTag(),
             passed
         );
-        List<String> rejectReasons = rejectionReasons(source, spreadGateSkipped, passed, positives);
+        List<String> rejectReasons = rejectionReasons(
+            source,
+            spreadGateSkipped,
+            configured,
+            passed,
+            positives
+        );
         return new Evaluation(
             passed,
             positives,
             score,
             signal,
-            gateReason(source, spreadGateSkipped, passed, positives, signal),
+            gateReason(source, spreadGateSkipped, configured, passed, positives, signal),
             rejectReasons
         );
     }
@@ -144,8 +227,9 @@ public final class JevEligibilityPolicy {
                 case "macd_signal", "macd_hist", "vpt", "roc_10" ->
                     value != null && value > 0;
                 case "rsi_14" -> value != null && value >= 50 && value <= 70;
-                case "adx_14" -> value != null && value >= MIN_ADX;
-                case "choppiness_14" -> value != null && value <= MAX_CHOPPINESS;
+                case "adx_14" -> value != null && value >= POSITIVE_CHECK_ADX;
+                case "choppiness_14" ->
+                    value != null && value <= POSITIVE_CHECK_MAX_CHOPPINESS;
                 case "mfi_14" -> value != null && value >= 50;
                 case "rvol_20" -> value != null && value >= 1;
                 case "stoch_k" -> value != null && value >= 20 && value <= 80;
@@ -205,6 +289,7 @@ public final class JevEligibilityPolicy {
     private static List<String> rejectionReasons(
         Input input,
         boolean spreadGateSkipped,
+        Settings settings,
         boolean passed,
         int positives
     ) {
@@ -212,51 +297,64 @@ public final class JevEligibilityPolicy {
             return List.of();
         }
         List<String> reasons = new ArrayList<>();
-        if (input.lastPrice() == null || input.lastPrice() < MIN_PRICE) {
-            reasons.add("Last price below Rs 20");
+        if (input.lastPrice() == null || !Double.isFinite(input.lastPrice())
+            || input.lastPrice() <= 0) {
+            reasons.add("Last price is unavailable or not positive");
+        } else if (settings.enableMinLastPrice() && input.lastPrice() < settings.minLastPrice()) {
+            reasons.add("Last price below Rs " + formatGeneral(settings.minLastPrice()));
         }
-        if (!spreadGateSkipped) {
+        if (settings.enableMaxSpreadPct() && !spreadGateSkipped) {
             if (!isUsableSpread(input.spreadPct())) {
                 reasons.add("Bid-ask spread is unavailable");
-            } else if (input.spreadPct() > MAX_SPREAD_PCT) {
+            } else if (input.spreadPct() > settings.maxSpreadPct()) {
                 reasons.add(String.format(
                     Locale.ROOT,
                     "Bid-ask spread %.2f%% above %.2f%%",
                     input.spreadPct(),
-                    MAX_SPREAD_PCT
+                    settings.maxSpreadPct()
                 ));
             }
         }
-        if (!atLeast(input.volume(), MIN_DAILY_VOLUME)) {
+        if (settings.enableMinDailyVolume()
+            && !atLeast(input.volume(), settings.minDailyVolume())) {
             reasons.add("Daily volume " + (input.volume() == null
                 ? "unavailable"
                 : String.format(Locale.US, "%,.0f", input.volume()))
-                + " below 50,000");
+                + " below " + String.format(Locale.US, "%,.0f", settings.minDailyVolume()));
         }
-        if (!atLeast(input.adx(), MIN_ADX)) {
+        if (settings.enableMinAdxTrend() && !atLeast(input.adx(), settings.minAdxTrend())) {
             reasons.add("ADX " + (input.adx() == null
                 ? "unavailable"
-                : formatGeneral(input.adx())) + " below 18");
+                : formatGeneral(input.adx())) + " below "
+                + formatGeneral(settings.minAdxTrend()));
         }
-        if (!atMost(input.choppiness(), MAX_CHOPPINESS)) {
+        if (settings.enableMaxChoppinessIndex()
+            && !atMost(input.choppiness(), settings.maxChoppinessIndex())) {
             reasons.add("Choppiness " + (input.choppiness() == null
                 ? "unavailable"
-                : formatGeneral(input.choppiness())) + " above 61.8");
+                : formatGeneral(input.choppiness())) + " above "
+                + formatGeneral(settings.maxChoppinessIndex()));
         }
-        if (below(input.piotroskiF(), MIN_PIOTROSKI)) {
-            reasons.add("Piotroski score " + formatGeneral(input.piotroskiF()) + " below 4");
+        if (settings.enableMinPiotroskiScore()
+            && below(input.piotroskiF(), settings.minPiotroskiScore())) {
+            reasons.add("Piotroski score " + formatGeneral(input.piotroskiF()) + " below "
+                + formatGeneral(settings.minPiotroskiScore()));
         }
-        if (below(input.altmanZ(), MIN_ALTMAN_Z)) {
-            reasons.add("Altman Z-score " + formatGeneral(input.altmanZ()) + " below 1.81");
+        if (settings.enableMinAltmanZScore()
+            && below(input.altmanZ(), settings.minAltmanZScore())) {
+            reasons.add("Altman Z-score " + formatGeneral(input.altmanZ()) + " below "
+                + formatGeneral(settings.minAltmanZScore()));
         }
-        if (above(input.promoterPledgePct(), MAX_PROMOTER_PLEDGE)) {
+        if (settings.enableMaxPromoterPledgePct()
+            && above(input.promoterPledgePct(), settings.maxPromoterPledgePct())) {
             reasons.add("Promoter pledge " + formatGeneral(input.promoterPledgePct())
-                + "% above 25%");
+                + "% above " + formatGeneral(settings.maxPromoterPledgePct()) + "%");
         }
-        if (input.historyBars() == null || input.historyBars() < MIN_HISTORY_BARS) {
+        if (input.historyBars() == null || input.historyBars() < settings.minHistoryBars()) {
             reasons.add("History " + (input.historyBars() == null
                 ? "unavailable"
-                : input.historyBars()) + " bars below 50 required");
+                : input.historyBars()) + " bars below " + settings.minHistoryBars()
+                + " required");
         }
         if (Boolean.TRUE.equals(input.locked())) {
             reasons.add("Circuit-locked listing");
@@ -286,6 +384,7 @@ public final class JevEligibilityPolicy {
     private static String gateReason(
         Input input,
         boolean spreadGateSkipped,
+        Settings settings,
         boolean passed,
         int positives,
         String signal
@@ -296,39 +395,59 @@ public final class JevEligibilityPolicy {
         if (positives < MIN_POSITIVE_CHECKS) {
             return "Tech < " + positives + "/22";
         }
-        if (input.lastPrice() == null || input.lastPrice() < MIN_PRICE) {
-            return "Price < \u20B920";
+        if (input.lastPrice() == null || !Double.isFinite(input.lastPrice())
+            || input.lastPrice() <= 0) {
+            return "Price unavailable";
         }
-        if (!spreadGateSkipped) {
+        if (settings.enableMinLastPrice() && input.lastPrice() < settings.minLastPrice()) {
+            return "Price < \u20B9" + formatGeneral(settings.minLastPrice());
+        }
+        if (settings.enableMaxSpreadPct() && !spreadGateSkipped) {
             if (!isUsableSpread(input.spreadPct())) {
                 return "Spread unavailable";
             }
-            if (input.spreadPct() > MAX_SPREAD_PCT) {
-                return String.format(Locale.ROOT, "Wide Spread (%.2f%%)", input.spreadPct());
+            if (input.spreadPct() > settings.maxSpreadPct()) {
+                return String.format(
+                    Locale.ROOT,
+                    "Wide Spread (%.2f%% > %.2f%%)",
+                    input.spreadPct(),
+                    settings.maxSpreadPct()
+                );
             }
         }
-        if (!atLeast(input.volume(), MIN_DAILY_VOLUME)) {
+        if (settings.enableMinDailyVolume()
+            && !atLeast(input.volume(), settings.minDailyVolume())) {
             return "Low Volume";
         }
-        if (below(input.piotroskiF(), MIN_PIOTROSKI)) {
+        if (settings.enableMinPiotroskiScore()
+            && below(input.piotroskiF(), settings.minPiotroskiScore())) {
             return "Weak Fund. (F" + formatGeneral(input.piotroskiF()) + ")";
         }
-        if (below(input.altmanZ(), MIN_ALTMAN_Z)) {
+        if (settings.enableMinAltmanZScore()
+            && below(input.altmanZ(), settings.minAltmanZScore())) {
             return String.format(Locale.ROOT, "Weak Fund. (Z%.1f)", input.altmanZ());
         }
-        if (above(input.promoterPledgePct(), MAX_PROMOTER_PLEDGE)) {
-            return String.format(Locale.ROOT, "High Pledge (%.1f%%)", input.promoterPledgePct());
+        if (settings.enableMaxPromoterPledgePct()
+            && above(input.promoterPledgePct(), settings.maxPromoterPledgePct())) {
+            return String.format(
+                Locale.ROOT,
+                "High Pledge (%.1f%% > %.1f%%)",
+                input.promoterPledgePct(),
+                settings.maxPromoterPledgePct()
+            );
         }
-        if (!atLeast(input.adx(), MIN_ADX)) {
-            return "ADX < 18";
+        if (settings.enableMinAdxTrend()
+            && !atLeast(input.adx(), settings.minAdxTrend())) {
+            return "ADX < " + formatGeneral(settings.minAdxTrend());
         }
-        if (!atMost(input.choppiness(), MAX_CHOPPINESS)) {
+        if (settings.enableMaxChoppinessIndex()
+            && !atMost(input.choppiness(), settings.maxChoppinessIndex())) {
             return "High Chop (" + (input.choppiness() == null
                 ? "\u2014"
                 : String.format(Locale.ROOT, "%.1f", input.choppiness())) + ")";
         }
-        if (input.historyBars() == null || input.historyBars() < MIN_HISTORY_BARS) {
-            return "History < 50 bars";
+        if (input.historyBars() == null || input.historyBars() < settings.minHistoryBars()) {
+            return "History < " + settings.minHistoryBars() + " bars";
         }
         if (Boolean.TRUE.equals(input.locked())) {
             return "Circuit Locked";
@@ -402,6 +521,18 @@ public final class JevEligibilityPolicy {
             return Double.isFinite(parsed) ? parsed : null;
         } catch (NumberFormatException exception) {
             return null;
+        }
+    }
+
+    private static void requireNonNegative(String name, double value) {
+        if (!Double.isFinite(value) || value < 0) {
+            throw new IllegalArgumentException(name + " must be a finite non-negative number.");
+        }
+    }
+
+    private static void requireInteger(String name, double value) {
+        if (value != Math.rint(value)) {
+            throw new IllegalArgumentException(name + " must be a whole number.");
         }
     }
 

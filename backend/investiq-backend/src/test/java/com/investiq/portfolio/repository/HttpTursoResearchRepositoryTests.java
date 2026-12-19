@@ -6,6 +6,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.investiq.equities.service.JevEligibilityPolicy;
 import com.investiq.portfolio.model.HoldingResearchIdentity;
 import com.investiq.portfolio.service.TursoResearchProperties;
 import java.net.http.HttpClient;
@@ -417,7 +418,10 @@ class HttpTursoResearchRepositoryTests {
                 metadata,
                 rowResponse,
                 emptyHistoryResponse,
-                enrichmentResponse
+                enrichmentResponse,
+                metadata,
+                rowResponse,
+                emptyHistoryResponse
             );
         var repository = new HttpTursoResearchRepository(
             new TursoResearchProperties(
@@ -434,6 +438,21 @@ class HttpTursoResearchRepositoryTests {
         var publishedRows = repository.findPublishedEquityScannerRows(
             List.of("nse_eq:abc"),
             activeTokenFingerprint
+        );
+        var recalculatedRows = repository.findPublishedEquityScannerRows(
+            List.of("nse_eq:abc"),
+            activeTokenFingerprint,
+            new JevEligibilityPolicy.Settings(
+                true, 101.0,
+                true, 0.75,
+                true, 50_000.0,
+                true, 18.0,
+                true, 61.8,
+                true, 4.0,
+                true, 1.81,
+                true, 25.0,
+                50
+            )
         );
 
         assertThat(publishedCatalog.status()).isEqualTo("AVAILABLE");
@@ -467,6 +486,9 @@ class HttpTursoResearchRepositoryTests {
             .containsEntry("cache_lookup_status", "STALE")
             .containsEntry("derivatives", Map.of("status", "NOT_FNO"))
             .containsKey("fetched_at");
+        assertThat(recalculatedRows.rows()).hasSize(1);
+        assertThat(recalculatedRows.rows().getFirst().stage2Passed()).isFalse();
+        assertThat(recalculatedRows.rows().getFirst().gateReason()).isEqualTo("Price < \u20B9101");
     }
 
     @Test

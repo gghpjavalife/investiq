@@ -11,6 +11,7 @@ import com.investiq.equities.pipeline.ScannerPipelineService;
 import com.investiq.equities.model.ScannerFilters;
 import com.investiq.equities.model.ScannerResult;
 import com.investiq.equities.model.ScannerRow;
+import com.investiq.equities.service.JevEligibilityPolicy;
 import com.investiq.equities.service.EquityScannerService;
 import com.investiq.portfolio.model.PublishedEquityScannerCatalog;
 import com.investiq.portfolio.model.PublishedEquityScannerRows;
@@ -60,7 +61,13 @@ public class EquityScannerController {
             BrokerId.UPSTOX
         ).orElse(null);
         return ApiResponse.success(
-            pipelineService.publishedRows(request.instrumentKeys(), activeTokenFingerprint)
+            pipelineService.publishedRows(
+                request.instrumentKeys(),
+                activeTokenFingerprint,
+                request.jevSettings() == null
+                    ? JevEligibilityPolicy.Settings.defaults()
+                    : request.jevSettings().toPolicySettings()
+            )
         );
     }
 

@@ -6,6 +6,7 @@ import {
   PublishedEquityScannerCatalog,
   PublishedEquityScannerRow,
   PublishedEquityScannerRowsResponse,
+  JevEligibilitySettings,
   ScannerFilters,
   ScannerPipelineResponse,
   ScannerResult,
@@ -29,11 +30,14 @@ export class EquityScannerApiService {
       .pipe(map((response) => response.data));
   }
 
-  publishedRows(instrumentKeys: string[]): Observable<PublishedEquityScannerRowsResponse> {
+  publishedRows(
+    instrumentKeys: string[],
+    jevSettings: JevEligibilitySettings,
+  ): Observable<PublishedEquityScannerRowsResponse> {
     return this.http
       .post<ApiEnvelope<PublishedEquityScannerRowsResponse>>(
         `${environment.apiUrl}/api/v1/equities/scanner/snapshot/rows`,
-        { instrumentKeys },
+        { instrumentKeys, jevSettings },
       )
       .pipe(map((response) => response.data));
   }
