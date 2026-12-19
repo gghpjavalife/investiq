@@ -49,7 +49,7 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
 
   const connectButton = page.getByRole('button', { name: /Connect with Upstox/ });
   await expect(connectButton).toBeEnabled();
-  await expect(page.getByText('Continue to Upstox secure sign-in.')).toBeVisible();
+  await expect(page.getByText('Connect securely with Upstox.')).toBeVisible();
 
   await page.getByRole('button', { name: 'Connect with Upstox' }).click();
   await expect(page).toHaveURL(/127\.0\.0\.1:\d+\/authorize\?/);
@@ -84,13 +84,38 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
   const syncCountBeforeReload = syncRequests.length;
   expect(syncCountBeforeReload).toBeGreaterThan(0);
   await page.goto('/dashboard');
-  await page.getByRole('combobox', { name: 'Select a broker' }).selectOption({
-    label: 'Upstox'
-  });
   await expect(page.locator('.connection-status[data-status="connected"]'))
     .toContainText('Upstox connected');
   await expect(page.locator('.holdings-table tbody')).toContainText('E2E');
   await expect.poll(() => syncRequests.length).toBe(syncCountBeforeReload);
+  const navLayout = await page.locator('.primary-navigation a').first()
+    .evaluate(anchor => {
+      const icon = anchor.querySelector('svg')?.getBoundingClientRect();
+      const label = anchor.querySelector('.mdc-button__label > span')?.getBoundingClientRect();
+      return {
+        display: getComputedStyle(anchor).display,
+        inline: Boolean(icon && label && icon.right <= label.left),
+        aligned: Boolean(icon && label
+          && Math.abs((icon.top + icon.bottom) / 2 - (label.top + label.bottom) / 2) <= 1)
+      };
+    });
+  expect(navLayout.display).toMatch(/flex/);
+  expect(navLayout.inline).toBe(true);
+  expect(navLayout.aligned).toBe(true);
+  const settingsLayout = await page.getByRole('link', { name: 'User settings' })
+    .evaluate(anchor => {
+      const icon = anchor.querySelector('svg')?.getBoundingClientRect();
+      const label = anchor.querySelector('.mdc-button__label > span')?.getBoundingClientRect();
+      return {
+        display: getComputedStyle(anchor).display,
+        inline: Boolean(icon && label && icon.right <= label.left),
+        aligned: Boolean(icon && label
+          && Math.abs((icon.top + icon.bottom) / 2 - (label.top + label.bottom) / 2) <= 1)
+      };
+    });
+  expect(settingsLayout.display).toMatch(/flex/);
+  expect(settingsLayout.inline).toBe(true);
+  expect(settingsLayout.aligned).toBe(true);
   await expect(page.locator('.exchange-badge')).toHaveText('NSE');
   await expect(page.locator('.holdings-table thead tr:first-child th')).toHaveCount(17);
   const tickerLayout = await page.locator('.ticker-cell .ticker-content').first()
@@ -138,6 +163,14 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
   expect(desktopPageWidth.documentWidth).toBeLessThanOrEqual(desktopPageWidth.viewportWidth);
   await page.setViewportSize({ width: 390, height: 844 });
   await expectThesisButtonAlignment();
+  const brokerControls = await page.locator('.broker-status-grid').evaluate(element => ({
+    display: getComputedStyle(element).display,
+    flexWrap: getComputedStyle(element).flexWrap,
+    width: element.getBoundingClientRect().width
+  }));
+  expect(brokerControls.display).toBe('flex');
+  expect(brokerControls.flexWrap).toBe('wrap');
+  expect(brokerControls.width).toBeLessThanOrEqual(390);
   const mobileTableLayout = await page.evaluate(() => {
     const table = document.querySelector('.table-container');
     return {

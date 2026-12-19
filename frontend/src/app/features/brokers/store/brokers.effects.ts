@@ -1,14 +1,15 @@
 import { Injectable, inject } from '@angular/core';
 import { Actions, createEffect, ofType } from '@ngrx/effects';
-import { Store } from '@ngrx/store';
+import { Action, Store } from '@ngrx/store';
 import {
   EMPTY,
   catchError,
   concatMap,
-  exhaustMap,
+  finalize,
   filter,
   firstValueFrom,
   from,
+  ignoreElements,
   map,
   mergeMap,
   of,
@@ -23,7 +24,11 @@ import { Holding, PortfolioResponse } from '../../portfolio/model/portfolio.mode
 import { PortfolioApiService } from '../../portfolio/service/portfolio-api.service';
 import { PortfolioStorageService } from '../../portfolio/service/portfolio-storage.service';
 import * as portfolioActions from '../../portfolio/store/portfolio.actions';
-import { selectBrokerSyncResults } from './brokers.selectors';
+import {
+  selectBrokers,
+  selectBrokerSyncResults,
+  selectSelectedBrokerId
+} from './brokers.selectors';
 import { BrokersApiService } from '../service/brokers-api.service';
 import {
   BrokerId,
@@ -48,6 +53,7 @@ export class BrokersEffects {
   private readonly portfolioStorage = inject(PortfolioStorageService);
   private readonly authentication = inject(AUTHENTICATION);
   private readonly store = inject(Store);
+  private readonly activeSyncs = new Set<string>();
 
   readonly load$ = createEffect(() =>
     this.actions$.pipe(
@@ -115,18 +121,66 @@ export class BrokersEffects {
       concatMap(({ broker }) => from(
         this.portfolioStorage.clearBrokerSyncPointer(broker)
       ).pipe(
-        map(() => portfolioActions.clearPortfolio()),
+        switchMap(() => this.store.select(selectSelectedBrokerId).pipe(
+          take(1),
+          switchMap(selectedBrokerId => selectedBrokerId === broker
+            ? of(portfolioActions.clearPortfolio())
+            : EMPTY)
+        )),
         catchError(() => of(actions.brokersFailure({
           message: 'The disconnected broker snapshot pointer could not be cleared.'
-        }), portfolioActions.clearPortfolio()))
+        })))
       ))
+    )
+  );
+
+  readonly persistSelectedBroker$ = createEffect(() =>
+    this.actions$.pipe(
+      ofType(actions.setSelectedBroker),
+      concatMap(({ broker }) => from(
+        this.portfolioStorage.saveLastSelectedBroker(broker)
+      ).pipe(
+        ignoreElements(),
+        catchError(() => of(actions.brokersFailure({
+          message: 'The selected broker could not be saved for next time.'
+        })))
+      ))
+    )
+  );
+
+  readonly resolveSelectedBroker$ = createEffect(() =>
+    this.actions$.pipe(
+      ofType(actions.loadBrokersSuccess, actions.disconnectBrokerSuccess),
+      concatMap(() => {
+        const brokers = this.store.selectSignal(selectBrokers)();
+        const currentSelection = this.store.selectSignal(selectSelectedBrokerId)();
+        return from(this.portfolioStorage.loadLastSelectedBroker()).pipe(
+          map(savedSelection => {
+            const connected = brokers.filter(broker =>
+              broker.connectionStatus === 'CONNECTED'
+            );
+            const selected = connected.find(broker =>
+              broker.id === currentSelection
+            ) ?? connected.find(broker => broker.id === savedSelection)
+              ?? connected[0]
+              ?? brokers.find(broker => broker.id === currentSelection)
+              ?? brokers.find(broker => broker.id === savedSelection)
+              ?? brokers[0]
+              ?? null;
+            return actions.setSelectedBroker({ broker: selected?.id ?? null });
+          }),
+          catchError(() => of(actions.brokersFailure({
+            message: 'Saved broker selection could not be restored.'
+          })))
+        );
+      })
     )
   );
 
   readonly sync$ = createEffect(() =>
     this.actions$.pipe(
       ofType(actions.syncBroker),
-      exhaustMap(({ broker }) => {
+      mergeMap(({ broker }) => {
         const scopeKey = this.currentScopeKey();
         const attemptedAt = new Date().toISOString();
         if (scopeKey === null) {
@@ -137,23 +191,43 @@ export class BrokersEffects {
             nextAutoRefreshAt: this.afterSeconds(attemptedAt, 60)
           }));
         }
+        const operationKey = `${scopeKey}:${broker}`;
+        if (this.activeSyncs.has(operationKey)) {
+          return EMPTY;
+        }
+        this.activeSyncs.add(operationKey);
 
         return this.api.sync(broker).pipe(
           switchMap(result => from(this.mergeResult(result, scopeKey)).pipe(
             switchMap(merged => {
-              if (!this.isCurrentScope(scopeKey)) {
+              if (!this.isCurrentScope(scopeKey) || result.broker !== broker) {
                 return EMPTY;
               }
-              return from(this.portfolioStorage.saveBrokerSyncSnapshot(merged.result)).pipe(
-                switchMap(() => this.isCurrentScope(scopeKey)
-                  ? from([
-                      actions.syncBrokerSuccess({ result: merged.result }),
-                      portfolioActions.brokerSnapshotLoaded({
-                        holdings: merged.holdings,
-                        portfolio: merged.result.portfolio
-                      })
-                    ])
-                  : EMPTY)
+              const savePromise = this.portfolioStorage
+                .saveBrokerSyncSnapshot(merged.result)
+                .then(async () => {
+                  if (this.isCurrentScope(scopeKey) && this.isBrokerDisconnected(broker)) {
+                    await this.portfolioStorage.clearBrokerSyncPointer(broker);
+                    return false;
+                  }
+                  return this.isCurrentScope(scopeKey);
+                });
+              return from(savePromise).pipe(
+                switchMap(saved => {
+                  if (!saved) {
+                    return EMPTY;
+                  }
+                  const outputs: Action[] = [
+                    actions.syncBrokerSuccess({ result: merged.result })
+                  ];
+                  if (this.isSelectedBroker(broker)) {
+                    outputs.push(portfolioActions.brokerSnapshotLoaded({
+                      holdings: merged.holdings,
+                      portfolio: merged.result.portfolio
+                    }));
+                  }
+                  return from(outputs);
+                })
               );
             })
           )),
@@ -183,7 +257,8 @@ export class BrokersEffects {
               })))
             );
           }),
-          takeUntil(this.cancelSyncForScopeOrConnection(broker))
+          takeUntil(this.cancelSyncForScopeOrConnection(broker)),
+          finalize(() => this.activeSyncs.delete(operationKey))
         );
       })
     )
@@ -191,51 +266,69 @@ export class BrokersEffects {
 
   readonly restoreSyncSnapshot$ = createEffect(() =>
     this.actions$.pipe(
-      ofType(actions.loadBrokersSuccess),
-      exhaustMap(({ brokers }) => {
-        const connected = brokers.find(broker =>
-          broker.connectionStatus === 'CONNECTED'
-        );
+      ofType(actions.setSelectedBroker),
+      switchMap(({ broker }) => {
         const scopeKey = this.currentScopeKey();
-        if (!connected || scopeKey === null) {
-          return EMPTY;
+        if (!broker || scopeKey === null) {
+          return of(portfolioActions.clearPortfolio());
         }
-        return from(this.portfolioStorage.loadBrokerSyncSnapshot(connected.id)).pipe(
-          mergeMap(async stored => {
-            if (!this.isCurrentScope(scopeKey)) {
-              return [];
+        return from(Promise.all([
+          this.portfolioStorage.loadBrokerSyncSnapshot(broker),
+          firstValueFrom(this.store.select(selectBrokerSyncResults).pipe(take(1))),
+          firstValueFrom(this.store.select(selectBrokers).pipe(take(1))),
+          firstValueFrom(this.store.select(selectSelectedBrokerId).pipe(take(1)))
+        ])).pipe(
+          switchMap(([stored, currentResults, brokers, selectedBrokerId]) => {
+            if (!this.isCurrentScope(scopeKey) || selectedBrokerId !== broker) {
+              return EMPTY;
             }
-            const currentResults = await firstValueFrom(
-              this.store.select(selectBrokerSyncResults).pipe(take(1))
-            );
-            if (!stored && currentResults[connected.id]) {
-              return [];
+            if (brokers.find(item => item.id === broker)?.connectionStatus !== 'CONNECTED') {
+              return of(portfolioActions.clearPortfolio());
             }
-            const result = stored
-              ? this.restoreResult(stored.snapshot, stored.metadata)
+
+            const currentResult = currentResults[broker] ?? null;
+            const storedIdentifier = stored?.metadata.accountIdentity?.identifier;
+            const hasMatchingStoredSnapshot = Boolean(stored?.snapshot)
+              && (!storedIdentifier
+                || stored?.snapshot?.accountIdentity?.identifier === storedIdentifier);
+            const storedResult = stored
+              ? this.restoreResult(
+                  hasMatchingStoredSnapshot ? stored.snapshot : null,
+                  stored.metadata
+                )
               : null;
-            const restored = result
-              ? [
-                  portfolioActions.clearPortfolio(),
-                  actions.restoreBrokerSyncSnapshot({ result }),
-                  portfolioActions.brokerSnapshotLoaded({
-                    holdings: this.toHoldings(result.portfolio),
-                    portfolio: result.portfolio
-                  })
-                ]
-              : [
-                  portfolioActions.clearPortfolio(),
-                  ...(scopeKey === 'local'
-                    ? [actions.syncBroker({ broker: connected.id })]
-                    : [])
-                ];
-            return restored;
+            const currentMatchesStoredIdentity = !storedIdentifier
+              || currentResult?.accountIdentity?.identifier === storedIdentifier;
+            const result = hasMatchingStoredSnapshot
+              ? storedResult
+              : currentMatchesStoredIdentity
+                ? currentResult ?? storedResult
+                : storedResult;
+            const refreshAt = result ? Date.parse(result.nextAutoRefreshAt) : Number.NaN;
+            const needsRefresh = !result
+              || !Number.isFinite(refreshAt)
+              || refreshAt <= Date.now();
+            const outputs: Action[] = [portfolioActions.clearPortfolio()];
+            if (result) {
+              if (storedResult && hasMatchingStoredSnapshot) {
+                outputs.push(actions.restoreBrokerSyncSnapshot({ result }));
+              }
+              outputs.push(portfolioActions.brokerSnapshotLoaded({
+                holdings: this.toHoldings(result.portfolio),
+                portfolio: result.portfolio
+              }));
+            }
+            if (needsRefresh) {
+              outputs.push(actions.syncBroker({ broker }));
+            }
+            return from(outputs);
           }),
-          mergeMap(restored => from(restored)),
           catchError(() => of(actions.brokersFailure({
             message: 'Saved broker sync status could not be restored.'
           }))),
-          takeUntil(this.actions$.pipe(ofType(clearAuthenticationScopedState)))
+          takeUntil(this.actions$.pipe(
+            ofType(clearAuthenticationScopedState, actions.setSelectedBroker)
+          ))
         );
       })
     )
@@ -630,6 +723,18 @@ export class BrokersEffects {
 
   private isCurrentScope(expected: string): boolean {
     return this.currentScopeKey() === expected;
+  }
+
+  private isSelectedBroker(broker: BrokerId): boolean {
+    const selected = this.store.selectSignal(selectSelectedBrokerId)();
+    return selected === null || selected === broker;
+  }
+
+  private isBrokerDisconnected(broker: BrokerId): boolean {
+    const descriptor = this.store.selectSignal(selectBrokers)().find(
+      item => item.id === broker
+    );
+    return descriptor !== undefined && descriptor.connectionStatus !== 'CONNECTED';
   }
 
   private cancelSyncForScopeOrConnection(broker: BrokerId) {

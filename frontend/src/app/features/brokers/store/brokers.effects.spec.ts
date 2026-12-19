@@ -18,10 +18,17 @@ import {
 } from '../../portfolio/store/portfolio.selectors';
 import { portfolioReducer } from '../../portfolio/store/portfolio.reducer';
 import { BrokersApiService } from '../service/brokers-api.service';
-import { BrokerSyncFeed, BrokerSyncFeedDiagnostic, BrokerSyncResponse } from '../model/broker.models';
+import {
+  BrokerDescriptor,
+  BrokerId,
+  BrokerSyncFeed,
+  BrokerSyncFeedDiagnostic,
+  BrokerSyncResponse
+} from '../model/broker.models';
 import { brokersReducer } from './brokers.reducer';
 import { BrokersEffects } from './brokers.effects';
 import {
+  selectSelectedBrokerId,
   selectBrokerSyncErrors,
   selectBrokerSyncResults
 } from './brokers.selectors';
@@ -29,6 +36,7 @@ import {
   disconnectBroker,
   loadBrokersSuccess,
   setBrokerAutoRefreshEnabled,
+  setSelectedBroker,
   syncBroker,
   syncBrokerSuccess
 } from './brokers.actions';
@@ -84,6 +92,8 @@ describe('BrokersEffects sync', () => {
   let storage: {
     loadBrokerSyncSnapshot: ReturnType<typeof vi.fn>;
     loadBrokerSyncSnapshotForIdentity: ReturnType<typeof vi.fn>;
+    loadLastSelectedBroker: ReturnType<typeof vi.fn>;
+    saveLastSelectedBroker: ReturnType<typeof vi.fn>;
     saveBrokerSyncSnapshot: ReturnType<typeof vi.fn>;
     clearBrokerSyncPointer: ReturnType<typeof vi.fn>;
   };
@@ -99,6 +109,8 @@ describe('BrokersEffects sync', () => {
     storage = {
       loadBrokerSyncSnapshot: vi.fn().mockResolvedValue(undefined),
       loadBrokerSyncSnapshotForIdentity: vi.fn().mockResolvedValue(undefined),
+      loadLastSelectedBroker: vi.fn().mockResolvedValue(null),
+      saveLastSelectedBroker: vi.fn().mockResolvedValue(undefined),
       saveBrokerSyncSnapshot: vi.fn().mockResolvedValue(undefined),
       clearBrokerSyncPointer: vi.fn().mockResolvedValue(undefined)
     };
@@ -126,6 +138,7 @@ describe('BrokersEffects sync', () => {
     });
     api.sync.mockReturnValue(of(result));
     const store = TestBed.inject(Store);
+    store.dispatch(setSelectedBroker({ broker: 'UPSTOX' }));
     store.dispatch(syncBroker({ broker: 'UPSTOX' }));
 
     await vi.waitFor(() => {
@@ -165,19 +178,101 @@ describe('BrokersEffects sync', () => {
     });
   });
 
-  it('does not overlap manual and automatic sync requests', async () => {
+  it('restores a fresh snapshot for the last selected connected broker without syncing', async () => {
+    const result = syncResult({
+      broker: 'ZERODHA',
+      nextAutoRefreshAt: new Date(Date.now() + 60_000).toISOString()
+    });
+    storage.loadLastSelectedBroker.mockResolvedValue('ZERODHA');
+    storage.loadBrokerSyncSnapshot.mockResolvedValue({
+      metadata: metadata(result),
+      snapshot: result
+    });
+    const store = TestBed.inject(Store);
+    store.dispatch(loadBrokersSuccess({
+      brokers: [
+        brokerDescriptor('UPSTOX'),
+        brokerDescriptor('ZERODHA'),
+        brokerDescriptor('DHAN', 'DISCONNECTED')
+      ]
+    }));
+
+    await vi.waitFor(() => {
+      expect(store.selectSignal(selectSelectedBrokerId)()).toBe('ZERODHA');
+      expect(store.selectSignal(selectCalculatedHoldings)()).toEqual([holding]);
+    });
+
+    expect(api.sync).not.toHaveBeenCalled();
+    expect(storage.saveLastSelectedBroker).toHaveBeenCalledWith('ZERODHA');
+  });
+
+  it('does not restore a saved disconnected broker when connected brokers exist', async () => {
+    storage.loadLastSelectedBroker.mockResolvedValue('DHAN');
+    const store = TestBed.inject(Store);
+    store.dispatch(loadBrokersSuccess({
+      brokers: [
+        brokerDescriptor('UPSTOX'),
+        brokerDescriptor('ZERODHA'),
+        brokerDescriptor('DHAN', 'DISCONNECTED')
+      ]
+    }));
+
+    await vi.waitFor(() => {
+      expect(store.selectSignal(selectSelectedBrokerId)()).toBe('UPSTOX');
+    });
+    expect(storage.saveLastSelectedBroker).toHaveBeenCalledWith('UPSTOX');
+  });
+
+  it('restores stale data immediately and starts one refresh', async () => {
+    const stale = syncResult({
+      nextAutoRefreshAt: '2020-01-01T00:00:00.000Z'
+    });
     const response = new Subject<BrokerSyncResponse>();
     api.sync.mockReturnValue(response);
+    storage.loadBrokerSyncSnapshot.mockResolvedValue({
+      metadata: metadata(stale),
+      snapshot: stale
+    });
     const store = TestBed.inject(Store);
+    store.dispatch(loadBrokersSuccess({
+      brokers: [brokerDescriptor('UPSTOX')]
+    }));
 
-    store.dispatch(syncBroker({ broker: 'UPSTOX' }));
-    store.dispatch(syncBroker({ broker: 'UPSTOX' }));
-    expect(api.sync).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(api.sync).toHaveBeenCalledTimes(1);
+      expect(store.selectSignal(selectCalculatedHoldings)()).toEqual([holding]);
+    });
 
     response.next(syncResult());
     response.complete();
     await vi.waitFor(() => {
       expect(store.selectSignal(selectBrokerSyncResults)().UPSTOX).toBeDefined();
+    });
+  });
+
+  it('deduplicates requests per broker without blocking other brokers', async () => {
+    const upstoxResponse = new Subject<BrokerSyncResponse>();
+    const zerodhaResponse = new Subject<BrokerSyncResponse>();
+    api.sync.mockImplementation((broker: BrokerId) =>
+      broker === 'UPSTOX' ? upstoxResponse : zerodhaResponse
+    );
+    const store = TestBed.inject(Store);
+
+    store.dispatch(syncBroker({ broker: 'UPSTOX' }));
+    store.dispatch(syncBroker({ broker: 'UPSTOX' }));
+    store.dispatch(syncBroker({ broker: 'ZERODHA' }));
+    store.dispatch(syncBroker({ broker: 'ZERODHA' }));
+    expect(api.sync).toHaveBeenCalledTimes(2);
+    expect(api.sync).toHaveBeenNthCalledWith(1, 'UPSTOX');
+    expect(api.sync).toHaveBeenNthCalledWith(2, 'ZERODHA');
+
+    zerodhaResponse.next(syncResult({ broker: 'ZERODHA' }));
+    zerodhaResponse.complete();
+    upstoxResponse.next(syncResult());
+    upstoxResponse.complete();
+    await vi.waitFor(() => {
+      expect(store.selectSignal(selectBrokerSyncResults)().UPSTOX).toBeDefined();
+      expect(store.selectSignal(selectBrokerSyncResults)().ZERODHA).toBeDefined();
     });
   });
 
@@ -722,6 +817,51 @@ describe('BrokersEffects sync', () => {
     expect(store.selectSignal(selectBrokerSyncResults)().UPSTOX).toBeUndefined();
   });
 
+  it('does not publish a broker response into the portfolio after switching selection', async () => {
+    const response = new Subject<BrokerSyncResponse>();
+    api.sync.mockReturnValue(response);
+    const store = TestBed.inject(Store);
+    store.dispatch(setSelectedBroker({ broker: 'UPSTOX' }));
+    store.dispatch(syncBroker({ broker: 'UPSTOX' }));
+    store.dispatch(setSelectedBroker({ broker: 'ZERODHA' }));
+    await vi.waitFor(() => {
+      expect(store.selectSignal(selectCalculatedHoldings)()).toEqual([]);
+    });
+    response.next(syncResult());
+    response.complete();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(store.selectSignal(selectCalculatedHoldings)()).toEqual([]);
+  });
+
+  it('ignores a late refresh response after its broker is disconnected', async () => {
+    const response = new Subject<BrokerSyncResponse>();
+    api.sync.mockReturnValue(response);
+    api.disconnect.mockReturnValue(of({
+      broker: 'UPSTOX',
+      status: 'DISCONNECTED',
+      message: 'Disconnected.'
+    }));
+    const store = TestBed.inject(Store);
+    store.dispatch(loadBrokersSuccess({
+      brokers: [brokerDescriptor('UPSTOX')]
+    }));
+    await vi.waitFor(() => {
+      expect(store.selectSignal(selectSelectedBrokerId)()).toBe('UPSTOX');
+    });
+    store.dispatch(syncBroker({ broker: 'UPSTOX' }));
+    store.dispatch(disconnectBroker({ broker: 'UPSTOX' }));
+    response.next(syncResult());
+    response.complete();
+
+    await vi.waitFor(() => {
+      expect(store.selectSignal(selectSelectedBrokerId)()).not.toBe('UPSTOX');
+    });
+    expect(storage.saveBrokerSyncSnapshot).not.toHaveBeenCalled();
+    expect(store.selectSignal(selectBrokerSyncResults)().UPSTOX).toBeUndefined();
+  });
+
   it('records a request-level 423 backoff while preserving last-good data', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-14T05:00:00Z'));
@@ -869,6 +1009,7 @@ describe('BrokersEffects sync', () => {
     }));
     storage.clearBrokerSyncPointer.mockRejectedValue(new Error('IndexedDB unavailable.'));
     const store = TestBed.inject(Store);
+    store.dispatch(setSelectedBroker({ broker: 'UPSTOX' }));
     store.dispatch(brokerSnapshotLoaded({
       holdings: [holding],
       portfolio
@@ -883,7 +1024,9 @@ describe('BrokersEffects sync', () => {
   });
 
   it('restores persisted per-account holdings and sync metadata when connected', async () => {
-    const result = syncResult();
+    const result = syncResult({
+      nextAutoRefreshAt: new Date(Date.now() + 60_000).toISOString()
+    });
     storage.loadBrokerSyncSnapshot.mockResolvedValue({
       metadata: metadata(result),
       snapshot: result
@@ -981,5 +1124,33 @@ function metadata(result: BrokerSyncResponse): StoredBrokerSyncSnapshot['metadat
     nextAutoRefreshAt: result.nextAutoRefreshAt,
     feedDiagnostics: result.feedDiagnostics,
     syncError: result.syncError
+  };
+}
+
+function brokerDescriptor(
+  id: BrokerId,
+  connectionStatus: BrokerDescriptor['connectionStatus'] = 'CONNECTED'
+): BrokerDescriptor {
+  const details: Record<BrokerId, {
+    displayName: string;
+    authMethod: BrokerDescriptor['authMethod'];
+  }> = {
+    UPSTOX: { displayName: 'Upstox', authMethod: 'UPSTOX_OAUTH2' },
+    ZERODHA: { displayName: 'Zerodha', authMethod: 'ZERODHA_REQUEST_TOKEN' },
+    ANGEL_ONE: { displayName: 'Angel One', authMethod: 'ANGEL_ONE_CREDENTIAL_TOTP' },
+    DHAN: { displayName: 'Dhan', authMethod: 'DHAN_CONSENT' },
+    CUSTOM: { displayName: 'Custom', authMethod: 'CUSTOM_OPERATOR_CONFIG' }
+  };
+  return {
+    id,
+    ...details[id],
+    capabilities: ['ACCOUNT', 'HOLDINGS', 'POSITIONS'],
+    connectionStatus,
+    connectionMessage: connectionStatus === 'CONNECTED'
+      ? 'Broker is connected.'
+      : 'Broker is disconnected.',
+    configurationSaved: true,
+    credentialStorageAvailable: true,
+    authorizationAvailable: true
   };
 }

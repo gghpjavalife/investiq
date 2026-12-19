@@ -64,13 +64,33 @@ export class PortfolioStorageService {
     );
   }
 
+  loadLastSelectedBroker(): Promise<BrokerId | null> {
+    return this.store.get<BrokerId>(this.storeName, 'broker-selection:last')
+      .then(broker => broker ?? null);
+  }
+
+  async saveLastSelectedBroker(broker: BrokerId | null): Promise<void> {
+    const key = 'broker-selection:last';
+    if (broker === null) {
+      await this.store.delete(this.storeName, key);
+      return;
+    }
+    await this.store.put(this.storeName, broker, key);
+  }
+
   async saveBrokerSyncSnapshot(result: BrokerSyncResponse): Promise<void> {
     const accountIdentifier = result.accountIdentity?.identifier?.trim();
     const snapshotKey = accountIdentifier
       ? this.snapshotKey(result.broker, accountIdentifier)
       : null;
     if (snapshotKey) {
-      await this.store.put(this.storeName, result, snapshotKey);
+      const previous = await this.store.get<BrokerSyncResponse>(
+        this.storeName,
+        snapshotKey
+      );
+      if (!previous || !sameBrokerData(previous, result)) {
+        await this.store.put(this.storeName, result, snapshotKey);
+      }
     }
     const {
       broker,
@@ -112,4 +132,25 @@ export class PortfolioStorageService {
   private snapshotKey(broker: BrokerId, accountIdentifier: string): string {
     return `broker-sync:${broker}:${encodeURIComponent(accountIdentifier)}`;
   }
+}
+
+function sameBrokerData(
+  left: BrokerSyncResponse,
+  right: BrokerSyncResponse
+): boolean {
+  return JSON.stringify([
+    left.accountIdentity,
+    left.availableCash,
+    left.holdings,
+    left.positions,
+    left.mutualFunds,
+    left.portfolio
+  ]) === JSON.stringify([
+    right.accountIdentity,
+    right.availableCash,
+    right.holdings,
+    right.positions,
+    right.mutualFunds,
+    right.portfolio
+  ]);
 }

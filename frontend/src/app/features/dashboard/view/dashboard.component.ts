@@ -22,6 +22,7 @@ import {
   disconnectBroker,
   initiateBrokerConnection,
   loadBrokers,
+  setSelectedBroker,
   setBrokerAutoRefreshEnabled,
   syncBroker
 } from '../../brokers/store/brokers.actions';
@@ -32,7 +33,8 @@ import {
   selectBrokersError,
   selectBrokersLoading,
   selectBrokerSyncErrors,
-  selectBrokerSyncResults
+  selectBrokerSyncResults,
+  selectSelectedBrokerId
 } from '../../brokers/store/brokers.selectors';
 import {
   BROKER_CONFIGURATION_DEFINITIONS,
@@ -378,6 +380,9 @@ export class DashboardComponent implements OnInit {
   readonly brokerSyncResults = this.store.selectSignal(selectBrokerSyncResults);
   readonly brokerSyncErrors = this.store.selectSignal(selectBrokerSyncErrors);
   readonly autoRefreshEnabled = this.store.selectSignal(selectBrokerAutoRefreshEnabled);
+  readonly connectedBrokers = computed(() => this.brokers().filter(
+    broker => broker.connectionStatus === 'CONNECTED'
+  ));
   readonly summary = this.store.selectSignal(selectPortfolioSummary);
   readonly holdings = this.store.selectSignal(selectCalculatedHoldings);
   readonly portfolioTotalValue = computed(() => {
@@ -388,7 +393,7 @@ export class DashboardComponent implements OnInit {
   });
   readonly loading = this.store.selectSignal(selectPortfolioLoading);
   readonly error = this.store.selectSignal(selectPortfolioError);
-  readonly selectedBrokerId = signal<BrokerId | null>(null);
+  readonly selectedBrokerId = this.store.selectSignal(selectSelectedBrokerId);
   readonly brokerStorageConsent = signal(false);
   readonly brokerConsentLoading = signal(false);
   readonly brokerConsentError = signal<string | null>(null);
@@ -420,7 +425,10 @@ export class DashboardComponent implements OnInit {
   ];
   readonly selectedBroker = computed(() => {
     const brokers = this.brokers();
-    return brokers.find(broker => broker.id === this.selectedBrokerId())
+    const selected = brokers.find(broker => broker.id === this.selectedBrokerId());
+    return (selected?.connectionStatus === 'CONNECTED' ? selected : null)
+      ?? brokers.find(broker => broker.connectionStatus === 'CONNECTED')
+      ?? selected
       ?? brokers[0]
       ?? null;
   });
@@ -789,7 +797,7 @@ export class DashboardComponent implements OnInit {
       callbackBroker
       && ['UPSTOX', 'ZERODHA', 'ANGEL_ONE', 'DHAN', 'CUSTOM'].includes(callbackBroker)
     ) {
-      this.selectedBrokerId.set(callbackBroker as BrokerId);
+      this.store.dispatch(setSelectedBroker({ broker: callbackBroker as BrokerId }));
     }
     if (callbackStatus === 'connected') {
       this.brokerCallbackStatus.set('connected');
@@ -819,7 +827,9 @@ export class DashboardComponent implements OnInit {
       this.brokerCredentialError.set(null);
       this.brokerCredentialMessage.set(null);
     }
-    this.selectedBrokerId.set(selected?.id ?? null);
+    if (selected) {
+      this.store.dispatch(setSelectedBroker({ broker: selected.id }));
+    }
   }
 
   async saveSelectedBrokerConfiguration(broker: BrokerDescriptor): Promise<void> {
@@ -2522,77 +2532,67 @@ export class DashboardComponent implements OnInit {
   }
 
   brokerStatusMessage(broker: BrokerDescriptor): string {
-    if (
-      ['CONNECTED', 'CONNECTING', 'EXPIRED', 'ERROR', 'LOADING']
-        .includes(broker.connectionStatus)
-    ) {
-      return broker.connectionMessage;
+    if (!this.brokerSignInSupported(broker)) {
+      return broker.id === 'ANGEL_ONE'
+        ? 'Angel One sign-in is not supported.'
+        : 'Custom broker sign-in is unavailable.';
+    }
+    if (broker.connectionStatus === 'EXPIRED') {
+      return 'Session expired. Reconnect to continue.';
+    }
+    if (broker.connectionStatus === 'ERROR') {
+      return 'Connection failed. Reconnect to continue.';
+    }
+    if (broker.connectionStatus === 'CONNECTING' || broker.connectionStatus === 'LOADING') {
+      return 'Checking broker connection.';
     }
     if (!broker.credentialStorageAvailable) {
-      return 'Broker configuration cannot be verified because encrypted local credential storage is unavailable.';
+      return 'Broker setup is unavailable. Check User Settings.';
     }
     if (!broker.configurationSaved) {
-      return 'No broker credentials are saved in the encrypted local vault.';
-    }
-    if (
-      broker.authMethod === 'ANGEL_ONE_CREDENTIAL_TOTP'
-      || broker.authMethod === 'CUSTOM_OPERATOR_CONFIG'
-    ) {
-      return `${broker.displayName} credentials are saved, but this sign-in method is unavailable in InvestIQ.`;
+      return 'Configure broker credentials in User Settings to connect.';
     }
     if (this.requiresOAuthCallback(broker) && !broker.authorizationAvailable) {
-      return `${broker.displayName} credentials are saved in the encrypted local vault, but the backend OAuth callback is missing or invalid for this installation.`;
+      return 'Broker sign-in is unavailable. Check User Settings.';
     }
-    if (
-      broker.authorizationAvailable
-      && ['DISCONNECTED', 'NOT_CONFIGURED'].includes(broker.connectionStatus)
-    ) {
-      return `${broker.displayName} configuration is complete. Connect to authorize read-only account access.`;
-    }
-    return broker.connectionMessage;
+    return 'Connect this broker to view your portfolio.';
   }
 
   brokerConnectionGuidance(broker: BrokerDescriptor): string {
-    if (broker.authMethod === 'ANGEL_ONE_CREDENTIAL_TOTP') {
-      return 'Angel One credential and TOTP sign-in are not supported by this OAuth connection action.';
-    }
-    if (broker.authMethod === 'CUSTOM_OPERATOR_CONFIG') {
-      return 'Custom broker connections are disabled in this environment. This page does not accept operator credentials.';
+    if (!this.brokerSignInSupported(broker)) {
+      return this.brokerStatusMessage(broker);
     }
     if (!broker.configurationSaved) {
       if (!broker.credentialStorageAvailable) {
-        return 'Encrypted broker credential storage is unavailable. Credentials cannot be saved or sent.';
+        return 'Credential storage is unavailable. Review User Settings.';
       }
       if (!this.brokerStorageConsent()) {
-        return `Grant explicit encrypted-storage consent in User Settings, then enter ${broker.displayName} credentials below.`;
+        return 'Grant broker credential-storage consent in User Settings.';
       }
-      return `Enter the required ${broker.displayName} credentials below and save them in the encrypted local vault before connecting.`;
+      return `Configure ${broker.displayName} credentials below, then connect.`;
     }
     if (!broker.authorizationAvailable) {
-      return `The backend OAuth callback for ${broker.displayName} is missing or invalid. Check the registered callback URL for this installation.`;
+      return 'Broker sign-in is unavailable. Check User Settings.';
     }
     if (!this.brokerStorageConsent()) {
-      return 'Grant explicit consent to encrypted broker credential storage in User Settings before connecting.';
+      return 'Grant broker credential-storage consent in User Settings.';
     }
     if (broker.connectionStatus === 'EXPIRED' || broker.connectionStatus === 'ERROR') {
-      return `${broker.displayName} needs to be reauthorized. Continue through the broker's secure sign-in page.`;
+      return 'Session expired. Reconnect to continue.';
     }
-    switch (broker.authMethod) {
-      case 'UPSTOX_OAUTH2':
-        return 'Continue to Upstox secure sign-in. Broker credentials and tokens are handled by the backend.';
-      case 'ZERODHA_REQUEST_TOKEN':
-        return 'Continue to Zerodha secure sign-in. Broker credentials and tokens are handled by the backend.';
-      case 'DHAN_CONSENT':
-        return 'Continue to Dhan secure consent. Broker credentials and tokens are handled by the backend.';
-    }
+    return `Connect securely with ${broker.displayName}.`;
   }
 
   brokerConnectButtonLabel(broker: BrokerDescriptor): string {
-    const arrow = broker.id === 'ANGEL_ONE' || broker.id === 'DHAN' ? ' →' : '';
     const action = ['EXPIRED', 'ERROR'].includes(broker.connectionStatus)
       ? 'Reconnect'
       : 'Connect';
-    return `${action} with ${broker.displayName}${arrow}`;
+    return `${action} with ${broker.displayName}`;
+  }
+
+  brokerSignInSupported(broker: BrokerDescriptor): boolean {
+    return broker.authMethod !== 'ANGEL_ONE_CREDENTIAL_TOTP'
+      && broker.authMethod !== 'CUSTOM_OPERATOR_CONFIG';
   }
 
   private requiresOAuthCallback(broker: BrokerDescriptor): boolean {

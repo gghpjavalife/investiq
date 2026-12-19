@@ -10,9 +10,8 @@
   @if (presentationState() === 'disconnected') {
     <section class="account-context disconnected-state" aria-label="Broker connection">
       <p class="portfolio-guidance">
-        Connect a broker to load your portfolio, cash balance, and supported holdings.
-        Select a broker below. Missing credentials can be configured here or in
-        <a routerLink="/settings">User Settings</a>.
+        Connect a broker to view your portfolio.
+        <a routerLink="/settings">Configure broker access in User Settings.</a>
       </p>
 
       <app-loading [visible]="brokersLoading()" />
@@ -63,7 +62,7 @@
             role="status"
           >
             {{ brokerStatusMessage(broker) }}
-            <a routerLink="/settings">Manage broker configuration</a>
+            <a routerLink="/settings">Configure</a>
           </p>
 
           @if (brokerCredentialSetup(broker); as setup) {
@@ -147,22 +146,26 @@
             <p class="credential-status" role="status">{{ credentialMessage }}</p>
           }
 
-          <button
-            mat-flat-button
-            color="primary"
-            class="broker-connect-button"
-            type="button"
-            [disabled]="!canConnectSelectedBroker()"
-            [attr.aria-describedby]="brokerConsentError()
-              ? 'broker-auth-guidance broker-consent-error'
-              : 'broker-auth-guidance'"
-            (click)="connectSelectedBroker()"
-          >
-            {{ brokerConnectButtonLabel(broker) }}
-          </button>
-          <p id="broker-auth-guidance" class="oauth-guidance">
-            {{ brokerConnectionGuidance(broker) }}
-          </p>
+          @if (brokerSignInSupported(broker) && broker.authorizationAvailable) {
+            <button
+              mat-flat-button
+              color="primary"
+              class="broker-connect-button"
+              type="button"
+              [disabled]="!canConnectSelectedBroker()"
+              [attr.aria-describedby]="brokerConsentError()
+                ? 'broker-auth-guidance broker-consent-error'
+                : 'broker-auth-guidance'"
+              (click)="connectSelectedBroker()"
+            >
+              {{ brokerConnectButtonLabel(broker) }}
+            </button>
+            @if (broker.connectionStatus !== 'EXPIRED' && broker.connectionStatus !== 'ERROR') {
+              <p id="broker-auth-guidance" class="oauth-guidance">
+                {{ brokerConnectionGuidance(broker) }}
+              </p>
+            }
+          }
           @if (brokerConsentError(); as consentError) {
             <p id="broker-consent-error" class="broker-consent-error" role="alert">
               {{ consentError }}
@@ -178,6 +181,23 @@
       <section class="account-context connected-account-context" aria-label="Broker account">
         @if (selectedBroker(); as broker) {
           <div class="broker-status-grid">
+            @if (connectedBrokers().length > 1) {
+              <label class="broker-switcher">
+                Broker
+                <select
+                  aria-label="Select connected broker"
+                  [value]="broker.id"
+                  [disabled]="brokersLoading()"
+                  (change)="selectBroker($event)"
+                >
+                  @for (connectedBroker of connectedBrokers(); track connectedBroker.id) {
+                    <option [value]="connectedBroker.id">
+                      {{ connectedBroker.displayName }}
+                    </option>
+                  }
+                </select>
+              </label>
+            }
             <div class="broker-status-line">
               <span
                 class="connection-status"
@@ -237,15 +257,16 @@
           }
         }
         @if (selectedBrokerSyncError(); as refreshError) {
-          <p class="stale" role="status">
+          <p class="stale" role="alert">
             @if (selectedBrokerHasLastGoodData()) {
-              Some broker data could not be refreshed; showing the last successful data.
+              Refresh failed. Showing last saved data.
             } @else {
-              Broker data could not be synchronized. {{ refreshError }}
+              Refresh failed. Reconnect or check diagnostics.
             }
           </p>
           <details class="refresh-diagnostics">
             <summary>Refresh diagnostics</summary>
+            <p class="refresh-error-detail">{{ refreshError }}</p>
             @for (feed of brokerFeedDiagnostics(); track feed.label) {
               <p class="feed-diagnostic" [attr.data-status]="feed.status.toLowerCase()">
                 <strong>{{ feed.label }} — {{ feed.status }}:</strong> {{ feed.message }}

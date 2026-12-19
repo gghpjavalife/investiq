@@ -11,6 +11,10 @@ export const loadBrokersSuccess = createAction(
   '[Brokers] Load Success',
   props<{ brokers: BrokerDescriptor[] }>()
 );
+export const setSelectedBroker = createAction(
+  '[Brokers] Select Broker',
+  props<{ broker: BrokerId | null }>()
+);
 export const initiateBrokerConnection = createAction(
   '[Brokers] Initiate Connection',
   props<{ broker: BrokerId; consentToStoreCredentials: boolean }>()

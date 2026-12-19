@@ -187,15 +187,15 @@ describe('DashboardComponent', () => {
     fixture.detectChanges();
 
     const page = fixture.nativeElement as HTMLElement;
-    expect(page.textContent).toContain('Connect a broker to load your portfolio');
+    expect(page.textContent).toContain('Connect a broker to view your portfolio.');
 
     const brokerSelect = page.querySelector('select') as HTMLSelectElement;
     expect(brokerSelect.value).toBe('UPSTOX');
     expect(page.textContent).toContain(
-      'No broker credentials are saved in the encrypted local vault.'
+      'Configure broker credentials in User Settings to connect.'
     );
     expect(page.textContent).toContain('Not configured');
-    expect(page.textContent).toContain('Enter the required Upstox credentials below');
+    expect(page.textContent).toContain('Configure Upstox credentials below, then connect.');
     expect(page.querySelectorAll('.broker-credential-field')).toHaveLength(2);
     expect(page.querySelector('input#portfolio-upstox-api_key')?.getAttribute('type')).toBe('password');
     expect(page.querySelector('input#portfolio-upstox-api_secret')?.getAttribute('type')).toBe('password');
@@ -235,10 +235,10 @@ describe('DashboardComponent', () => {
     fixture.detectChanges();
 
     const page = fixture.nativeElement as HTMLElement;
-    expect(page.textContent).toContain('No broker credentials are saved');
+    expect(page.textContent).toContain('Angel One sign-in is not supported.');
     expect(page.textContent).toContain('Not configured');
     expect(page.textContent).toContain(
-      'Angel One credential and TOTP sign-in are not supported'
+      'Angel One sign-in is not supported.'
     );
     expect(page.querySelectorAll('.broker-credential-field')).toHaveLength(4);
     expect(page.querySelector('#portfolio-angel_one-client_id')?.getAttribute('type')).toBe('text');
@@ -248,8 +248,9 @@ describe('DashboardComponent', () => {
 
     const connectButton = Array.from(page.querySelectorAll('button'))
       .find(button => button.textContent?.includes('Connect with Angel One'));
-    expect(connectButton?.textContent?.trim()).toBe('Connect with Angel One →');
-    expect(connectButton?.disabled).toBe(true);
+    expect(connectButton).toBeUndefined();
+    expect(page.querySelector('.credential-status a[href="/settings"]')?.textContent)
+      .toBe('Configure');
 
     store.dispatch(loadBrokersSuccess({
       brokers: [{
@@ -270,9 +271,8 @@ describe('DashboardComponent', () => {
     expect(page.querySelector('.connection-status')?.textContent)
       .toContain('Sign-in unavailable');
     expect(page.querySelector('.credential-status')?.textContent)
-      .toContain('Angel One credentials are saved');
-    expect(page.querySelector('.broker-connect-button')?.hasAttribute('disabled'))
-      .toBe(true);
+      .toContain('Angel One sign-in is not supported.');
+    expect(page.querySelector('.broker-connect-button')).toBeNull();
   });
 
   it('renders the existing Zerodha and Dhan inline credential forms', () => {
@@ -374,16 +374,13 @@ describe('DashboardComponent', () => {
       expect(page.querySelector('.connection-status')?.textContent)
         .toContain('Callback unavailable');
       expect(page.querySelector('.credential-status')?.textContent)
-        .toContain(`${brokerCase.displayName} credentials are saved in the encrypted local vault`);
-      expect(page.querySelector('.credential-status')?.textContent)
-        .toContain('OAuth callback is missing or invalid');
+        .toContain('Broker sign-in is unavailable. Check User Settings.');
       expect(page.textContent)
         .not.toContain('Broker app credentials or callback configuration are not configured');
       expect(page.querySelector('.broker-credential-setup')).toBeNull();
-      expect(page.querySelector('button.broker-connect-button')?.hasAttribute('disabled'))
-        .toBe(true);
+      expect(page.querySelector('button.broker-connect-button')).toBeNull();
       expect(page.textContent)
-        .toContain(`backend OAuth callback for ${brokerCase.displayName} is missing or invalid`);
+        .not.toContain('backend OAuth callback');
     }
   });
 
@@ -405,7 +402,7 @@ describe('DashboardComponent', () => {
     expect(page.querySelector('.connection-status')?.textContent)
       .toContain('Authorization required');
     expect(page.querySelector('.credential-status')?.textContent)
-      .toContain('Upstox configuration is complete');
+      .toContain('Connect this broker to view your portfolio.');
     expect(page.querySelector('.broker-credential-setup')).toBeNull();
     expect(page.querySelector('button.broker-connect-button')?.hasAttribute('disabled'))
       .toBe(false);
@@ -428,11 +425,10 @@ describe('DashboardComponent', () => {
     expect(page.querySelector('.connection-status')?.textContent)
       .toContain('Configuration unavailable');
     expect(page.querySelector('.credential-status')?.textContent)
-      .toContain('cannot be verified');
+      .toContain('Broker setup is unavailable. Check User Settings.');
     expect(page.querySelector('.credential-status')?.textContent)
       .not.toContain('No broker credentials are saved');
-    expect(page.querySelector('button.broker-connect-button')?.hasAttribute('disabled'))
-      .toBe(true);
+    expect(page.querySelector('button.broker-connect-button')).toBeNull();
   });
 
   it('allows a verified retry after connection failure but prevents duplicate Connect while connecting', async () => {
@@ -728,7 +724,7 @@ describe('DashboardComponent', () => {
     ).find(candidate => candidate.textContent?.includes('Connect with Upstox'));
     expect(button?.disabled).toBe(true);
     expect(fixture.nativeElement.textContent).toContain(
-      'Grant explicit consent to encrypted broker credential storage in User Settings'
+      'Grant broker credential-storage consent in User Settings.'
     );
   });
 
@@ -782,6 +778,40 @@ describe('DashboardComponent', () => {
     expect(page.textContent)
       .toContain('Options and futures are not separately classified by the connected broker yet.');
     expect(fnoTab.textContent).toContain('F&O · 0.0%');
+  });
+
+  it('defaults to a connected broker and allows switching between connected brokers', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    const store = TestBed.inject(Store);
+    store.dispatch(loadBrokersSuccess({
+      brokers: [
+        {
+          ...syntheticBroker('DISCONNECTED'),
+          id: 'DHAN',
+          displayName: 'Dhan',
+          authMethod: 'DHAN_CONSENT'
+        },
+        syntheticBroker('CONNECTED'),
+        {
+          ...syntheticBroker('CONNECTED'),
+          id: 'ZERODHA',
+          displayName: 'Zerodha',
+          authMethod: 'ZERODHA_REQUEST_TOKEN'
+        }
+      ]
+    }));
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.selectedBroker()?.id).toBe('UPSTOX');
+    const switcher = (fixture.nativeElement as HTMLElement)
+      .querySelector<HTMLSelectElement>('[aria-label="Select connected broker"]');
+    expect(switcher).not.toBeNull();
+    switcher!.value = 'ZERODHA';
+    switcher!.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.selectedBroker()?.id).toBe('ZERODHA');
   });
 
   it('defaults auto refresh on and dispatches immediately when enabled, then every 60 seconds', () => {
@@ -1011,7 +1041,7 @@ describe('DashboardComponent', () => {
       message: 'HTTP 503: temporary synchronization failure'
     }));
     fixture.detectChanges();
-    expect(page.textContent).toContain('Broker data could not be synchronized.');
+    expect(page.textContent).toContain('Refresh failed. Reconnect or check diagnostics.');
     expect(page.querySelector('.refresh-diagnostics')).not.toBeNull();
     expect(page.textContent).toContain('HTTP 503: temporary synchronization failure');
     expect(page.textContent).not.toContain('showing the last successful data');
@@ -1027,7 +1057,7 @@ describe('DashboardComponent', () => {
       message: 'HTTP 503: temporary synchronization failure'
     }));
     fixture.detectChanges();
-    expect(page.textContent).toContain('showing the last successful data');
+    expect(page.textContent).toContain('Refresh failed. Showing last saved data.');
     expect(fixture.componentInstance.selectedBrokerSync()?.fetchedAt)
       .toBe('2026-12-13T04:30:00Z');
     expect(fixture.componentInstance.autoRefreshStatus()).toBeNull();
@@ -1291,7 +1321,7 @@ describe('DashboardComponent', () => {
     expect((fixture.nativeElement as HTMLElement).textContent)
       .not.toContain('No equity holdings were returned by the connected broker.');
     expect((fixture.nativeElement as HTMLElement).textContent)
-      .toContain('Broker data could not be synchronized.');
+      .toContain('Refresh failed. Reconnect or check diagnostics.');
   });
 
   it('shows the fixed 423 pause and nightly settlement messages without exponential backoff', () => {

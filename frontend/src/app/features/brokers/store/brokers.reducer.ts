@@ -4,6 +4,7 @@ import * as actions from './brokers.actions';
 
 export interface BrokersState {
   brokers: BrokerDescriptor[];
+  selectedBrokerId: BrokerId | null;
   initiations: Partial<Record<BrokerId, BrokerConnectionInitiation>>;
   syncResults: Partial<Record<BrokerId, BrokerSyncResponse>>;
   syncErrors: Partial<Record<BrokerId, string>>;
@@ -14,6 +15,7 @@ export interface BrokersState {
 
 export const initialBrokersState: BrokersState = {
   brokers: [],
+  selectedBrokerId: null,
   initiations: {},
   syncResults: {},
   syncErrors: {},
@@ -34,6 +36,10 @@ export const brokersReducer = createReducer(
       ? false
       : state.autoRefreshEnabled,
     loading: false
+  })),
+  on(actions.setSelectedBroker, (state, { broker }) => ({
+    ...state,
+    selectedBrokerId: broker
   })),
   on(actions.setBrokerAutoRefreshEnabled, (state, { enabled }) => ({
     ...state,
@@ -59,15 +65,23 @@ export const brokersReducer = createReducer(
     syncResults: withoutBroker(state.syncResults, broker),
     syncErrors: withoutBroker(state.syncErrors, broker)
   })),
-  on(actions.disconnectBrokerSuccess, (state, { broker, status, message }) => ({
-    ...state,
-    loading: false,
-    brokers: state.brokers.map(item => item.id === broker
+  on(actions.disconnectBrokerSuccess, (state, { broker, status, message }) => {
+    const brokers = state.brokers.map(item => item.id === broker
       ? { ...item, connectionStatus: status, connectionMessage: message }
-      : item),
-    syncResults: withoutBroker(state.syncResults, broker),
-    syncErrors: withoutBroker(state.syncErrors, broker)
-  })),
+      : item);
+    const selectedBrokerId = state.selectedBrokerId === broker
+      ? brokers.find(item => item.connectionStatus === 'CONNECTED')?.id
+        ?? (status === 'CONNECTED' ? broker : null)
+      : state.selectedBrokerId;
+    return {
+      ...state,
+      loading: false,
+      brokers,
+      selectedBrokerId,
+      syncResults: withoutBroker(state.syncResults, broker),
+      syncErrors: withoutBroker(state.syncErrors, broker)
+    };
+  }),
   on(actions.syncBroker, (state, { broker, manual, requestedAt }) => {
     const syncErrors = { ...state.syncErrors };
     delete syncErrors[broker];

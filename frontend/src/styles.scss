@@ -109,6 +109,15 @@ app-dashboard .mat-mdc-button-base .mdc-button__label {
   font: inherit;
 }
 
+.primary-navigation .mdc-button__label,
+.explore-navigation .mdc-button__label,
+.settings-link .mdc-button__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  white-space: nowrap;
+}
+
 app-dashboard .broker-status-grid > button {
   display: inline-flex;
   min-height: 2.25rem;

@@ -1,7 +1,8 @@
 .primary-navigation,
 .explore-navigation {
-  display: grid;
-  gap: 0.4rem;
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scrollbar-width: thin;
@@ -9,7 +10,7 @@
 }
 
 .primary-navigation {
-  grid-template-columns: repeat(4, minmax(8.5rem, 1fr));
+  flex-wrap: nowrap;
   margin-bottom: 0.55rem;
   padding: 5px;
   border: 1px solid rgb(192 148 62 / 52%);
@@ -18,15 +19,17 @@
   box-shadow: 0 8px 24px rgb(0 0 0 / 22%);
 }
 
-.primary-navigation a,
-.explore-navigation a {
+.primary-navigation a.mat-mdc-button-base,
+.explore-navigation a.mat-mdc-button-base {
   display: inline-flex;
-  min-height: 48px;
+  flex-direction: row;
+  min-height: 40px;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  gap: 0.55rem;
-  margin: 0 3px;
-  padding: 0 14px;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0 0.75rem;
   border: 1px solid rgb(255 255 255 / 3.5%);
   border-radius: 9px;
   color: #e6eaf2;
@@ -66,7 +69,7 @@
 }
 
 .explore-navigation {
-  grid-template-columns: repeat(4, minmax(8rem, 1fr));
+  flex-wrap: nowrap;
   margin-bottom: 0.65rem;
   padding: 5px;
   border: 1px solid rgb(192 148 62 / 28%);
@@ -75,7 +78,7 @@
 }
 
 .explore-navigation a {
-  min-height: 44px;
+  min-height: 38px;
   border-color: transparent;
   border-radius: 8px;
   font-size: 0.92rem;
@@ -177,7 +180,6 @@
 
   .primary-navigation,
   .explore-navigation {
-    grid-template-columns: repeat(4, max-content);
     justify-content: flex-start;
   }
 

@@ -72,14 +72,15 @@
 }
 
 .settings-tabs {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.5rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
   margin-bottom: 1rem;
 }
 
 .settings-tabs button {
-  min-height: 2.75rem;
+  min-height: 2.35rem;
+  padding: 0.35rem 0.7rem;
   border: 1px solid rgb(201 162 39 / 38%);
   border-radius: 0.55rem;
   background: rgb(255 255 255 / 2.5%);

@@ -144,8 +144,9 @@
   font-family: inherit;
 }
 
-.settings-link.mat-mdc-button {
+.settings-link.mat-mdc-button.mat-mdc-button-base {
   display: inline-flex;
+  flex-direction: row;
   align-items: center;
   gap: 0.4rem;
   min-height: 2.45rem;

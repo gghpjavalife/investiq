@@ -8,15 +8,18 @@ import { PortfolioStorageService } from './portfolio-storage.service';
 
 describe('PortfolioStorageService broker sync snapshots', () => {
   let values: Map<IDBValidKey, unknown>;
+  let putKeys: IDBValidKey[];
   let service: PortfolioStorageService;
 
   beforeEach(() => {
     values = new Map();
+    putKeys = [];
     const dataStore: PersonalDataStore = {
       get: async <T>(_store: string, key: IDBValidKey) =>
         values.get(key) as T | undefined,
       put: async (_store: string, value: unknown, key?: IDBValidKey) => {
         const resolvedKey = key ?? crypto.randomUUID();
+        putKeys.push(resolvedKey);
         values.set(resolvedKey, value);
         return resolvedKey;
       },
@@ -75,6 +78,37 @@ describe('PortfolioStorageService broker sync snapshots', () => {
     await expect(service.loadBrokerSyncSnapshot('UPSTOX')).resolves.toBeUndefined();
     await expect(service.loadBrokerSyncSnapshotForIdentity('UPSTOX', 'account-a'))
       .resolves.toEqual(result);
+  });
+
+  it('persists and clears the last selected broker in the current personal store', async () => {
+    await service.saveLastSelectedBroker('ZERODHA');
+    await expect(service.loadLastSelectedBroker()).resolves.toBe('ZERODHA');
+
+    await service.saveLastSelectedBroker(null);
+    await expect(service.loadLastSelectedBroker()).resolves.toBeNull();
+  });
+
+  it('does not rewrite unchanged account data while updating sync metadata', async () => {
+    const result = syncResult('account-a');
+    await service.saveBrokerSyncSnapshot(result);
+    const snapshotKey = 'broker-sync:UPSTOX:account-a';
+    const refreshedAttempt = {
+      ...result,
+      attemptedAt: '2026-12-13T04:31:00Z',
+      nextAutoRefreshAt: '2026-12-13T04:32:00Z'
+    };
+
+    await service.saveBrokerSyncSnapshot(refreshedAttempt);
+
+    expect(putKeys.filter(key => key === snapshotKey)).toHaveLength(1);
+    await expect(service.loadBrokerSyncSnapshot('UPSTOX')).resolves.toEqual(
+      expect.objectContaining({
+        metadata: expect.objectContaining({
+          attemptedAt: refreshedAttempt.attemptedAt
+        }),
+        snapshot: result
+      })
+    );
   });
 });
 

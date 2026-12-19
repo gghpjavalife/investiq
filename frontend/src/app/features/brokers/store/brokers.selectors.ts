@@ -10,6 +10,10 @@ export const selectBrokers = createSelector(
   selectBrokersState,
   state => state.brokers
 );
+export const selectSelectedBrokerId = createSelector(
+  selectBrokersState,
+  state => state.selectedBrokerId
+);
 export const selectBrokerInitiations = createSelector(
   selectBrokersState,
   state => state.initiations
