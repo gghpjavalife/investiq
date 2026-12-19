@@ -149,22 +149,28 @@ export const equityScannerReducer = createReducer(
     catalog,
     snapshotLoading: false,
   })),
-  on(actions.loadPublishedRowsSuccess, (state, { response }) => ({
-    ...state,
-    publishedRows:
-      response.status === 'PARTIAL' &&
-      response.batchId !== null &&
-      state.publishedRowsBatchId === response.batchId
+  on(actions.loadPublishedRowsSuccess, (state, { response }) => {
+    const sameBatch =
+      response.batchId !== null && state.publishedRowsBatchId === response.batchId;
+    const unavailableWithoutBatch =
+      response.batchId === null &&
+      ['UNAVAILABLE', 'NO_SNAPSHOT'].includes(response.status) &&
+      state.publishedRows.length > 0;
+    const preserveRows = sameBatch || unavailableWithoutBatch;
+    return {
+      ...state,
+      publishedRows: preserveRows
         ? mergePublishedRows(state.publishedRows, response.rows)
         : response.rows,
-    publishedRowsStatus: response.status,
-    publishedRowsBatchId: response.batchId,
-    publishedRowsMessage: response.message,
-    snapshotLoading: false,
-    thesisResults: [],
-    thesisFailures: [],
-    thesisError: null,
-  })),
+      publishedRowsStatus: response.status,
+      publishedRowsBatchId: response.batchId ?? (preserveRows ? state.publishedRowsBatchId : null),
+      publishedRowsMessage: response.message,
+      snapshotLoading: false,
+      thesisResults: [],
+      thesisFailures: [],
+      thesisError: null,
+    };
+  }),
   on(actions.publishedSnapshotFailure, (state, { message }) => ({
     ...state,
     snapshotLoading: false,

@@ -261,6 +261,50 @@ describe('equityScannerReducer', () => {
     expect(failed.snapshotError).toBe('Published scanner rows could not be loaded.');
   });
 
+  it('merges same-batch refreshes without duplicates and preserves rows when the source is unavailable', () => {
+    const original = publishedRow('ABC');
+    const loaded = equityScannerReducer(
+      initialEquityScannerState,
+      loadPublishedRowsSuccess({
+        response: {
+          status: 'AVAILABLE',
+          batchId: 'snapshot-1',
+          rows: [original],
+          message: null,
+        },
+      }),
+    );
+    const refreshed = equityScannerReducer(
+      loaded,
+      loadPublishedRowsSuccess({
+        response: {
+          status: 'AVAILABLE',
+          batchId: 'snapshot-1',
+          rows: [publishedRow('ABC', { price: 125 })],
+          message: null,
+        },
+      }),
+    );
+
+    expect(refreshed.publishedRows).toHaveLength(1);
+    expect(refreshed.publishedRows[0].price).toBe(125);
+
+    const unavailable = equityScannerReducer(
+      refreshed,
+      loadPublishedRowsSuccess({
+        response: {
+          status: 'UNAVAILABLE',
+          batchId: null,
+          rows: [],
+          message: 'Research store is unavailable.',
+        },
+      }),
+    );
+    expect(unavailable.publishedRows).toEqual(refreshed.publishedRows);
+    expect(unavailable.publishedRowsBatchId).toBe('snapshot-1');
+    expect(unavailable.publishedRowsStatus).toBe('UNAVAILABLE');
+  });
+
   it('retains valid theses when a later batch partially fails', () => {
     const first = thesisResult('ABC', 0.9);
     const second = thesisResult('XYZ', 0.75);

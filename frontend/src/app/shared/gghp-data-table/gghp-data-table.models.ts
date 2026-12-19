@@ -66,7 +66,6 @@ export interface GghpDataTableColumn<T> {
   preferredWidth?: string;
   minWidth?: string;
   maxWidth?: string;
-  align?: 'left' | 'center' | 'right';
   tone?: (row: T, value: unknown) => GghpDataTableTone | null;
   badges?: (row: T) => readonly GghpDataTableBadge[];
   meter?: (row: T, value: unknown) => GghpDataTableMeter | null;

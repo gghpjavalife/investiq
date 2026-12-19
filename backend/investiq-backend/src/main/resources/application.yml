@@ -32,7 +32,7 @@ investiq:
   research:
     turso:
       database-url: ${TURSO_PRIMARY_DB_URL:libsql://gghp-gghpjavalife.aws-ap-south-1.turso.io}
-      auth-token: ${TURSO_AUTH_TOKEN:eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhIjoicnciLCJpYXQiOjE3OTQ4MTQ0OTYsImlkIjoiMDFhMTk1ZTMtZTYwMS03YmY0LWIzNTItZTJlZDNmYTUzOWM0Iiwia2lkIjoiSEw1SzdYcnhnX2ttLUZMTXJFb1B3aG1GTWlMSklsdzBqUFZoWFpDMnhsdyIsInJpZCI6IjViYTZlN2JmLWY1YzktNDhhOC1iMDA5LTcyYTU5M2RkNDE1NCJ9.UhsGuaBGLJkMbXHUXyr52Xw7PA9p9QOQWFCfe4vYo8pP7kLsrUrtvIMu5ZeeDUCG_xcSpbKBD2Xk0VuEsF6hDQ}
+      auth-token: ${TURSO_AUTH_TOKEN:}
       analytics-token: ${UPSTOX_ANALYTICS_TOKEN:}
       read-limit: ${INVESTIQ_TURSO_READ_LIMIT:100}
   brokers:

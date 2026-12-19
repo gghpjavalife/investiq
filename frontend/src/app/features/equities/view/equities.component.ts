@@ -223,6 +223,7 @@ export class EquitiesComponent implements OnInit {
   private lastRowsRequest = '';
   private lastRowsScope = '';
   private lastRowsSettingsKey = '';
+  private lastEnrichmentLookupKey = '';
 
   readonly catalog = this.store.selectSignal(selectPublishedCatalog);
   readonly publishedRows = this.store.selectSignal(selectPublishedRows);
@@ -324,6 +325,7 @@ export class EquitiesComponent implements OnInit {
   readonly expandedRowKeys = signal<ReadonlySet<string>>(new Set());
   readonly stage4SelectedKeys = signal<ReadonlySet<string>>(new Set());
   readonly stage4ExpandedKeys = signal<ReadonlySet<string>>(new Set());
+  readonly selectedPipelineStage = signal<'Enrichment' | null>(null);
   readonly quickFilter = signal<ExploreQuickFilter>('passed');
   readonly aiProfile = signal<AiProviderProfilePreference | null>(null);
   readonly aiCredentialReady = signal<boolean | null>(null);
@@ -377,12 +379,66 @@ export class EquitiesComponent implements OnInit {
   );
   readonly activeFilteredEligibleRows = computed(() => {
     const table = this.scannerTable();
-    const rows = table?.inputsReady() ? table.filteredRows() : this.quickFilteredRows();
+    const rows =
+      this.selectedPipelineStage() === 'Enrichment'
+        ? this.quickFilteredRows()
+        : table?.inputsReady()
+          ? table.filteredRows()
+          : this.quickFilteredRows();
     return rows.filter((row) => this.isStage4Eligible(row));
   });
   readonly quickFilteredRows = computed(() =>
     this.publishedRows().filter((row) => this.matchesQuickFilter(row)),
   );
+  readonly enrichmentRows = computed(() =>
+    this.quickFilteredRows().filter(
+      (row) => this.isStage4Eligible(row) && this.hasStage3Enrichment(row),
+    ),
+  );
+  readonly scannerRows = computed(() =>
+    this.selectedPipelineStage() === 'Enrichment'
+      ? this.enrichmentRows()
+      : this.quickFilteredRows(),
+  );
+  readonly stage3CacheLookupUnavailable = computed(() =>
+    this.eligibleRows().some(
+      (row) =>
+        this.isStage4Eligible(row) && row.enrichment['cache_lookup_status'] === 'UNAVAILABLE',
+    ),
+  );
+  readonly stage3LookupCounts = computed(() => {
+    const rows = this.eligibleRows();
+    const counts = {
+      eligible: rows.length,
+      retrieved: 0,
+      missing: 0,
+      unavailable: 0,
+      loading: 0,
+    };
+    if (this.selectedPipelineStage() === 'Enrichment' && this.snapshotLoading()) {
+      counts.loading = counts.eligible;
+      return counts;
+    }
+
+    const lookupUnavailable =
+      this.snapshotError() !== null ||
+      ['UNAVAILABLE', 'NO_SNAPSHOT'].includes(this.publishedRowsStatus() ?? '');
+    for (const row of rows) {
+      const status = row.enrichment['cache_lookup_status'];
+      if (
+        status === 'FOUND' ||
+        status === 'STALE' ||
+        (status === undefined && this.hasStage3Enrichment(row))
+      ) {
+        counts.retrieved += 1;
+      } else if (status === 'MISSING' && !lookupUnavailable) {
+        counts.missing += 1;
+      } else {
+        counts.unavailable += 1;
+      }
+    }
+    return counts;
+  });
   readonly scannerTableColumns = computed(() => this.buildScannerTableColumns());
   readonly scannerDefaultSort: GghpDataTableSort = { key: 'signal', direction: 'desc' };
   readonly scannerPageSizeOptions = [10, 25, 50, 100] as const;
@@ -590,6 +646,7 @@ export class EquitiesComponent implements OnInit {
 
   reloadCatalog(): void {
     this.lastRowsRequest = '';
+    this.lastEnrichmentLookupKey = '';
     this.store.dispatch(loadPublishedCatalog());
   }
 
@@ -603,10 +660,70 @@ export class EquitiesComponent implements OnInit {
       value === 'select'
     ) {
       this.universe.set(value);
+      this.selectedPipelineStage.set(null);
       this.searchText.set('');
       this.selectedInstrumentKeys.set([]);
       this.selectedRowKeys.set([]);
     }
+  }
+
+  selectEnrichmentStage(): void {
+    if (this.selectedPipelineStage() === 'Enrichment') {
+      this.selectedPipelineStage.set(null);
+      return;
+    }
+
+    this.selectedPipelineStage.set('Enrichment');
+    const instrumentKeys = this.activeInstrumentKeys();
+    const settings = this.jevSettings();
+    const lookupCanRetry =
+      this.snapshotError() !== null ||
+      ['UNAVAILABLE', 'NO_SNAPSHOT'].includes(this.publishedRowsStatus() ?? '') ||
+      this.stage3CacheLookupUnavailable();
+    if (
+      instrumentKeys.length === 0 ||
+      (this.publishedRows().length > 0 &&
+        this.eligibleRows().length === 0 &&
+        !lookupCanRetry)
+    ) {
+      return;
+    }
+    const lookupKey = JSON.stringify([
+      this.catalog()?.batchId,
+      instrumentKeys,
+      settings,
+    ]);
+    if (this.snapshotLoading()) {
+      this.lastEnrichmentLookupKey = lookupKey;
+      return;
+    }
+    if (this.lastEnrichmentLookupKey === lookupKey && !lookupCanRetry) {
+      return;
+    }
+    this.lastEnrichmentLookupKey = lookupKey;
+    this.store.dispatch(loadPublishedRows({ instrumentKeys, jevSettings: settings }));
+  }
+
+  stage3EmptyMessage(): string {
+    if (this.snapshotLoading()) {
+      return 'Loading published Stage 3 data...';
+    }
+    if (this.snapshotError()) {
+      return 'Published Stage 3 data could not be loaded.';
+    }
+    if (this.publishedRowsStatus() === 'UNAVAILABLE' || this.publishedRowsStatus() === 'NO_SNAPSHOT') {
+      return this.publishedRowsMessage() || 'Published Stage 3 data is unavailable.';
+    }
+    if (this.publishedRows().length === 0) {
+      return 'No published scanner rows are available for this universe.';
+    }
+    if (this.activeFilteredEligibleRows().length === 0) {
+      return 'No Stage 2 eligible rows match the active quick filter.';
+    }
+    if (this.stage3CacheLookupUnavailable()) {
+      return 'Stage 3 cache lookup is unavailable; cached records cannot be confirmed. No enrichment run was started.';
+    }
+    return 'No published Stage 3 enrichment records are available. No enrichment run was started.';
   }
 
   setIndividualSelected(listing: PublishedEquityScannerListing, checked: boolean): void {
@@ -941,7 +1058,6 @@ export class EquitiesComponent implements OnInit {
         value: (row) => row.entryPrice,
         formatter: (_value, row) => this.price(row.entryPrice),
         sortValue: (row) => row.entryPrice,
-        align: 'right',
         filter: { type: 'number', value: (row) => row.entryPrice, operators: ['range'] },
       },
       {
@@ -952,7 +1068,6 @@ export class EquitiesComponent implements OnInit {
         formatter: (_value, row) => this.price(row.stopLoss),
         sortValue: (row) => row.stopLoss,
         nullsLast: true,
-        align: 'right',
         filter: { type: 'number', value: (row) => row.stopLoss, operators: ['range'] },
       },
       {
@@ -963,7 +1078,6 @@ export class EquitiesComponent implements OnInit {
         formatter: (_value, row) => this.price(row.targetPrice),
         sortValue: (row) => row.targetPrice,
         nullsLast: true,
-        align: 'right',
         filter: { type: 'number', value: (row) => row.targetPrice, operators: ['range'] },
       },
       {
@@ -2045,8 +2159,6 @@ export class EquitiesComponent implements OnInit {
         value: (row) => this.normalizeTicker(row.ticker),
         sortValue: (row) => this.stockSortValue(row),
         defaultSortDirection: 'asc',
-        minWidth: '10rem',
-        preferredWidth: '12rem',
         filter: {
           type: 'text',
           placeholder: 'Search symbol or company',
@@ -2078,7 +2190,7 @@ export class EquitiesComponent implements OnInit {
         sortValue: (row) => row.horizon || null,
         defaultSortDirection: 'desc',
         nullsLast: true,
-        minWidth: '8rem',
+        minWidth: '9.25rem',
         tone: (row) =>
           row.horizon === 'REJECT'
             ? 'negative'
@@ -2146,7 +2258,6 @@ export class EquitiesComponent implements OnInit {
         sortValue: (row) => row.price,
         defaultSortDirection: 'desc',
         nullsLast: true,
-        align: 'left',
         filter: {
           type: 'number',
           value: (row) => row.price,
@@ -2162,7 +2273,6 @@ export class EquitiesComponent implements OnInit {
         sortValue: (row) => this.scannerDailyChange(row),
         defaultSortDirection: 'desc',
         nullsLast: true,
-        align: 'left',
         dataAttribute: 'financial-sign',
         tone: (_row, value) => this.financialTone(value),
         filter: {
@@ -2186,7 +2296,6 @@ export class EquitiesComponent implements OnInit {
         sortValue: (row) => this.scannerReturn(row, 'return_1m_pct', row.oneMonthChangePct),
         defaultSortDirection: 'desc',
         nullsLast: true,
-        align: 'left',
         dataAttribute: 'financial-sign',
         tone: (_row, value) => this.financialTone(value),
         filter: {
@@ -2210,7 +2319,6 @@ export class EquitiesComponent implements OnInit {
         sortValue: (row) => this.scannerReturn(row, 'return_3m_pct', row.threeMonthChangePct),
         defaultSortDirection: 'desc',
         nullsLast: true,
-        align: 'left',
         dataAttribute: 'financial-sign',
         tone: (_row, value) => this.financialTone(value),
       },
@@ -2224,7 +2332,6 @@ export class EquitiesComponent implements OnInit {
         sortValue: (row) => row.relativeVolume,
         defaultSortDirection: 'desc',
         nullsLast: true,
-        align: 'left',
         filter: {
           type: 'select',
           value: (row) => row.relativeVolume,
@@ -2245,7 +2352,6 @@ export class EquitiesComponent implements OnInit {
         sortValue: (row) => row.rsi14,
         defaultSortDirection: 'desc',
         nullsLast: true,
-        align: 'left',
         tone: (_row, value) => this.rsiTone(value),
         filter: { type: 'number', value: (row) => row.rsi14, operators: ['range'] },
       },
@@ -2256,7 +2362,7 @@ export class EquitiesComponent implements OnInit {
         value: (row) => this.scannerGateReason(row),
         sortValue: (row) => this.scannerGateReason(row),
         defaultSortDirection: 'desc',
-        minWidth: '10rem',
+        minWidth: '8rem',
         maxWidth: '18rem',
         dataAttribute: 'gate',
         tone: (row) => this.gateTone(row),
@@ -2276,7 +2382,6 @@ export class EquitiesComponent implements OnInit {
         defaultSortDirection: 'desc',
         nullsLast: true,
         minWidth: '6.5rem',
-        align: 'left',
         tone: (row) => this.aiConfidenceTone(row),
       },
       ...optionalFields.map((field) => this.optionalScannerColumn(field)),
@@ -2296,10 +2401,8 @@ export class EquitiesComponent implements OnInit {
       nullsLast: true,
       optional: true,
       defaultVisible: false,
-      preferredWidth: '11rem',
       minWidth: '8rem',
       maxWidth: '18rem',
-      align: 'left',
       filter: field.numeric
         ? {
             type: 'number',
@@ -2577,13 +2680,12 @@ export class EquitiesComponent implements OnInit {
     const selectedCount = this.activeInstrumentKeys().length;
     const quoteCount = rows.filter((row) => this.hasValues(row.quote)).length;
     const passedCount = rows.filter((row) => this.isStage4Eligible(row)).length;
-    const enrichmentCount = rows.filter(
-      (row) => this.isStage4Eligible(row) && this.hasStage3Enrichment(row),
+    const filteredEligibleRows = this.activeFilteredEligibleRows();
+    const enrichmentCount = filteredEligibleRows.filter((row) =>
+      this.hasStage3Enrichment(row),
     ).length;
     const thesisCount = this.stage4ShortlistRows().length;
-    const stage4CandidateCount = this.quickFilteredRows().filter((row) =>
-      this.isStage4Eligible(row),
-    ).length;
+    const stage4CandidateCount = filteredEligibleRows.length;
     const snapshotLoaded =
       this.publishedRowsStatus() === 'AVAILABLE' || this.publishedRowsStatus() === 'PARTIAL';
     const rowTotal = snapshotLoaded ? rows.length : selectedCount;
@@ -2634,16 +2736,16 @@ export class EquitiesComponent implements OnInit {
       {
         name: 'Enrichment',
         count: enrichmentCount,
-        total: passedCount,
-        status: stageStatus(enrichmentCount, passedCount),
-        detail: `${enrichmentCount} of ${passedCount} passed rows have enrichment`,
+        total: stage4CandidateCount,
+        status: stageStatus(enrichmentCount, stage4CandidateCount),
+        detail: `${enrichmentCount} of ${stage4CandidateCount} filtered Stage 2 passes have published enrichment`,
         timestamp: this.latestStageTimestamp(
           rows.map((row) => row.enrichment['fetched_at']),
         ),
       },
       {
         name: 'AI Thesis',
-        count: thesisCount,
+        count: stage4CandidateCount,
         total: stage4CandidateCount,
         status: this.thesisLoading()
           ? 'loading'

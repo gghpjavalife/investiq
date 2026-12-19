@@ -221,6 +221,14 @@ app-dashboard .pagination-controls button {
   font-size: 0.875rem;
 }
 
+app-dashboard .pagination-controls button {
+  min-height: 0;
+}
+
+app-dashboard .table-footer-export button {
+  min-height: 0;
+}
+
 app-dashboard .table-toolbar button:hover:not(:disabled),
 app-dashboard .table-footer-export button:hover:not(:disabled),
 app-dashboard .pagination-controls button:hover:not(:disabled) {
@@ -293,12 +301,10 @@ app-dashboard .selection-cell {
   min-width: 2.5rem;
   padding-right: 0.5rem !important;
   padding-left: 0.5rem !important;
-  text-align: center;
 }
 
 app-dashboard .financial-column,
 app-dashboard .financial-cell {
-  text-align: right !important;
   font-variant-numeric: tabular-nums;
 }
 
@@ -319,11 +325,6 @@ app-dashboard .holdings-table th button {
   letter-spacing: 0.08em;
   text-align: left;
   white-space: nowrap;
-}
-
-app-dashboard .holdings-table th.financial-column button {
-  justify-content: flex-end;
-  text-align: right;
 }
 
 app-dashboard .column-filter-details > summary {
@@ -351,15 +352,6 @@ app-dashboard .column-filter-details[open] .column-filter {
   margin-top: 0.4rem;
 }
 
-app-dashboard .column-filter-row .financial-column .column-filter-details {
-  width: 100%;
-  text-align: right;
-}
-
-app-dashboard .column-filter-row .financial-column .column-filter-details > summary {
-  margin-left: auto;
-}
-
 app-dashboard .holdings-table tbody tr:not(.holding-details-row):hover > td {
   background: rgb(201 162 39 / 12%);
 }
@@ -370,8 +362,8 @@ app-dashboard .holdings-table tbody tr[data-selected='true']:hover > td {
 }
 
 app-dashboard .pagination button {
-  min-height: 2rem;
-  padding: 0.35rem 0.65rem;
+  min-height: 0;
+  padding: 0.25rem 0.65rem;
   font-size: 0.82rem;
 }
 
@@ -383,8 +375,9 @@ app-dashboard .pagination {
 }
 
 app-dashboard .page-size select {
-  min-height: 2rem;
+  min-height: 0;
   margin-left: 0.35rem;
+  padding: 0.25rem 0.4rem;
   border: 1px solid rgb(201 162 39 / 38%);
   border-radius: 6px;
   background: #101827;
@@ -801,6 +794,7 @@ app-dashboard .credential-visibility-toggle:focus-visible {
 .gghp-data-table .holdings-table {
   width: 100%;
   min-width: max-content;
+  table-layout: auto;
   border-collapse: separate;
   border-spacing: 0;
   font-family: inherit;
@@ -808,6 +802,15 @@ app-dashboard .credential-visibility-toggle:focus-visible {
   line-height: 1.45;
   font-variant-numeric: tabular-nums;
   text-align: left;
+}
+
+.gghp-data-table .holdings-table th,
+.gghp-data-table .holdings-table td {
+  text-align: left;
+}
+
+.gghp-data-table .ticker-cell {
+  white-space: nowrap;
 }
 
 .gghp-data-table .holdings-table th,
@@ -838,9 +841,44 @@ app-dashboard .credential-visibility-toggle:focus-visible {
   background: rgb(201 162 39 / 8%);
 }
 
+.gghp-data-table .column-filter-details {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+
+.gghp-data-table .column-filter-details > summary {
+  width: 100%;
+  text-align: left;
+}
+
+.gghp-data-table .column-filter {
+  width: 100%;
+  min-width: 0;
+  justify-content: flex-start;
+}
+
+.gghp-data-table .column-filter input,
+.gghp-data-table .column-filter select {
+  text-align: left;
+}
+
 .gghp-data-table .selection-cell {
   padding-right: 0.5rem !important;
   padding-left: 0.5rem !important;
+  text-align: left;
+}
+
+.gghp-data-table .selection-cell > input {
+  display: block;
+  margin-inline: 0;
+}
+
+.gghp-data-table .expansion-cell > .expansion-toggle {
+  display: grid;
+  place-items: center start;
+  margin-inline: 0;
+  padding: 0;
 }
 
 .gghp-data-table .financial-column,
@@ -857,12 +895,13 @@ app-dashboard .credential-visibility-toggle:focus-visible {
   width: 100%;
   min-height: 1.75rem;
   align-items: center;
+  justify-content: flex-start;
   padding: 0;
   color: var(--gghp-gold-bright, #f2c94c);
   font: inherit;
   font-size: 0.75rem;
   letter-spacing: 0.08em;
-  text-align: inherit;
+  text-align: left;
   white-space: nowrap;
 }
 

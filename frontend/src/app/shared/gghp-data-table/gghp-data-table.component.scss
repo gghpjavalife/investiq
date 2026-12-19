@@ -77,15 +77,6 @@
   scrollbar-width: thin;
 }
 
-.holdings-table {
-  min-width: max-content;
-}
-
-.ticker-cell {
-  min-width: max-content;
-  white-space: nowrap;
-}
-
 .ticker-content {
   display: inline-flex;
   min-width: max-content;
@@ -114,15 +105,6 @@
   color: var(--gghp-gold-bright, #e6b800);
 }
 
-.holdings-table th button {
-  justify-content: inherit;
-  text-align: inherit;
-  cursor: pointer;
-  font: inherit;
-  color: inherit;
-  text-transform: inherit;
-}
-
 .sort-indicator {
   font-size: 0.72rem;
 }
@@ -131,10 +113,6 @@
   background: rgb(201 162 39 / 8%);
   padding: 0.4rem 0.8rem;
   text-transform: none;
-}
-
-.column-filter-details {
-  min-width: 5rem;
 }
 
 .column-filter-details > summary {
@@ -190,7 +168,7 @@
 .selection-cell {
   width: 2.5rem;
   min-width: 2.5rem;
-  text-align: center;
+  text-align: left;
 }
 
 .expansion-cell input,
@@ -291,7 +269,14 @@
 .table-state {
   padding: 2rem;
   color: #b5bfce;
+}
+
+.table-state {
   text-align: center;
+}
+
+.empty-row {
+  text-align: left;
 }
 
 .table-error {
@@ -342,13 +327,21 @@
 
 .page-number input,
 .page-size select {
-  min-height: 2rem;
+  min-height: 0;
   padding: 0.25rem 0.4rem;
   border: 1px solid rgb(201 162 39 / 38%);
   border-radius: 6px;
   background: #101827;
   color: #e6eaf2;
   font: inherit;
+}
+
+.pagination-controls button {
+  min-height: 0;
+}
+
+.table-footer-export button {
+  min-height: 0;
 }
 
 .page-number input {

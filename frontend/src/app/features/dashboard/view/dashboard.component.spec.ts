@@ -759,6 +759,13 @@ describe('DashboardComponent', () => {
       .find(button => button.textContent?.includes('Portfolio AI Thesis')) as HTMLButtonElement;
     expect(thesisButton.disabled).toBe(true);
     expect(page.querySelector('.holdings-table')).toBeNull();
+    const fnoTab = Array.from(page.querySelectorAll('[role="tab"]'))
+      .find(button => button.textContent?.includes('F&O')) as HTMLButtonElement;
+    fnoTab.click();
+    fixture.detectChanges();
+    expect(page.textContent)
+      .toContain('Options and futures are not separately classified by the connected broker yet.');
+    expect(fnoTab.textContent).toContain('F&O · 0.0%');
   });
 
   it('defaults auto refresh on and dispatches immediately when enabled, then every 60 seconds', () => {
@@ -1063,6 +1070,14 @@ describe('DashboardComponent', () => {
     expect(fixture.componentInstance.portfolioInvestedLabel()).toContain('771,152.04');
     expect(fixture.componentInstance.portfolioCashLabel()).toContain('797.76');
     expect(fixture.componentInstance.portfolioProfitLossLabel()).toContain('262,157.96');
+    const page = fixture.nativeElement as HTMLElement;
+    const weightHeader = Array.from(page.querySelectorAll('.holdings-table thead th'))
+      .find(header => header.textContent?.includes('WEIGHT %'));
+    const weightColumnIndex = Array.from(weightHeader?.parentElement?.children ?? [])
+      .indexOf(weightHeader as HTMLTableCellElement);
+    const firstHoldingRow = page.querySelector('.holdings-table tbody tr');
+    expect(firstHoldingRow?.children[weightColumnIndex]?.textContent?.trim())
+      .toBe('99.9%');
 
     store.dispatch(syncBrokerSuccess({
       result: { ...result, availableCash: null }
@@ -1110,6 +1125,81 @@ describe('DashboardComponent', () => {
     }));
     fixture.detectChanges();
     expect(fixture.componentInstance.portfolioValueLabel()).toContain('0.00');
+  });
+
+  it('left-aligns Portfolio equity headings, filters, and values to shared column widths', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    loadHoldings([{
+      symbol: 'SAMPLE',
+      exchange: 'NSE',
+      assetType: 'Equity',
+      quantity: 1,
+      averageCost: 100,
+      marketPrice: 110,
+      marketValue: 110,
+      profitLoss: 10,
+      returnPercentage: 10,
+      allocationPercentage: 100,
+      fno: true,
+    }]);
+    fixture.detectChanges();
+
+    const table = fixture.nativeElement.querySelector(
+      'app-gghp-data-table .holdings-table',
+    ) as HTMLTableElement;
+    const headers = table.tHead?.rows[0];
+    const filterRow = table.tHead?.rows[1];
+    const dataRow = table.tBodies[0]?.rows[0];
+    const widths = Array.from(
+      table.querySelectorAll('colgroup col'),
+    ) as HTMLTableColElement[];
+    const expectedColumns = [
+      'TICKER',
+      'ACTION',
+      'WEIGHT %',
+      'P&L',
+      'RETURN %',
+      '1D %',
+      '1M %',
+      '3M %',
+    ] as const;
+
+    expect(widths[0].style.width).toBe('2.5rem');
+    expect(widths[1].style.width).toBe('2.5rem');
+    for (const column of expectedColumns) {
+      const index = Array.from(headers?.cells ?? []).findIndex((cell) =>
+        cell.textContent?.trim().startsWith(column),
+      );
+      expect(index).toBeGreaterThanOrEqual(2);
+      expect(widths[index].style.width).toBe('');
+      expect(headers?.cells[index].classList.contains('column-align-left')).toBe(true);
+      expect(filterRow?.cells[index].classList.contains('column-align-left')).toBe(true);
+      expect(dataRow?.cells[index].classList.contains('column-align-left')).toBe(true);
+      expect(headers?.cells[index].style.width).toBe('');
+      expect(filterRow?.cells[index].style.width).toBe('');
+      expect(dataRow?.cells[index].style.width).toBe('');
+    }
+
+    for (const column of [
+      { label: 'HORIZON', minWidth: '9.25rem' },
+      { label: 'GATE WHY', minWidth: '8rem' },
+      { label: 'AI REVIEW', minWidth: '8rem' },
+    ]) {
+      const index = Array.from(headers?.cells ?? []).findIndex((cell) =>
+        cell.textContent?.trim().startsWith(column.label),
+      );
+      expect(widths[index].style.minWidth).toBe(column.minWidth);
+    }
+
+    const tickerIndex = Array.from(headers?.cells ?? []).findIndex((cell) =>
+      cell.textContent?.trim().startsWith('TICKER'),
+    );
+    expect(dataRow?.cells[tickerIndex].querySelectorAll('.data-table-badge')).toHaveLength(2);
+    expect(dataRow?.cells[0].querySelector('.expansion-toggle')).not.toBeNull();
+    expect(dataRow?.cells[1].querySelector('input[type="checkbox"]')).not.toBeNull();
+    fixture.destroy();
   });
 
   it('omits redundant connected configuration messaging and pending-sync filler', () => {
@@ -1394,7 +1484,7 @@ describe('DashboardComponent', () => {
       'Equities · 60.0%',
       'Trading · 0.0%',
       'Mutual Funds · 40.0%',
-      'F&O · —'
+      'F&O · 0.0%'
     ]);
     expect(page.textContent).toContain('₹900.00');
     expect(page.textContent).toContain('₹100.00');

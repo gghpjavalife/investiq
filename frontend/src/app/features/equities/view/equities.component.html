@@ -96,7 +96,14 @@
             No database timestamp
           }
         </span>
-        <div class="stage-step">
+        <button
+          class="stage-step"
+          type="button"
+          [disabled]="index !== 3 || (activeInstrumentKeys().length === 0 && publishedRows().length === 0)"
+          [attr.aria-pressed]="index === 3 ? selectedPipelineStage() === 'Enrichment' : null"
+          [attr.aria-label]="index === 3 ? stage.name + ': ' + stage.detail : null"
+          (click)="selectEnrichmentStage()"
+        >
           <div class="stage-copy">
             <svg class="stage-icon" viewBox="0 0 24 24" aria-hidden="true">
               @switch (index) {
@@ -120,11 +127,15 @@
             </svg>
             <strong>{{ stage.name }}</strong>
             <span class="stage-count">
-              {{ stage.name === 'Technical Screen' ? 'P' : '' }}{{ stage.count
-              }}<small> / {{ stage.total }}</small>
+              @if (stage.name === 'AI Thesis') {
+                {{ stage.count }}
+              } @else {
+                {{ stage.name === 'Technical Screen' ? 'P' : '' }}{{ stage.count
+                }}<small> / {{ stage.total }}</small>
+              }
             </span>
           </div>
-        </div>
+        </button>
         @if (index === 2) {
           <details #jevSettingsPopover class="jev-settings-popover">
             <summary
@@ -158,7 +169,13 @@
                   <article class="jev-setting-control">
                     <div class="jev-setting-copy">
                       <strong>{{ control.label }}</strong>
-                      <span class="jev-info-icon" role="img" [attr.aria-label]="'Info: ' + control.help" [title]="control.help">i</span>
+                      <span
+                        class="jev-info-icon"
+                        tabindex="0"
+                        role="img"
+                        [attr.aria-label]="'Info: ' + control.help"
+                        [title]="control.help"
+                      >i</span>
                       <small [id]="'jev-help-' + control.key">{{ control.help }}</small>
                     </div>
                     <label class="jev-toggle">
@@ -193,6 +210,7 @@
                     <strong>Required history bars</strong>
                     <span
                       class="jev-info-icon"
+                      tabindex="0"
                       role="img"
                       aria-label="Info: Minimum daily candle history needed for technical calculations; this is not a JEV rejection rule."
                       title="Minimum daily candle history needed for technical calculations; this is not a JEV rejection rule."
@@ -295,16 +313,37 @@
     </section>
   }
 
-  @if (publishedRows().length > 0) {
+  @if (publishedRows().length > 0 || selectedPipelineStage() === 'Enrichment') {
     <section class="results-section" aria-labelledby="published-results-title">
       <div class="results-heading">
         <div>
           <p class="eyebrow">Research results</p>
-          <h2 id="published-results-title">Published scanner results</h2>
+          <h2 id="published-results-title">
+            {{ selectedPipelineStage() === 'Enrichment' ? 'Published Stage 3 enrichment records' : 'Published scanner results' }}
+          </h2>
           <p>
             {{ publishedRows().length }} source rows · snapshot
             {{ publishedRowsBatchId() || 'unavailable' }}
           </p>
+          @if (selectedPipelineStage() === 'Enrichment') {
+            <p>
+              {{ enrichmentRows().length }} published records from
+              {{ activeFilteredEligibleRows().length }} Stage 2 eligible rows.
+              No enrichment run was started.
+            </p>
+            <p>
+              Stage 2 eligible: {{ stage3LookupCounts().eligible }} ·
+              Retrieved (FOUND/STALE/published): {{ stage3LookupCounts().retrieved }} ·
+              MISSING: {{ stage3LookupCounts().missing }} ·
+              UNAVAILABLE: {{ stage3LookupCounts().unavailable }}
+            </p>
+            @if (stage3LookupCounts().loading > 0) {
+              <p role="status">
+                LOADING: checking saved Stage 3 records for
+                {{ stage3LookupCounts().loading }} eligible rows.
+              </p>
+            }
+          }
         </div>
       </div>
 
@@ -417,7 +456,7 @@
       <app-gghp-data-table
         #scannerResultsTable
         class="scanner-results-table"
-        [rows]="quickFilteredRows()"
+        [rows]="scannerRows()"
         [columns]="scannerTableColumns()"
         [rowIdentity]="scannerRowIdentity"
         [defaultSort]="scannerDefaultSort"
@@ -428,10 +467,16 @@
         [toolbarActions]="scannerToolbarActions()"
         [footerActions]="scannerFooterActions"
         [selectionSummary]="scannerSelectionSummary()"
-        [ariaLabel]="'Published equity scanner results'"
+        [ariaLabel]="selectedPipelineStage() === 'Enrichment'
+          ? 'Published Stage 3 enrichment records'
+          : 'Published equity scanner results'"
         [loading]="snapshotLoading()"
-        [emptyMessage]="'No rows match the active quick filter.'"
-        [filterEmptyMessage]="'No rows match the active quick and column filters.'"
+        [emptyMessage]="selectedPipelineStage() === 'Enrichment'
+          ? stage3EmptyMessage()
+          : 'No rows match the active quick filter.'"
+        [filterEmptyMessage]="selectedPipelineStage() === 'Enrichment'
+          ? 'No enrichment rows match the active quick and column filters.'
+          : 'No rows match the active quick and column filters.'"
         (action)="handleScannerTableAction($event)"
         (selectionChange)="updateTableSelection($event)"
         (expandedChange)="updateExpandedRows($event)"

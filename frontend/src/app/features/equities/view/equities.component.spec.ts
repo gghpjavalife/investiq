@@ -11,6 +11,7 @@ import {
   loadPublishedCatalogSuccess,
   loadPublishedRows,
   loadPublishedRowsSuccess,
+  publishedSnapshotFailure,
   runEquityThesisBatch,
   runEquityThesisBatchSuccess,
 } from '../store/equity-scanner.actions';
@@ -445,8 +446,259 @@ describe('EquitiesComponent', () => {
     expect(component.stageSummary()[2].count).toBe(1);
     expect(component.stageSummary()[3].count).toBe(1);
     expect(component.stageSummary()[3].total).toBe(1);
+    expect(component.stageSummary()[4].count).toBe(1);
+    expect(component.stageSummary()[4].total).toBe(1);
     expect(intelligenceApi.equityThesisBatch).not.toHaveBeenCalled();
-    expect((fixture.nativeElement as HTMLElement).textContent).toContain('High-Volume Breakouts');
+    const nativeElement = fixture.nativeElement as HTMLElement;
+    expect(nativeElement.textContent).toContain('High-Volume Breakouts');
+    expect(nativeElement.querySelectorAll('.stage-count')[4].textContent?.trim()).toBe('1');
+  });
+
+  it('shows published Stage 3 records when selected without starting an enrichment or AI run', async () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    const store = TestBed.inject(Store);
+    const dispatch = vi.spyOn(store, 'dispatch');
+    const listings = [listing('CACHED'), listing('MISSING')];
+    const rows = [
+      baseRow('CACHED', {
+        enrichment: {
+          cache_source: 'TURSO_CACHE',
+          cache_lookup_status: 'FOUND',
+          cache_fresh: true,
+          derivatives: { status: 'OK' },
+        },
+      }),
+      baseRow('MISSING', { enrichment: { cache_lookup_status: 'MISSING' } }),
+    ];
+
+    component.selectUniverse('all');
+    store.dispatch(loadPublishedCatalogSuccess({ catalog: catalog(listings) }));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(component.snapshotLoading()).toBe(true);
+
+    const nativeElement = fixture.nativeElement as HTMLElement;
+    const enrichmentButton = nativeElement.querySelectorAll<HTMLButtonElement>(
+      '.pipeline-stage .stage-step',
+    )[3];
+    dispatch.mockClear();
+    enrichmentButton.click();
+    fixture.detectChanges();
+    expect(component.selectedPipelineStage()).toBe('Enrichment');
+    expect(component.stage3EmptyMessage()).toBe('Loading published Stage 3 data...');
+    expect(dispatch).not.toHaveBeenCalled();
+
+    store.dispatch(publishRows(...rows));
+    fixture.detectChanges();
+    expect(component.scannerRows().map((row) => row.ticker)).toEqual(['CACHED']);
+    expect(component.enrichmentRows().map((row) => row.ticker)).toEqual(['CACHED']);
+    expect(intelligenceApi.equityThesisBatch).not.toHaveBeenCalled();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain(
+      'Published Stage 3 enrichment records',
+    );
+
+    enrichmentButton.click();
+    fixture.detectChanges();
+    expect(component.selectedPipelineStage()).toBeNull();
+    expect(component.scannerRows().map((row) => row.ticker)).toEqual(['CACHED', 'MISSING']);
+    fixture.destroy();
+  });
+
+  it('reloads saved Stage 3 data on selection and does not repeat completed lookups', () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    const store = TestBed.inject(Store);
+    const dispatch = vi.spyOn(store, 'dispatch');
+    const selected = listing('LOOKUP');
+    const missing = baseRow('LOOKUP', {
+      enrichment: { cache_lookup_status: 'MISSING' },
+    });
+
+    component.selectUniverse('all');
+    store.dispatch(loadPublishedCatalogSuccess({ catalog: catalog([selected]) }));
+    fixture.detectChanges();
+    store.dispatch(
+      loadPublishedRowsSuccess({
+        response: {
+          status: 'AVAILABLE',
+          batchId: 'snapshot-1',
+          rows: [missing],
+          message: null,
+        },
+      }),
+    );
+    fixture.detectChanges();
+    dispatch.mockClear();
+
+    component.selectEnrichmentStage();
+
+    expect(dispatch).toHaveBeenCalledWith(
+      loadPublishedRows({
+        instrumentKeys: [selected.instrumentKey],
+        jevSettings: DEFAULT_JEV_ELIGIBILITY_SETTINGS,
+      }),
+    );
+    expect(component.stage3LookupCounts()).toEqual({
+      eligible: 1,
+      retrieved: 0,
+      missing: 0,
+      unavailable: 0,
+      loading: 1,
+    });
+    expect(intelligenceApi.equityThesisBatch).not.toHaveBeenCalled();
+
+    store.dispatch(
+      loadPublishedRowsSuccess({
+        response: {
+          status: 'AVAILABLE',
+          batchId: 'snapshot-1',
+          rows: [missing],
+          message: null,
+        },
+      }),
+    );
+    fixture.detectChanges();
+    expect(component.stage3LookupCounts()).toEqual({
+      eligible: 1,
+      retrieved: 0,
+      missing: 1,
+      unavailable: 0,
+      loading: 0,
+    });
+
+    dispatch.mockClear();
+    component.selectEnrichmentStage();
+    component.selectEnrichmentStage();
+    expect(dispatch).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: '[Equity Scanner] Load Published Rows' }),
+    );
+    expect(component.publishedRows()).toHaveLength(1);
+    fixture.destroy();
+  });
+
+  it('counts mixed found, missing, and unavailable Stage 3 lookup outcomes', () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    const store = TestBed.inject(Store);
+    component.selectUniverse('all');
+    const rows = [
+      baseRow('FOUND', {
+        enrichment: {
+          cache_source: 'TURSO_CACHE',
+          cache_fresh: true,
+          cache_lookup_status: 'FOUND',
+          derivatives: { status: 'OK' },
+        },
+      }),
+      baseRow('STALE', {
+        enrichment: {
+          cache_source: 'TURSO_CACHE',
+          cache_fresh: false,
+          cache_lookup_status: 'STALE',
+          derivatives: { status: 'OK' },
+        },
+      }),
+      baseRow('PUBLISHED', { enrichment: { sector: 'Technology' } }),
+      baseRow('MISSING', { enrichment: { cache_lookup_status: 'MISSING' } }),
+      baseRow('UNAVAILABLE', { enrichment: { cache_lookup_status: 'UNAVAILABLE' } }),
+      baseRow('INVALID', { enrichment: { cache_lookup_status: 'INVALID_TIMESTAMP' } }),
+    ];
+    store.dispatch(publishRows(...rows));
+    component.selectEnrichmentStage();
+    store.dispatch(
+      loadPublishedRowsSuccess({
+        response: {
+          status: 'PARTIAL',
+          batchId: 'snapshot-1',
+          rows,
+          message: 'Stage 3 lookup partially unavailable.',
+        },
+      }),
+    );
+    fixture.detectChanges();
+
+    expect(component.stage3LookupCounts()).toEqual({
+      eligible: 6,
+      retrieved: 3,
+      missing: 1,
+      unavailable: 2,
+      loading: 0,
+    });
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain(
+      'Retrieved (FOUND/STALE/published): 3',
+    );
+    fixture.destroy();
+  });
+
+  it('distinguishes an empty Stage 3 result from an unavailable lookup or request error', () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    const store = TestBed.inject(Store);
+
+    component.selectUniverse('all');
+    store.dispatch(
+      publishRows(baseRow('MISSING', { enrichment: { cache_lookup_status: 'MISSING' } })),
+    );
+    component.selectEnrichmentStage();
+    fixture.detectChanges();
+    expect(component.stage3EmptyMessage()).toBe(
+      'No published Stage 3 enrichment records are available. No enrichment run was started.',
+    );
+
+    store.dispatch(
+      publishRows(baseRow('UNAVAILABLE', { enrichment: { cache_lookup_status: 'UNAVAILABLE' } })),
+    );
+    fixture.detectChanges();
+    expect(component.stage3EmptyMessage()).toContain('cache lookup is unavailable');
+
+    store.dispatch(publishedSnapshotFailure({ message: 'Published rows could not be loaded.' }));
+    fixture.detectChanges();
+    expect(component.stage3EmptyMessage()).toBe('Published Stage 3 data could not be loaded.');
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain(
+      'Published rows could not be loaded.',
+    );
+    fixture.destroy();
+  });
+
+  it('retries unavailable published Stage 3 rows through the existing snapshot action', () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    const store = TestBed.inject(Store);
+    const dispatch = vi.spyOn(store, 'dispatch');
+    const oneListing = listing('RETRY');
+
+    component.selectUniverse('all');
+    store.dispatch(loadPublishedCatalogSuccess({ catalog: catalog([oneListing]) }));
+    fixture.detectChanges();
+    store.dispatch(
+      loadPublishedRowsSuccess({
+        response: {
+          status: 'UNAVAILABLE',
+          batchId: null,
+          rows: [],
+          message: 'Published rows unavailable.',
+        },
+      }),
+    );
+    fixture.detectChanges();
+    dispatch.mockClear();
+
+    component.selectEnrichmentStage();
+
+    expect(dispatch).toHaveBeenCalledWith(
+      loadPublishedRows({
+        instrumentKeys: [oneListing.instrumentKey],
+        jevSettings: DEFAULT_JEV_ELIGIBILITY_SETTINGS,
+      }),
+    );
+    expect(component.snapshotLoading()).toBe(true);
+    fixture.destroy();
   });
 
   it('counts cached Stage 3 data and displays its stale state and source timestamp', () => {

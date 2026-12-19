@@ -3,8 +3,11 @@ package com.investiq.portfolio.repository;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.investiq.equities.service.JevEligibilityPolicy;
 import com.investiq.portfolio.model.HoldingResearchIdentity;
@@ -13,6 +16,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -21,6 +25,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Flow;
+import java.util.concurrent.TimeUnit;
+import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.Test;
@@ -630,6 +638,18 @@ class HttpTursoResearchRepositoryTests {
             .orElseThrow();
         assertThat(missingRow.enrichment())
             .containsEntry("cache_lookup_status", "MISSING");
+
+        ArgumentCaptor<HttpRequest> requests = ArgumentCaptor.forClass(HttpRequest.class);
+        verify(client, times(5)).send(requests.capture(), any());
+        assertThat(requests.getAllValues()).allSatisfy(request -> {
+            try {
+                JsonNode body = mapper.readTree(readRequestBody(request));
+                String sql = body.path("requests").get(0).path("stmt").path("sql").asText();
+                assertThat(sql.stripLeading().toUpperCase(Locale.ROOT)).startsWith("SELECT ");
+            } catch (Exception exception) {
+                throw new AssertionError("Could not inspect read-only repository query.", exception);
+            }
+        });
     }
 
     @Test
@@ -880,6 +900,33 @@ class HttpTursoResearchRepositoryTests {
         when(response.statusCode()).thenReturn(200);
         when(response.body()).thenReturn(body);
         return response;
+    }
+
+    private String readRequestBody(HttpRequest request) throws Exception {
+        CompletableFuture<String> completedBody = new CompletableFuture<>();
+        StringBuilder body = new StringBuilder();
+        request.bodyPublisher().orElseThrow().subscribe(new Flow.Subscriber<ByteBuffer>() {
+            @Override
+            public void onSubscribe(Flow.Subscription subscription) {
+                subscription.request(Long.MAX_VALUE);
+            }
+
+            @Override
+            public void onNext(ByteBuffer value) {
+                body.append(StandardCharsets.UTF_8.decode(value));
+            }
+
+            @Override
+            public void onError(Throwable error) {
+                completedBody.completeExceptionally(error);
+            }
+
+            @Override
+            public void onComplete() {
+                completedBody.complete(body.toString());
+            }
+        });
+        return completedBody.get(5, TimeUnit.SECONDS);
     }
 
     private String stage3CacheKey(

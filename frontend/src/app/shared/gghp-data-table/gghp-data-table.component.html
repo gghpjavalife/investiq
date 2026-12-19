@@ -104,6 +104,21 @@
 
       <div class="table-container">
         <table class="holdings-table" [attr.aria-label]="ariaLabel()">
+          <colgroup>
+            @if (expandableConfig()) {
+              <col class="expansion-column" style="width: 2.5rem; min-width: 2.5rem" />
+            }
+            @if (selectionConfig()) {
+              <col class="selection-column" style="width: 2.5rem; min-width: 2.5rem" />
+            }
+            @for (column of visibleColumns(); track column.key) {
+              <col
+                [style.width]="column.preferredWidth ?? column.width ?? null"
+                [style.min-width]="column.minWidth ?? null"
+                [style.max-width]="column.maxWidth ?? null"
+              />
+            }
+          </colgroup>
           <thead>
             <tr>
               @if (expandableConfig()) {
@@ -125,10 +140,7 @@
                 <th
                   scope="col"
                   [attr.aria-sort]="sortIndicator(column)"
-                  [style.width]="column.preferredWidth ?? column.width ?? null"
-                  [style.min-width]="column.minWidth ?? null"
-                  [style.max-width]="column.maxWidth ?? null"
-                  [style.text-align]="cellAlign(column)"
+                  class="column-align-left"
                   [class.financial-column]="
                     ['currency', 'percent', 'number'].includes(column.kind ?? '')
                   "
@@ -162,16 +174,13 @@
                 }
                 @for (column of visibleColumns(); track column.key) {
                   <th
-                    [style.width]="column.preferredWidth ?? column.width ?? null"
-                    [style.min-width]="column.minWidth ?? null"
-                    [style.max-width]="column.maxWidth ?? null"
-                    [style.text-align]="cellAlign(column)"
+                    class="column-align-left"
                     [class.financial-column]="
                       ['currency', 'percent', 'number'].includes(column.kind ?? '')
                     "
                   >
                     @if (column.filter; as filter) {
-                      <details class="column-filter-details">
+                      <details class="column-filter-details column-align-left">
                         <summary [attr.aria-label]="'Filter ' + column.label">Filter</summary>
                         <div class="column-filter">
                           @if (filter.type === 'text') {
@@ -307,13 +316,10 @@
                   <td
                     [class.ticker-cell]="column.key === 'symbol'"
                     [class.horizon-column]="column.key === 'horizon'"
+                    class="column-align-left"
                     [class.financial-cell]="
                       ['currency', 'percent', 'number'].includes(column.kind ?? '')
                     "
-                    [style.width]="column.preferredWidth ?? column.width ?? null"
-                    [style.min-width]="column.minWidth ?? null"
-                    [style.max-width]="column.maxWidth ?? null"
-                    [style.text-align]="cellAlign(column)"
                     [attr.data-action]="
                       column.dataAttribute === 'action' ? displayValue(row, column) : null
                     "

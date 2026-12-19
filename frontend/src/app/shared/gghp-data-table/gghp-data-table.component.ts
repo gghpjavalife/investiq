@@ -308,13 +308,6 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
     return Math.max(0, Math.min(100, (meter.value / meter.max) * 100));
   }
 
-  cellAlign(column: GghpDataTableColumn<T>): string {
-    if (column.align) {
-      return column.align;
-    }
-    return ['currency', 'percent', 'number'].includes(column.kind ?? '') ? 'right' : 'left';
-  }
-
   sortByEvent(column: GghpDataTableColumn<T>): void {
     this.sortBy(column);
   }

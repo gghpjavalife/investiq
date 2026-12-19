@@ -381,7 +381,7 @@ export class DashboardComponent implements OnInit {
       case 'Mutual Funds':
         return 'No mutual-fund holdings were returned by the connected broker. Check the Mutual Funds tab to import a statement.';
       case 'F&O':
-        return 'No F&O positions are available from the connected broker adapter.';
+        return 'Options and futures are not separately classified by the connected broker yet.';
     }
   });
   readonly tableColumns = computed(() =>
@@ -413,7 +413,6 @@ export class DashboardComponent implements OnInit {
       preferredWidth: this.equityColumnWidth(column.key),
       minWidth: this.equityColumnMinWidth(column.key),
       maxWidth: this.equityColumnMaxWidth(column.key),
-      align: ['currency', 'percent', 'number'].includes(column.kind) ? 'right' : 'left',
       dataAttribute: column.key === 'action'
         ? 'action'
         : column.key === 'gateReason'
@@ -2054,7 +2053,7 @@ export class DashboardComponent implements OnInit {
   holdingsTabLabel(tab: HoldingsTab): string {
     const assetType = this.assetTypeForTab(tab);
     if (assetType === null) {
-      return `${tab} · —`;
+      return `${tab} · 0.0%`;
     }
     const allocation = this.holdings()
       .filter(holding => (holding.assetType ?? 'Equity') === assetType)
@@ -2388,26 +2387,8 @@ export class DashboardComponent implements OnInit {
 
   private equityColumnWidth(key: PortfolioColumnKey): string | undefined {
     switch (key) {
-      case 'symbol':
-        return '10rem';
-      case 'action':
-        return '11rem';
-      case 'allocationPercentage':
-      case 'returnPercentage':
-      case 'dailyChange':
-      case 'oneMonthChange':
-      case 'threeMonthChange':
-        return '7.5rem';
-      case 'profitLoss':
-      case 'marketValue':
-        return '9rem';
-      case 'marketPrice':
-      case 'averageCost':
-        return '8rem';
       case 'horizon':
-        return '9.5rem';
-      case 'technicalScore':
-        return '8.5rem';
+        return '9.25rem';
       default:
         return undefined;
     }
@@ -2415,19 +2396,11 @@ export class DashboardComponent implements OnInit {
 
   private equityColumnMinWidth(key: PortfolioColumnKey): string | undefined {
     switch (key) {
-      case 'symbol': return '9rem';
-      case 'action': return '10rem';
-      case 'horizon': return '9rem';
+      case 'horizon': return '9.25rem';
       case 'gateReason':
-      case 'aiReview': return '12rem';
-      case 'technicalScore': return '8rem';
-      case 'profitLoss':
-      case 'marketValue':
-      case 'marketPrice':
-      case 'averageCost': return '7rem';
+      case 'aiReview': return '8rem';
       default:
-        return ['allocationPercentage', 'returnPercentage', 'dailyChange',
-          'oneMonthChange', 'threeMonthChange'].includes(key) ? '6.5rem' : undefined;
+        return undefined;
     }
   }
 
@@ -2546,7 +2519,9 @@ export class DashboardComponent implements OnInit {
         }
         return 'NOT RATED';
       case 'allocationPercentage':
-        return holding.allocationPercentage;
+        return this.selectedHoldingsTab() === 'Mutual Funds'
+          ? holding.allocationPercentage
+          : this.portfolioWeightPercentage(holding);
       case 'profitLoss':
         return holding.profitLoss;
       case 'returnPercentage':
@@ -2590,6 +2565,15 @@ export class DashboardComponent implements OnInit {
       case 'navDate':
         return null;
     }
+  }
+
+  private portfolioWeightPercentage(holding: CalculatedHolding): number {
+    const totalPortfolioValue = this.portfolioTotalValue();
+    return totalPortfolioValue === null
+      ? holding.allocationPercentage
+      : totalPortfolioValue > 0
+        ? Math.abs(holding.marketValue) / totalPortfolioValue * 100
+        : 0;
   }
 
   private compareValues(left: string | number, right: string | number): number {

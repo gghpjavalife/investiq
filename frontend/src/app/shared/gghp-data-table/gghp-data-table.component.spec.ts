@@ -187,12 +187,71 @@ describe('GghpDataTableComponent', () => {
         (row) => row.querySelector('td')?.textContent?.trim() ?? '',
       );
     expect(names()).toEqual(['Missing', 'Low', 'One', 'Two']);
+      const missingScore = Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll('tbody tr'),
+      )
+        .find((row) => row.textContent?.includes('Missing'))
+        ?.querySelectorAll('td')[1] as HTMLTableCellElement | undefined;
+      expect(missingScore?.textContent?.trim()).toBe('—');
+      expect(missingScore?.classList.contains('column-align-left')).toBe(true);
 
     (
       fixture.nativeElement.querySelector('[aria-label="Sort by Score"]') as HTMLButtonElement
     ).click();
     fixture.detectChanges();
     expect(names()).toEqual(['Two', 'One', 'Low', 'Missing']);
+    fixture.destroy();
+  });
+
+  it('uses shared widths and left-aligns headers, filters, and values', async () => {
+    const fixture = await createTable();
+    fixture.componentRef.setInput('columns', [
+      {
+        ...columns[0],
+        preferredWidth: '10rem',
+        minWidth: '9rem',
+      },
+      {
+        ...columns[1],
+        preferredWidth: '7.5rem',
+        minWidth: '6.5rem',
+      },
+    ]);
+    fixture.componentRef.setInput('selectionConfig', { selectedKeys: new Set<string>() });
+    fixture.detectChanges();
+
+    const table = fixture.nativeElement.querySelector('table') as HTMLTableElement;
+    const configuredWidths = Array.from(
+      table.querySelectorAll('colgroup col'),
+    ) as HTMLTableColElement[];
+    expect(configuredWidths.map((column) => column.style.width)).toEqual([
+      '2.5rem',
+      '10rem',
+      '7.5rem',
+    ]);
+    expect(configuredWidths[0].classList.contains('selection-column')).toBe(true);
+
+    const scoreHeader = table.querySelector(
+      'button[aria-label="Sort by Score"]',
+    )?.closest('th') as HTMLTableCellElement;
+    const scoreIndex = Array.from(scoreHeader.parentElement?.children ?? []).indexOf(scoreHeader);
+    const filterCell = table.querySelector('.column-filter-row')?.children[
+      scoreIndex
+    ] as HTMLTableCellElement;
+    const valueCell = table.querySelector('tbody tr')?.children[
+      scoreIndex
+    ] as HTMLTableCellElement;
+
+    expect(scoreHeader.classList.contains('column-align-left')).toBe(true);
+    expect(scoreHeader.classList.contains('column-align-right')).toBe(false);
+    expect(filterCell.classList.contains('column-align-left')).toBe(true);
+    expect(
+      filterCell.querySelector('details')?.classList.contains('column-align-left'),
+    ).toBe(true);
+    expect(valueCell.classList.contains('column-align-left')).toBe(true);
+    expect(scoreHeader.style.width).toBe('');
+    expect(filterCell.style.width).toBe('');
+    expect(valueCell.style.width).toBe('');
     fixture.destroy();
   });
 
@@ -475,7 +534,17 @@ describe('GghpDataTableComponent', () => {
     fixture.detectChanges();
     const nativeElement = fixture.nativeElement as HTMLElement;
     const row = nativeElement.querySelector('tbody tr') as HTMLTableRowElement;
+    const utilityColumns = Array.from(
+      nativeElement.querySelectorAll('colgroup col'),
+    ) as HTMLTableColElement[];
 
+    expect(utilityColumns.map((column) => column.style.width)).toEqual([
+      '2.5rem',
+      '2.5rem',
+      '',
+    ]);
+    expect(utilityColumns[0].classList.contains('expansion-column')).toBe(true);
+    expect(utilityColumns[1].classList.contains('selection-column')).toBe(true);
     expect(row.getAttribute('data-expanded')).toBeNull();
     (row.querySelector('input[type="checkbox"]') as HTMLInputElement).click();
     fixture.detectChanges();
