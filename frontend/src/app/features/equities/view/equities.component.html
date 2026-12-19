@@ -15,7 +15,7 @@
         <option value="nse">NSE</option>
         <option value="bse">BSE</option>
         <option value="individual">Select individual stocks</option>
-        <option value="select">Choose a universe…</option>
+        <option value="select">Choose a universe...</option>
       </select>
     </label>
     @if (universe() === 'portfolio' && activeInstrumentKeys().length === 0) {
@@ -59,10 +59,7 @@
       @if (catalog(); as snapshot) {
         <span>{{ snapshot.status }} · {{ snapshot.totalSymbols.toLocaleString() }} symbols</span>
         @if (snapshot.publishedAt) {
-          <span
-            >Published
-            {{ snapshot.publishedAt | date: 'd MMM y, HH:mm' : 'Asia/Kolkata' }} IST</span
-          >
+          <span>Published {{ snapshot.publishedAt }}</span>
         }
         @if (snapshot.message) {
           <span>{{ snapshot.message }}</span>
@@ -76,6 +73,10 @@
     }
   </section>
 
+  @if (publishedRowsMessage() && publishedRows().length > 0) {
+    <p class="notice" role="status">{{ publishedRowsMessage() }}</p>
+  }
+
   <section class="pipeline" aria-label="Scanner stages">
     @for (stage of stageSummary(); track stage.name; let index = $index) {
       <article
@@ -85,15 +86,65 @@
         [class.stage-idle]="stage.status === 'idle'"
         [class.stage-loading]="stage.status === 'loading'"
         [class.stage-unavailable]="stage.status === 'unavailable'"
+        [attr.aria-label]="stage.name + ': ' + stage.detail"
+        [title]="stage.detail"
       >
-        <span class="stage-index">{{ index + 1 }}</span>
-        <div class="stage-copy">
-          <strong>{{ stage.name }}</strong>
-          <span class="stage-count"
-            >{{ stage.count }}<small> / {{ stage.total }}</small></span
-          >
-          <span class="stage-detail">{{ stage.detail }}</span>
+        <span class="stage-updated">
+          @if (stage.timestamp) {
+            {{ index === 1 ? 'Quote' : 'DB' }} · {{ stage.timestamp }}
+          } @else {
+            No database timestamp
+          }
+        </span>
+        <div class="stage-step">
+          <div class="stage-copy">
+            <svg class="stage-icon" viewBox="0 0 24 24" aria-hidden="true">
+              @switch (index) {
+                @case (0) {
+                  <path d="M3 3v18h18M7 14l4-4 3 3 6-7M17 6h3v3" />
+                }
+                @case (1) {
+                  <path d="M2 12h4l3-7 4 14 3-7h6" />
+                }
+                @case (2) {
+                  <path d="M6 4v16M4 8h4M4 15h4M12 3v18M10 7h4M10 16h4M18 5v14M16 9h4" />
+                }
+                @case (3) {
+                  <ellipse cx="12" cy="5" rx="8" ry="3" />
+                  <path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" />
+                }
+                @case (4) {
+                  <path d="m5 7 7-4 7 4v10l-7 4-7-4zM5 7l7 4 7-4M12 11v10M2 12h3M19 12h3" />
+                }
+              }
+            </svg>
+            <strong>{{ stage.name }}</strong>
+            <span class="stage-count">
+              {{ stage.name === 'Technical Screen' ? 'P' : '' }}{{ stage.count
+              }}<small> / {{ stage.total }}</small>
+            </span>
+          </div>
         </div>
+        @if (index === 2) {
+          <details class="jev-settings-popover">
+            <summary
+              class="jev-settings-trigger"
+              aria-label="JEV settings availability"
+              title="JEV settings availability"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="m14 5 5 5M4 20l4.2-.8L20 7.4 16.6 4 4.8 15.8z" />
+              </svg>
+            </summary>
+            <section class="jev-settings-panel empty-state" role="dialog" aria-label="JEV settings unavailable">
+              <h2>JEV settings are server-managed</h2>
+              <p>
+                The backend does not expose a safe editable JEV configuration contract.
+                Explore cannot change thresholds or apply settings.
+              </p>
+            </section>
+          </details>
+        }
       </article>
     }
   </section>
@@ -185,40 +236,69 @@
           </div>
           <div class="scanner-detail-groups">
             @for (group of scannerDetailGroups(row); track group.label) {
-              <section>
-                <h3>{{ group.label }}</h3>
+              <details
+                class="scanner-detail-group"
+                [attr.data-detail-group]="group.label"
+              >
+                <summary>
+                  <span class="scanner-detail-group-label">{{ group.label }}</span>
+                  @if (group.panels[0]?.summary; as summary) {
+                    <span
+                      class="scanner-detail-rating"
+                      [class.detail-positive]="group.panels[0].summaryTone === 'positive'"
+                      [class.detail-negative]="group.panels[0].summaryTone === 'negative'"
+                      [class.detail-neutral]="group.panels[0].summaryTone === 'neutral'"
+                    >
+                      {{ summary }}
+                    </span>
+                  }
+                </summary>
                 @for (panel of group.panels; track panel.label) {
-                  <details class="scanner-detail-panel">
-                    <summary>
-                      {{ panel.label }}
-                      @if (panel.summary) {
-                        <span class="scanner-detail-rating">{{ panel.summary }}</span>
-                      }
-                    </summary>
-                    <dl>
+                  <div class="scanner-detail-subgroup">
+                    @if (group.panels.length > 1 || panel.label !== group.label) {
+                      <div class="scanner-detail-subgroup-title">{{ panel.label }}</div>
+                    }
+                    <dl class="scanner-detail-fields">
                       @for (field of panel.fields; track field.key) {
-                        <div>
-                          <dt [attr.title]="field.help ?? null">{{ field.label }}</dt>
+                        <div [class.full-width]="field.value.length > 160">
+                          <dt>
+                            {{ field.label }}
+                            <span
+                              class="scanner-detail-info"
+                              tabindex="0"
+                              [attr.title]="scannerDetailHelp(field)"
+                              [attr.aria-label]="scannerDetailHelp(field)"
+                            >i</span>
+                          </dt>
                           <dd
                             [class.detail-positive]="field.tone === 'positive'"
                             [class.detail-negative]="field.tone === 'negative'"
                             [class.detail-warning]="field.tone === 'warning'"
                             [class.detail-muted]="field.tone === 'muted'"
+                            [attr.title]="field.title ?? null"
                           >
-                            {{ field.value }}
+                            @if (field.value.length > 160) {
+                              <details class="scanner-detail-value-details">
+                                <summary>View full details</summary>
+                                {{ field.value }}
+                              </details>
+                            } @else {
+                              {{ field.value }}
+                            }
                           </dd>
                         </div>
                       }
                     </dl>
-                  </details>
+                  </div>
                 }
-              </section>
+              </details>
             }
           </div>
         </div>
       </ng-template>
       <app-gghp-data-table
         #scannerResultsTable
+        class="scanner-results-table"
         [rows]="quickFilteredRows()"
         [columns]="scannerTableColumns()"
         [rowIdentity]="scannerRowIdentity"

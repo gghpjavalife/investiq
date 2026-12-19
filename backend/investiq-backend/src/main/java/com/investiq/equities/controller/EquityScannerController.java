@@ -1,5 +1,7 @@
 package com.investiq.equities.controller;
 
+import com.investiq.brokers.model.BrokerId;
+import com.investiq.brokers.service.BrokerOAuthService;
 import com.investiq.equities.dto.ScannerRequest;
 import com.investiq.equities.dto.ScannerPipelineRequest;
 import com.investiq.equities.dto.ScannerSnapshotRowsRequest;
@@ -12,9 +14,11 @@ import com.investiq.equities.model.ScannerRow;
 import com.investiq.equities.service.EquityScannerService;
 import com.investiq.portfolio.model.PublishedEquityScannerCatalog;
 import com.investiq.portfolio.model.PublishedEquityScannerRows;
+import com.investiq.security.AuthenticatedOwnerResolver;
 import com.investiq.shared.dto.ApiResponse;
 import jakarta.validation.Valid;
 import java.util.List;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -26,13 +30,19 @@ import org.springframework.web.bind.annotation.RestController;
 public class EquityScannerController {
     private final EquityScannerService scannerService;
     private final ScannerPipelineService pipelineService;
+    private final BrokerOAuthService brokerOAuth;
+    private final AuthenticatedOwnerResolver owners;
 
     public EquityScannerController(
         EquityScannerService scannerService,
-        ScannerPipelineService pipelineService
+        ScannerPipelineService pipelineService,
+        BrokerOAuthService brokerOAuth,
+        AuthenticatedOwnerResolver owners
     ) {
         this.scannerService = scannerService;
         this.pipelineService = pipelineService;
+        this.brokerOAuth = brokerOAuth;
+        this.owners = owners;
     }
 
     @GetMapping("/snapshot/catalog")
@@ -42,10 +52,15 @@ public class EquityScannerController {
 
     @PostMapping("/snapshot/rows")
     public ApiResponse<PublishedEquityScannerRows> publishedRows(
-        @Valid @RequestBody ScannerSnapshotRowsRequest request
+        @Valid @RequestBody ScannerSnapshotRowsRequest request,
+        Authentication authentication
     ) {
+        String activeTokenFingerprint = brokerOAuth.cachedAccessTokenFingerprint(
+            owners.resolveScope(authentication),
+            BrokerId.UPSTOX
+        ).orElse(null);
         return ApiResponse.success(
-            pipelineService.publishedRows(request.instrumentKeys())
+            pipelineService.publishedRows(request.instrumentKeys(), activeTokenFingerprint)
         );
     }
 

@@ -12,9 +12,13 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -329,12 +333,32 @@ class HttpTursoResearchRepositoryTests {
             ))
         );
         var featureNode = payloadNode.putObject("features");
+        featureNode.put("last_price", 100.0);
+        featureNode.put("sma_20", 90.0);
         featureNode.put("rvol_20", 1.2);
         featureNode.put("rsi_14", 56.0);
         featureNode.put("sma_50", 90.0);
+        featureNode.put("sma_200", 80.0);
+        featureNode.put("ema_21", 95.0);
+        featureNode.put("macd_line", 2.0);
+        featureNode.put("macd_signal", 1.0);
+        featureNode.put("macd_hist", 0.5);
+        featureNode.put("bb_lower", 85.0);
+        featureNode.put("adx_14", 25.0);
+        featureNode.put("choppiness_14", 50.0);
+        featureNode.put("mfi_14", 60.0);
+        featureNode.put("vpt", 1.0);
+        featureNode.put("stoch_k", 50.0);
+        featureNode.put("roc_10", 1.0);
+        featureNode.put("dist_52w_high_pct", -5.0);
+        featureNode.put("above_vwap", false);
         featureNode.put("return_1d_pct", 1.25);
         featureNode.put("return_1m_pct", 2.5);
         featureNode.put("return_3m_pct", 7.5);
+        payloadNode.putObject("scanner_fields")
+            .put("horizon_tag", "SHORT + LONG")
+            .put("history_bars", 50)
+            .put("is_locked", false);
         payloadNode.set(
             "decision",
             mapper.valueToTree(Map.of(
@@ -364,17 +388,52 @@ class HttpTursoResearchRepositoryTests {
                 "SHORT + LONG", null, null, null, 0, payload, "2026-12-14T09:00:00+05:30"
             ))
         ));
+        HttpResponse<String> emptyHistoryResponse = httpResponse(tursoResult(
+            List.of("instrument_key", "latest_close", "previous_close",
+                "one_month_base_close", "three_month_base_close", "valid_bars"),
+            List.of()
+        ));
+        String analyticsToken = "test-analytics-token";
+        String enrichmentJson = mapper.writeValueAsString(Map.of(
+            "derivatives", Map.of("status", "NOT_FNO"),
+            "news_and_consensus", Map.of("status", "NO_DATA")
+        ));
+        double enrichmentFetchedAt =
+            Instant.now().getEpochSecond() - 8 * 24 * 60 * 60;
+        String activeToken = "test-active-token";
+        String activeTokenFingerprint = sha256(activeToken);
+        HttpResponse<String> enrichmentResponse = httpResponse(tursoResult(
+            List.of("enrichment_key", "enrichment_json", "fetched_at"),
+            List.of(List.of(
+                stage3CacheKey("NSE_EQ|ABC", "ABC", "NSE", activeToken),
+                enrichmentJson,
+                enrichmentFetchedAt
+            ))
+        ));
         when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
-            .thenReturn(metadata, catalog, metadata, rowResponse);
+            .thenReturn(
+                metadata,
+                catalog,
+                metadata,
+                rowResponse,
+                emptyHistoryResponse,
+                enrichmentResponse
+            );
         var repository = new HttpTursoResearchRepository(
-            new TursoResearchProperties("https://example.turso.io", "test-only-token", 100),
+            new TursoResearchProperties(
+                "https://example.turso.io",
+                "test-only-token",
+                analyticsToken,
+                100
+            ),
             mapper,
             client
         );
 
         var publishedCatalog = repository.findPublishedEquityScannerCatalog();
         var publishedRows = repository.findPublishedEquityScannerRows(
-            List.of("nse_eq:abc")
+            List.of("nse_eq:abc"),
+            activeTokenFingerprint
         );
 
         assertThat(publishedCatalog.status()).isEqualTo("AVAILABLE");
@@ -391,11 +450,365 @@ class HttpTursoResearchRepositoryTests {
         assertThat(publishedRows.rows().getFirst().relativeVolume()).isEqualTo(1.2);
         assertThat(publishedRows.rows().getFirst().piotroskiF()).isEqualTo(7.0);
         assertThat(publishedRows.rows().getFirst().gateReason()).isEqualTo("All Gates Passed");
+        assertThat(publishedRows.rows().getFirst().signalScore()).isEqualTo(93);
+        assertThat(publishedRows.rows().getFirst().positiveChecks()).isEqualTo(17);
+        assertThat(publishedRows.rows().getFirst().decision())
+            .containsEntry("score", 93)
+            .containsEntry("passed", true)
+            .containsEntry("signal_tier", "STRONG_BUY");
         assertThat(publishedRows.rows().getFirst().dailyChangePct()).isEqualTo(1.25);
         assertThat(publishedRows.rows().getFirst().oneMonthChangePct()).isEqualTo(2.5);
         assertThat(publishedRows.rows().getFirst().threeMonthChangePct()).isEqualTo(7.5);
         assertThat(publishedRows.rows().getFirst().macroFetchedAt())
             .isEqualTo("2026-12-14T08:55:00+05:30");
+        assertThat(publishedRows.rows().getFirst().enrichment())
+            .containsEntry("cache_source", "TURSO_CACHE")
+            .containsEntry("cache_fresh", false)
+            .containsEntry("cache_lookup_status", "STALE")
+            .containsEntry("derivatives", Map.of("status", "NOT_FNO"))
+            .containsKey("fetched_at");
+    }
+
+    @Test
+    void retainsStage3RecordsWhenALaterCacheBatchFails() throws Exception {
+        int rowCount = 401;
+        String analyticsToken = "test-analytics-token";
+        HttpClient client = mock(HttpClient.class);
+        HttpResponse<String> metadata = httpResponse(tursoResult(
+            List.of("active_batch_id", "published_at_ist", "total_symbols", "stats_json"),
+            List.of(List.of("batch-20261214", "2026-12-14T09:00:00+05:30", rowCount, "{}"))
+        ));
+        List<String> instrumentKeys = new ArrayList<>();
+        List<List<Object>> sourceRows = new ArrayList<>();
+        for (int index = 0; index < rowCount; index++) {
+            String ticker = "T" + String.format(Locale.ROOT, "%04d", index);
+            String instrumentKey = "NSE_EQ|TEST" + String.format(Locale.ROOT, "%04d", index);
+            instrumentKeys.add(instrumentKey);
+            var payload = mapper.createObjectNode();
+            payload.putObject("instrument")
+                .put("instrument_key", instrumentKey)
+                .put("symbol", ticker);
+            payload.putObject("quote")
+                .put("last_price", 100.0)
+                .put("change_pct", 1.25)
+                .put("timestamp", "2026-12-14T09:00:00+05:30");
+            var features = payload.putObject("features");
+            features.put("last_price", 100.0);
+            features.put("sma_20", 90.0);
+            features.put("sma_50", 90.0);
+            features.put("sma_200", 80.0);
+            features.put("ema_21", 95.0);
+            features.put("macd_line", 2.0);
+            features.put("macd_signal", 1.0);
+            features.put("macd_hist", 0.5);
+            features.put("rsi_14", 56.0);
+            features.put("bb_lower", 85.0);
+            features.put("adx_14", 25.0);
+            features.put("choppiness_14", 50.0);
+            features.put("mfi_14", 60.0);
+            features.put("vpt", 1.0);
+            features.put("rvol_20", 1.5);
+            features.put("stoch_k", 50.0);
+            features.put("roc_10", 1.0);
+            features.put("dist_52w_high_pct", -5.0);
+            payload.putObject("decision").put("passed", true);
+            payload.put("history_bars", 269);
+            payload.set(
+                "macro",
+                mapper.valueToTree(Map.of("^NSEI", Map.of("close", 24_000.0)))
+            );
+            payload.put("macro_fetched_at", "2026-12-14T08:55:00+05:30");
+            sourceRows.add(java.util.Arrays.asList(
+                instrumentKey, ticker, "NSE", "Industrials", 1, 100.0, 1.25,
+                0.1, 100_000.0, 80_000.0, 25.0, 50.0, 7.0, 3.2, 4.0, 15,
+                "SHORT + LONG", 1.25, 2.5, 7.5, 0,
+                mapper.writeValueAsString(payload),
+                "2026-12-14T09:00:00+05:30"
+            ));
+        }
+        List<String> rowColumns = List.of(
+            "instrument_key", "ticker", "exchange", "sector", "is_fno", "ltp",
+            "change_pct", "spread_pct", "volume", "turnover_20d", "adx_14",
+            "choppiness_14", "piotroski_f", "altman_z", "promoter_pledge_pct",
+            "positive_checks", "horizon_tag", "return_1d_pct", "return_1m_pct",
+            "return_3m_pct", "is_locked", "row_payload_json", "updated_at"
+        );
+        HttpResponse<String> firstRows = httpResponse(tursoResult(
+            rowColumns,
+            sourceRows.subList(0, 400)
+        ));
+        HttpResponse<String> lastRows = httpResponse(tursoResult(
+            rowColumns,
+            sourceRows.subList(400, rowCount)
+        ));
+        double fetchedAt = Instant.now().getEpochSecond() - 60;
+        String cachedPayload = mapper.writeValueAsString(Map.of(
+            "derivatives", Map.of("status", "OK"),
+            "news_and_consensus", Map.of("status", "NO_DATA")
+        ));
+        HttpResponse<String> firstCacheBatch = httpResponse(tursoResult(
+            List.of("enrichment_key", "enrichment_json", "fetched_at"),
+            List.of(
+                List.of(
+                    stage3CacheKey(instrumentKeys.getFirst(), "T0000", "NSE", analyticsToken),
+                    cachedPayload,
+                    fetchedAt
+                ),
+                List.of(
+                    stage3CacheKey(instrumentKeys.get(1), "T0001", "NSE", analyticsToken),
+                    cachedPayload,
+                    Instant.now().plusSeconds(3600).getEpochSecond()
+                )
+            )
+        ));
+        HttpResponse<String> failedCacheBatch = mock(HttpResponse.class);
+        when(failedCacheBatch.statusCode()).thenReturn(503);
+        when(failedCacheBatch.body()).thenReturn("cache unavailable");
+        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+            .thenReturn(metadata, firstRows, lastRows, firstCacheBatch, failedCacheBatch);
+        var repository = new HttpTursoResearchRepository(
+            new TursoResearchProperties(
+                "https://example.turso.io",
+                "test-only-token",
+                analyticsToken,
+                500
+            ),
+            mapper,
+            client
+        );
+
+        var result = repository.findPublishedEquityScannerRows(instrumentKeys);
+
+        assertThat(result.status()).isEqualTo("PARTIAL");
+        assertThat(result.message()).contains("Stage 3 cache lookup was incomplete");
+        var cachedRow = result.rows().stream()
+            .filter(row -> row.ticker().equals("T0000"))
+            .findFirst()
+            .orElseThrow();
+        assertThat(cachedRow.enrichment())
+            .containsEntry("cache_source", "TURSO_CACHE")
+            .containsEntry("cache_fresh", true)
+            .containsEntry("cache_lookup_status", "FOUND")
+            .containsEntry("derivatives", Map.of("status", "OK"));
+        var unavailableRow = result.rows().stream()
+            .filter(row -> row.ticker().equals("T0400"))
+            .findFirst()
+            .orElseThrow();
+        assertThat(unavailableRow.enrichment())
+            .containsEntry("cache_lookup_status", "UNAVAILABLE");
+        var invalidTimestampRow = result.rows().stream()
+            .filter(row -> row.ticker().equals("T0001"))
+            .findFirst()
+            .orElseThrow();
+        assertThat(invalidTimestampRow.enrichment())
+            .containsEntry("cache_lookup_status", "INVALID_TIMESTAMP");
+        var missingRow = result.rows().stream()
+            .filter(row -> row.ticker().equals("T0002"))
+            .findFirst()
+            .orElseThrow();
+        assertThat(missingRow.enrichment())
+            .containsEntry("cache_lookup_status", "MISSING");
+    }
+
+    @Test
+    void fillsMissingPublishedMacroFromTheSharedStage0Cache() throws Exception {
+        HttpClient client = mock(HttpClient.class);
+        HttpResponse<String> metadata = httpResponse(tursoResult(
+            List.of("active_batch_id", "published_at_ist", "total_symbols", "stats_json"),
+            List.of(List.of("batch-20261214", "2026-12-14T09:00:00+05:30", 1, "{}"))
+        ));
+        var payloadNode = mapper.createObjectNode();
+        payloadNode.putObject("quote")
+            .put("last_price", 100.0)
+            .put("change_pct", 1.25)
+            .put("timestamp", "2026-12-14T09:00:00+05:30");
+        payloadNode.putObject("features").put("rvol_20", 1.2);
+        payloadNode.putObject("decision").put("passed", true);
+        String rowPayload = mapper.writeValueAsString(payloadNode);
+        HttpResponse<String> rowResponse = httpResponse(tursoResult(
+            List.of(
+                "instrument_key", "ticker", "exchange", "sector", "is_fno", "ltp",
+                "change_pct", "spread_pct", "volume", "turnover_20d", "adx_14",
+                "choppiness_14", "piotroski_f", "altman_z", "promoter_pledge_pct",
+                "positive_checks", "horizon_tag", "return_1d_pct", "return_1m_pct",
+                "return_3m_pct", "is_locked", "row_payload_json", "updated_at"
+            ),
+            List.of(java.util.Arrays.asList(
+                "NSE_EQ|INE000A01001", "ABC", "NSE", "Technology", 0, 100.0,
+                1.25, 0.2, 100_000.0, 80_000.0, 25.0, 40.0, 7.0, 3.2, 0.0,
+                15, "SHORT + LONG", 1.25, 2.5, 7.5, 0, rowPayload,
+                "2026-12-14T09:00:00+05:30"
+            ))
+        ));
+        Map<String, Object> macro = Map.of(
+            "BZ=F", Map.of("close", 95.44, "observed_at", "2026-11-27T00:00:00+05:30"),
+            "GC=F", Map.of("close", 3_640.0, "observed_at", "2026-11-27T00:00:00+05:30"),
+            "INR=X", Map.of("close", 92.99, "observed_at", "2026-11-28T00:00:00+05:30"),
+            "^INDIAVIX", Map.of("close", 16.55, "observed_at", "2026-11-27T00:00:00+05:30"),
+            "^NSEI", Map.of(
+                "close", 25_611.35,
+                "dma_200", 24_110.25,
+                "observed_at", "2026-11-27T00:00:00+05:30"
+            )
+        );
+        String stage0Payload = mapper.writeValueAsString(Map.of(
+            "macro", macro,
+            "macro_updated_at", 1_800_000_000L
+        ));
+        HttpResponse<String> stage0Cache = httpResponse(tursoResult(
+            List.of("universe_snapshot_json"),
+            List.of(List.of(stage0Payload))
+        ));
+        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+            .thenReturn(metadata, rowResponse, stage0Cache);
+        var repository = new HttpTursoResearchRepository(
+            new TursoResearchProperties("https://example.turso.io", "test-only-token", 100),
+            mapper,
+            client
+        );
+
+        var result = repository.findPublishedEquityScannerRows(
+            List.of("NSE_EQ|INE000A01001")
+        );
+
+        assertThat(result.status()).isEqualTo("AVAILABLE");
+        assertThat(result.rows()).hasSize(1);
+        var row = result.rows().getFirst();
+        assertThat(row.macro()).containsKeys("BZ=F", "GC=F", "INR=X", "^INDIAVIX", "^NSEI");
+        assertThat(row.macro().get("^NSEI"))
+            .isEqualTo(Map.of(
+                "close", 25_611.35,
+                "dma_200", 24_110.25,
+                "observed_at", "2026-11-27T00:00:00+05:30"
+            ));
+        assertThat(row.macroFetchedAt()).isEqualTo(1_800_000_000);
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void calculatesMissingPublishedReturnsFromCachedDailyHistory() throws Exception {
+        record ReturnFixture(
+            String ticker,
+            String instrumentKey,
+            double price,
+            double latestClose,
+            double previousClose,
+            double monthBaseClose,
+            double quarterBaseClose,
+            String quoteTimestamp
+        ) { }
+
+        List<ReturnFixture> fixtures = List.of(
+            new ReturnFixture(
+                "ZENSARTECH", "NSE_EQ|INE520A01027", 583.45,
+                587.75, 593.0, 553.45, 436.95, "2026-12-14T09:45:06.114+05:30"
+            ),
+            new ReturnFixture(
+                "TCS", "NSE_EQ|INE467B01029", 2628.7,
+                2646.6, 2670.1, 2472.1, 2208.0, "2026-12-14T09:45:06.114+05:30"
+            ),
+            new ReturnFixture(
+                "TECHM", "NSE_EQ|INE669C01036", 959.25,
+                955.5, 947.8, 894.2, 754.0, "2026-12-14T09:45:05.848+05:30"
+            )
+        );
+        HttpClient client = mock(HttpClient.class);
+        HttpResponse<String> metadata = httpResponse(tursoResult(
+            List.of("active_batch_id", "published_at_ist", "total_symbols", "stats_json"),
+            List.of(List.of("batch-20261214", "2026-12-14 09:47:28.505+05:30", 3, "{}"))
+        ));
+        List<List<Object>> sourceRows = new ArrayList<>();
+        List<List<Object>> historyRows = new ArrayList<>();
+        for (ReturnFixture fixture : fixtures) {
+            var payload = mapper.createObjectNode();
+            payload.putObject("quote")
+                .put("last_price", fixture.price())
+                .put("close", fixture.price())
+                .put("change_pct", 0.0)
+                .put("timestamp", fixture.quoteTimestamp());
+            payload.putObject("features");
+            payload.putObject("scanner_fields");
+            payload.putObject("decision").put("passed", true);
+            sourceRows.add(java.util.Arrays.asList(
+                fixture.instrumentKey(), fixture.ticker(), "NSE", "Technology", 0,
+                fixture.price(), 0.0, 15, "SHORT + LONG", null, null, null,
+                mapper.writeValueAsString(payload), "2026-12-14 09:47:28.505+05:30"
+            ));
+            historyRows.add(List.of(
+                fixture.instrumentKey(),
+                fixture.latestClose(),
+                fixture.previousClose(),
+                fixture.monthBaseClose(),
+                fixture.quarterBaseClose(),
+                269
+            ));
+        }
+        HttpResponse<String> rows = httpResponse(tursoResult(
+            List.of(
+                "instrument_key", "ticker", "exchange", "sector", "is_fno", "ltp",
+                "change_pct", "positive_checks", "horizon_tag", "return_1d_pct",
+                "return_1m_pct", "return_3m_pct", "row_payload_json", "updated_at"
+            ),
+            sourceRows
+        ));
+        HttpResponse<String> history = httpResponse(tursoResult(
+            List.of(
+                "instrument_key", "latest_close", "previous_close",
+                "one_month_base_close", "three_month_base_close", "valid_bars"
+            ),
+            historyRows
+        ));
+        String stage0Payload = mapper.writeValueAsString(Map.of(
+            "macro",
+            Map.of(
+                "BZ=F",
+                Map.of("close", 95.44, "observed_at", "2026-11-27T00:00:00+05:30")
+            ),
+            "macro_updated_at",
+            1_800_000_000L
+        ));
+        HttpResponse<String> stage0Cache = httpResponse(tursoResult(
+            List.of("universe_snapshot_json"),
+            List.of(List.of(stage0Payload))
+        ));
+        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+            .thenReturn(metadata, rows, stage0Cache, history);
+        var repository = new HttpTursoResearchRepository(
+            new TursoResearchProperties("https://example.turso.io", "test-only-token", 100),
+            mapper,
+            client
+        );
+
+        var result = repository.findPublishedEquityScannerRows(
+            fixtures.stream().map(ReturnFixture::instrumentKey).toList()
+        );
+
+        assertThat(result.status()).isEqualTo("AVAILABLE");
+        assertThat(result.batchId()).isEqualTo("batch-20261214");
+        assertThat(result.rows()).hasSize(3);
+        for (ReturnFixture fixture : fixtures) {
+            var row = result.rows().stream()
+                .filter(candidate -> candidate.ticker().equals(fixture.ticker()))
+                .findFirst()
+                .orElseThrow();
+            assertThat(row.dailyChangePct()).isCloseTo(
+                (fixture.latestClose() - fixture.previousClose())
+                    / fixture.previousClose() * 100,
+                org.assertj.core.data.Offset.offset(0.0000001)
+            );
+            assertThat(row.oneMonthChangePct()).isCloseTo(
+                (fixture.price() - fixture.monthBaseClose())
+                    / fixture.monthBaseClose() * 100,
+                org.assertj.core.data.Offset.offset(0.0000001)
+            );
+            assertThat(row.threeMonthChangePct()).isCloseTo(
+                (fixture.price() - fixture.quarterBaseClose())
+                    / fixture.quarterBaseClose() * 100,
+                org.assertj.core.data.Offset.offset(0.0000001)
+            );
+            assertThat(row.updatedAt()).isEqualTo("2026-12-14 09:47:28.505+05:30");
+            assertThat(row.quote().get("timestamp")).isEqualTo(fixture.quoteTimestamp());
+        }
     }
 
     @Test
@@ -445,6 +858,31 @@ class HttpTursoResearchRepositoryTests {
         when(response.statusCode()).thenReturn(200);
         when(response.body()).thenReturn(body);
         return response;
+    }
+
+    private String stage3CacheKey(
+        String instrumentKey,
+        String symbol,
+        String exchange,
+        String accessToken
+    ) throws Exception {
+        String tokenFingerprint = sha256(accessToken);
+        return sha256(String.join("\n",
+            instrumentKey.trim().toUpperCase(Locale.ROOT).replace(":", "|"),
+            symbol.trim().toUpperCase(Locale.ROOT),
+            exchange.trim().toUpperCase(Locale.ROOT),
+            tokenFingerprint
+        ));
+    }
+
+    private String sha256(String value) throws Exception {
+        byte[] digest = MessageDigest.getInstance("SHA-256")
+            .digest(value.getBytes(StandardCharsets.UTF_8));
+        StringBuilder result = new StringBuilder();
+        for (byte item : digest) {
+            result.append(String.format("%02x", item));
+        }
+        return result.toString();
     }
 
     private String tursoResult(List<String> columns, List<List<Object>> rows)

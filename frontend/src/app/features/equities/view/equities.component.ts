@@ -8,7 +8,6 @@ import {
   type TemplateRef,
   viewChild,
 } from '@angular/core';
-import { DatePipe } from '@angular/common';
 import { RouterLink } from '@angular/router';
 import { MatCardModule } from '@angular/material/card';
 import { Store } from '@ngrx/store';
@@ -69,6 +68,7 @@ interface ExploreStage {
   total: number;
   status: 'ready' | 'partial' | 'idle' | 'loading' | 'unavailable';
   detail: string;
+  timestamp: string | null;
 }
 
 type ScannerRecordKey =
@@ -91,6 +91,7 @@ interface ScannerDetailGroup {
 interface ScannerDetailPanel {
   label: string;
   summary?: string;
+  summaryTone?: GghpDataTableTone;
   fields: ScannerDetailField[];
 }
 
@@ -100,6 +101,7 @@ interface ScannerDetailField {
   value: string;
   tone?: GghpDataTableTone;
   help?: string;
+  title?: string;
 }
 
 interface Stage4ShortlistRow {
@@ -191,7 +193,6 @@ const TECHNICAL_DETAIL_FIELDS = [
   standalone: true,
   imports: [
     MatCardModule,
-    DatePipe,
     RouterLink,
     LoadingComponent,
     ErrorMessageComponent,
@@ -206,6 +207,7 @@ export class EquitiesComponent implements OnInit {
   private readonly settingsStorage = inject(SettingsStorageService);
   private readonly intelligenceApi = inject(IntelligenceApiService);
   private lastRowsRequest = '';
+  private lastRowsScope = '';
 
   readonly catalog = this.store.selectSignal(selectPublishedCatalog);
   readonly publishedRows = this.store.selectSignal(selectPublishedRows);
@@ -231,7 +233,7 @@ export class EquitiesComponent implements OnInit {
   readonly workspaceMessage = signal<string | null>(null);
   readonly workspaceError = signal<string | null>(null);
   readonly searchText = signal('');
-  readonly universe = signal<ExploreUniverse>('portfolio');
+  readonly universe = signal<ExploreUniverse>('select');
   readonly selectedInstrumentKeys = signal<string[]>([]);
   readonly selectedRowKeys = signal<string[]>([]);
   readonly expandedRowKeys = signal<ReadonlySet<string>>(new Set());
@@ -467,6 +469,12 @@ export class EquitiesComponent implements OnInit {
       const requestKey = `${catalog.batchId ?? ''}:${keys.join(',')}`;
       if (requestKey === this.lastRowsRequest) {
         return;
+      }
+      if (requestKey !== this.lastRowsScope) {
+        if (this.lastRowsScope || this.publishedRows().length > 0) {
+          this.store.dispatch(clearPublishedRows());
+        }
+        this.lastRowsScope = requestKey;
       }
       this.lastRowsRequest = requestKey;
       this.selectedRowKeys.set([]);
@@ -857,6 +865,62 @@ export class EquitiesComponent implements OnInit {
     );
   }
 
+  private hasStage3Enrichment(row: PublishedEquityScannerRow): boolean {
+    return this.hasValues(row.enrichment) && this.hasStage3Payload(row.enrichment);
+  }
+
+  private stage3CacheStatus(enrichment: Record<string, unknown>): string {
+    if (enrichment['cache_source'] === 'TURSO_CACHE') {
+      if (enrichment['cache_fresh'] === true) {
+        return 'Fresh cached data';
+      }
+      if (enrichment['cache_fresh'] === false) {
+        return 'Stale cached data';
+      }
+      return 'Cached data; freshness unavailable';
+    }
+    switch (enrichment['cache_lookup_status']) {
+      case 'UNAVAILABLE':
+        return 'Cache lookup unavailable';
+      case 'MISSING':
+        return 'No cached record';
+      case 'INVALID_TIMESTAMP':
+        return 'Cached timestamp invalid or in the future';
+      case 'INVALID_RECORD':
+        return 'Cached record is invalid';
+    }
+    return this.hasStage3Payload(enrichment)
+      ? 'Published enrichment; cache status not reported'
+      : 'Cache status not reported';
+  }
+
+  private stage3EnrichmentFallback(enrichment: Record<string, unknown>): string {
+    if (enrichment['cache_source'] === 'TURSO_CACHE') {
+      return 'Not present in cached record';
+    }
+    switch (enrichment['cache_lookup_status']) {
+      case 'UNAVAILABLE':
+        return 'Cache lookup unavailable';
+      case 'MISSING':
+        return 'Not enriched in DB yet.';
+      case 'INVALID_TIMESTAMP':
+        return 'Cached timestamp invalid or in the future';
+      case 'INVALID_RECORD':
+        return 'Cached record is invalid';
+    }
+    return 'Cache status not reported';
+  }
+
+  private hasStage3Payload(enrichment: Record<string, unknown>): boolean {
+    const metadata = new Set([
+      'cache_fresh',
+      'cache_lookup_status',
+      'cache_source',
+      'fetched_at',
+    ]);
+    return Object.keys(enrichment).some((key) => !metadata.has(key));
+  }
+
   async addHighConfidenceToCart(): Promise<void> {
     await this.addShortlistRowsToCart(
       this.stage4ShortlistRows().filter((row) => this.isHighConfidenceBuy(row)),
@@ -939,6 +1003,47 @@ export class EquitiesComponent implements OnInit {
     const enrichment = row.enrichment;
     const derivatives = this.record(enrichment['derivatives']);
     const analyst = this.record(enrichment['news_and_consensus']);
+    const analystFields = [
+      this.detailField(
+        'enrichment.news.status',
+        'News/analyst status',
+        this.firstValue(analyst, ['status']) ?? this.stage3EnrichmentFallback(enrichment),
+      ),
+      this.detailField('enrichment.news.sector', 'Sector', analyst['sector']),
+      this.detailField('enrichment.news.industry', 'Industry', analyst['industry']),
+      this.detailField(
+        'enrichment.news.recommendation',
+        'Recommendation',
+        analyst['recommendation_key'],
+      ),
+      this.detailField('enrichment.news.analyst_count', 'Analyst count', analyst['analyst_count']),
+      this.detailField(
+        'enrichment.news.target_mean',
+        'Average analyst target',
+        analyst['target_mean_price'],
+      ),
+      this.detailField(
+        'enrichment.news.target_low',
+        'Low analyst target',
+        analyst['target_low_price'],
+      ),
+      this.detailField(
+        'enrichment.news.target_high',
+        'High analyst target',
+        analyst['target_high_price'],
+      ),
+      this.detailField('enrichment.news.summary', 'Business overview', analyst['business_summary']),
+      this.detailField(
+        'enrichment.cache.status',
+        'Stage 3 cache',
+        this.stage3CacheStatus(enrichment),
+      ),
+      this.detailField(
+        'enrichment.cache.fetched_at',
+        'Cache fetched at',
+        enrichment['fetched_at'],
+      ),
+    ];
     const company = this.firstValue(instrument, ['name', 'company_name']) ?? row.ticker;
     const segment = this.text(instrument['segment']).toUpperCase();
     const exchange =
@@ -981,6 +1086,14 @@ export class EquitiesComponent implements OnInit {
       row.positiveChecks === null
         ? undefined
         : `${row.positiveChecks} positive of ${TECHNICAL_CHECK_TOTAL} assessed`;
+    const technicalSummaryTone =
+      row.positiveChecks === null
+        ? undefined
+        : row.positiveChecks * 2 > TECHNICAL_CHECK_TOTAL
+          ? 'positive'
+          : row.positiveChecks * 2 < TECHNICAL_CHECK_TOTAL
+            ? 'negative'
+            : 'neutral';
     const technicalFields = TECHNICAL_DETAIL_FIELDS.map(([key, label, help]) => {
       const value = features[key];
       return this.detailField(
@@ -994,25 +1107,24 @@ export class EquitiesComponent implements OnInit {
       );
     });
     this.addDetailGroup(groups, 'Trend & momentum', [
-      this.detailPanel('Technical indicators', technicalFields, technicalSummary),
+      this.detailPanel(
+        'Technical indicators',
+        technicalFields,
+        technicalSummary,
+        technicalSummaryTone,
+      ),
     ]);
 
     const signalTier = this.text(decision['signal_tier']) || row.recommendation;
     const decisionScore = this.finiteNumber(decision['score']);
     const rejectReasons = this.stringList(decision['reject_reasons']);
-    this.addDetailGroup(groups, 'JEV screening', [
+    this.addDetailGroup(groups, 'Jev screening', [
       this.detailPanel('Jev screening', [
         this.detailField(
           'decision.signal',
           'Decision',
           decisionScore === null ? signalTier : `${signalTier} · ${decisionScore.toFixed(1)}/100`,
           row.stage2Passed === true ? 'positive' : 'neutral',
-        ),
-        this.detailField(
-          'decision.gate_reason',
-          'Gate rationale',
-          this.scannerGateReason(row),
-          this.scannerGateReason(row) === 'All Gates Passed' ? 'positive' : 'neutral',
         ),
         this.detailField(
           'decision.reject_reasons',
@@ -1088,7 +1200,12 @@ export class EquitiesComponent implements OnInit {
       ]),
     ]);
 
-    const fundamentalFields = this.flattenDetailFields(row.fundamentals, 100);
+    const analystPanel = this.detailPanel('Analyst outlook', analystFields);
+    const fundamentalFields = this.flattenDetailFields(
+      row.fundamentals,
+      100,
+      this.scannerCurrency(row),
+    );
     this.addDetailGroup(groups, 'Fundamentals & outlook', [
       this.detailPanel(
         'Fundamentals',
@@ -1096,41 +1213,11 @@ export class EquitiesComponent implements OnInit {
           ? fundamentalFields
           : [this.detailField('fundamentals.status', 'Status', 'No cached fundamentals available')],
       ),
+      analystPanel,
     ]);
 
-    const analystFields = [
-      this.detailField(
-        'enrichment.news.status',
-        'News/analyst status',
-        this.firstValue(analyst, ['status']) ?? 'Not enriched in DB yet.',
-      ),
-      this.detailField('enrichment.news.sector', 'Sector', analyst['sector']),
-      this.detailField('enrichment.news.industry', 'Industry', analyst['industry']),
-      this.detailField(
-        'enrichment.news.recommendation',
-        'Recommendation',
-        analyst['recommendation_key'],
-      ),
-      this.detailField('enrichment.news.analyst_count', 'Analyst count', analyst['analyst_count']),
-      this.detailField(
-        'enrichment.news.target_mean',
-        'Average analyst target',
-        analyst['target_mean_price'],
-      ),
-      this.detailField(
-        'enrichment.news.target_low',
-        'Low analyst target',
-        analyst['target_low_price'],
-      ),
-      this.detailField(
-        'enrichment.news.target_high',
-        'High analyst target',
-        analyst['target_high_price'],
-      ),
-      this.detailField('enrichment.news.summary', 'Business overview', analyst['business_summary']),
-    ];
-    const newsPanels = [this.detailPanel('Analyst outlook', analystFields)];
     const headlines = this.recordList(analyst['recent_headlines']);
+    const newsPanels: (ScannerDetailPanel | null)[] = [];
     if (headlines.length > 0) {
       newsPanels.push(
         this.detailPanel(
@@ -1156,11 +1243,23 @@ export class EquitiesComponent implements OnInit {
           }),
         ),
       );
+    } else {
+      newsPanels.push(
+        this.detailPanel('Recent news', [
+          this.detailField('news.status', 'Status', 'No recent headlines available', 'muted'),
+        ]),
+      );
     }
     this.addDetailGroup(groups, 'News & events', newsPanels);
 
+    const macroFields = this.flattenDetailFields(row.macro, 20);
     this.addDetailGroup(groups, 'Market context', [
-      this.detailPanel('Market context', this.flattenDetailFields(row.macro, 20)),
+      this.detailPanel(
+        'Market context',
+        macroFields.length > 0
+          ? macroFields
+          : [this.detailField('macro.status', 'Status', 'Macro context not available')],
+      ),
     ]);
 
     const optionFields = [
@@ -1168,7 +1267,7 @@ export class EquitiesComponent implements OnInit {
         'enrichment.derivatives.status',
         'Options status',
         this.firstValue(derivatives, ['status']) ??
-          (row.isFno === false ? 'NOT_FNO' : 'Not enriched in DB yet.'),
+        (row.isFno === false ? 'NOT_FNO' : this.stage3EnrichmentFallback(enrichment)),
       ),
       this.detailField(
         'enrichment.derivatives.is_fno_eligible',
@@ -1211,7 +1310,23 @@ export class EquitiesComponent implements OnInit {
     this.addDetailGroup(groups, 'Derivatives', [
       this.detailPanel('Derivatives and options', optionFields),
     ]);
+    this.addDetailGroup(groups, 'AI research', [
+      this.detailPanel('AI thesis', [
+        this.detailField(
+          'ai.status',
+          'Status',
+          'Run AI thesis to generate a governed view',
+        ),
+      ]),
+    ]);
     return groups;
+  }
+
+  scannerDetailHelp(field: ScannerDetailField): string {
+    return (
+      field.help ??
+      `${field.label}: reported information; no directional assessment is implied.`
+    );
   }
 
   scannerGateReason(row: PublishedEquityScannerRow): string {
@@ -1318,21 +1433,29 @@ export class EquitiesComponent implements OnInit {
     value: unknown,
     tone?: GghpDataTableTone,
     help?: string,
+    title?: string,
   ): ScannerDetailField | null {
     const formatted =
       (label === 'Quote time' || label === 'Published') && typeof value === 'string'
         ? this.formatDetailTime(value)
+        : label === 'Cache fetched at' &&
+            typeof value === 'number' &&
+            Number.isFinite(value)
+          ? this.formatEpochDetailTime(value)
         : this.detailScalar(value);
-    return formatted === null ? null : { key, label, value: formatted, tone, help };
+    return formatted === null ? null : { key, label, value: formatted, tone, help, title };
   }
 
   private detailPanel(
     label: string,
     fields: readonly (ScannerDetailField | null)[],
     summary?: string,
+    summaryTone?: GghpDataTableTone,
   ): ScannerDetailPanel | null {
     const availableFields = fields.filter((field): field is ScannerDetailField => field !== null);
-    return availableFields.length > 0 ? { label, summary, fields: availableFields } : null;
+    return availableFields.length > 0
+      ? { label, summary, summaryTone, fields: availableFields }
+      : null;
   }
 
   private addDetailGroup(
@@ -1383,7 +1506,11 @@ export class EquitiesComponent implements OnInit {
       : [];
   }
 
-  private flattenDetailFields(value: Record<string, unknown>, limit: number): ScannerDetailField[] {
+  private flattenDetailFields(
+    value: Record<string, unknown>,
+    limit: number,
+    currency: string | null = null,
+  ): ScannerDetailField[] {
     const fields: ScannerDetailField[] = [];
     const visit = (item: unknown, path: readonly string[], depth: number): void => {
       if (fields.length >= limit || item === null || item === undefined) {
@@ -1404,7 +1531,18 @@ export class EquitiesComponent implements OnInit {
         return;
       }
       const label = path.map((part) => this.detailLabel(part)).join(' · ');
-      const field = this.detailField(`raw.${path.join('.')}`, label, item);
+      const key = path.join('.');
+      const dateValue = this.formatSourceDetailDateTime(item, key);
+      const compactValue =
+        dateValue === null ? this.compactFundamentalValue(key, label, item, currency) : null;
+      const field = this.detailField(
+        `raw.${key}`,
+        label,
+        dateValue ?? compactValue ?? item,
+        undefined,
+        undefined,
+        compactValue !== null && String(item) !== compactValue ? String(item) : undefined,
+      );
       if (field) {
         fields.push(field);
       }
@@ -1426,6 +1564,148 @@ export class EquitiesComponent implements OnInit {
       .trim()
       .toLocaleLowerCase()
       .replace(/\b[a-z]/g, (letter) => letter.toLocaleUpperCase());
+  }
+
+  private scannerCurrency(row: PublishedEquityScannerRow): string | null {
+    const currency = this.text(row.instrument['currency']).trim().toUpperCase();
+    if (currency) {
+      return currency;
+    }
+
+    const exchange = (this.text(row.instrument['exchange']) || row.exchange).toUpperCase();
+    if (
+      ['NSE', 'BSE'].includes(exchange) ||
+      row.instrumentKey.toUpperCase().startsWith('NSE_EQ|') ||
+      row.instrumentKey.toUpperCase().startsWith('BSE_EQ|')
+    ) {
+      return 'INR';
+    }
+    return null;
+  }
+
+  private compactFundamentalValue(
+    key: string,
+    label: string,
+    value: unknown,
+    currency: string | null,
+  ): string | null {
+    const numeric =
+      typeof value === 'number'
+        ? value
+        : typeof value === 'string' && value.trim()
+          ? Number(value.trim())
+          : Number.NaN;
+    if (!Number.isFinite(numeric)) {
+      return null;
+    }
+
+    if (/debt\s*\/?\s*equity|debt.?to.?equity/i.test(`${key} ${label}`)) {
+      const ratio = numeric > 20 ? numeric / 100 : numeric;
+      return `${new Intl.NumberFormat('en-IN', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      }).format(ratio)}x`;
+    }
+
+    if (
+      !currency ||
+      !/(?:market.?cap|market capitalization|enterprise.?value|total.?revenue|revenue|sales|turnover|total.?debt|debt|ebitda|cash|cash.?flow|operating.?cash|investing.?cash|financing.?cash|free.?cash|balance|balances|total.?assets|current.?assets|total.?liabilities|current.?liabilities|net.?income|profit|income|cost|expense|capital|valuation|price.?target|current.?price|shares outstanding|book.?value)/i.test(
+        `${key} ${label}`,
+      )
+    ) {
+      return null;
+    }
+
+    const absolute = Math.abs(numeric);
+    let divisor = 1;
+    let suffix = '';
+    if (currency === 'INR') {
+      if (absolute >= 10_000_000) {
+        divisor = 10_000_000;
+        suffix = 'Cr';
+      } else if (absolute >= 100_000) {
+        divisor = 100_000;
+        suffix = 'L';
+      }
+    } else if (['USD', 'EUR', 'GBP'].includes(currency)) {
+      if (absolute >= 1_000_000_000) {
+        divisor = 1_000_000_000;
+        suffix = 'B';
+      } else if (absolute >= 1_000_000) {
+        divisor = 1_000_000;
+        suffix = 'M';
+      } else if (absolute >= 1_000) {
+        divisor = 1_000;
+        suffix = 'K';
+      }
+    }
+
+    const symbols: Record<string, string> = {
+      INR: '₹',
+      USD: '$',
+      EUR: '€',
+      GBP: '£',
+      JPY: '¥',
+    };
+    const symbol = symbols[currency] ?? `${currency} `;
+    const formatted = new Intl.NumberFormat('en-IN', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(numeric / divisor);
+    return `${symbol}${formatted}${suffix}`;
+  }
+
+  private formatSourceDetailDateTime(value: unknown, key: string): string | null {
+    const isTimestampField =
+      /(?:timestamp|fetched.?at|updated.?at|created.?at|last.?updated|as.?of|date|time)/i.test(
+        key,
+      );
+    if (typeof value === 'number' && Number.isFinite(value) && isTimestampField) {
+      const milliseconds = Math.abs(value) >= 1e12 ? value : value * 1000;
+      const date = new Date(milliseconds);
+      return Number.isFinite(date.getTime()) ? this.formatDetailTime(date.toISOString()) : null;
+    }
+    if (typeof value !== 'string') {
+      return null;
+    }
+
+    const clean = value.trim();
+    if (isTimestampField && /^\d{10}(?:\.\d+)?$|^\d{13}$/.test(clean)) {
+      const numeric = Number(clean);
+      const milliseconds = Math.abs(numeric) >= 1e12 ? numeric : numeric * 1000;
+      const date = new Date(milliseconds);
+      return Number.isFinite(date.getTime()) ? this.formatDetailTime(date.toISOString()) : null;
+    }
+
+    const match = clean.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T\s](.+))?$/);
+    if (!match) {
+      return null;
+    }
+    const [, year, month, day, time] = match;
+    const dateOnly = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day), 12));
+    if (
+      dateOnly.getUTCFullYear() !== Number(year) ||
+      dateOnly.getUTCMonth() !== Number(month) - 1 ||
+      dateOnly.getUTCDate() !== Number(day)
+    ) {
+      return null;
+    }
+    if (!time) {
+      return new Intl.DateTimeFormat('en-IN', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        timeZone: 'UTC',
+      }).format(dateOnly);
+    }
+
+    const timestampText = time.trim();
+    const zonedTime =
+      /(?:Z|[+-]\d{2}:?\d{2})$/i.test(timestampText)
+        ? timestampText
+        : `${timestampText}+05:30`;
+    const date = new Date(`${year}-${month}-${day}T${zonedTime}`);
+    return Number.isFinite(date.getTime()) ? this.formatDetailTime(date.toISOString()) : null;
   }
 
   private detailScalar(value: unknown): string | null {
@@ -1512,7 +1792,7 @@ export class EquitiesComponent implements OnInit {
     if (!Number.isFinite(date.getTime())) {
       return value.trim().slice(0, 600);
     }
-    const parts = new Intl.DateTimeFormat('en-GB', {
+    const parts = new Intl.DateTimeFormat('en-IN', {
       timeZone: 'Asia/Kolkata',
       day: '2-digit',
       month: 'short',
@@ -1524,6 +1804,13 @@ export class EquitiesComponent implements OnInit {
     const part = (type: Intl.DateTimeFormatPartTypes): string =>
       parts.find((item) => item.type === type)?.value ?? '';
     return `${part('day')} ${part('month')} ${part('year')}, ${part('hour')}:${part('minute')} ${part('dayPeriod').toUpperCase()} IST`;
+  }
+
+  private formatEpochDetailTime(value: number): string {
+    const date = new Date(value * 1000);
+    return Number.isFinite(date.getTime())
+      ? this.formatDetailTime(date.toISOString())
+      : this.detailScalar(value) ?? 'Unavailable';
   }
 
   private technicalDetailTone(
@@ -1821,6 +2108,8 @@ export class EquitiesComponent implements OnInit {
         sortValue: (row) => this.aiConfidence(row),
         defaultSortDirection: 'desc',
         nullsLast: true,
+        minWidth: '6.5rem',
+        align: 'left',
         tone: (row) => this.aiConfidenceTone(row),
       },
       ...optionalFields.map((field) => this.optionalScannerColumn(field)),
@@ -2041,7 +2330,7 @@ export class EquitiesComponent implements OnInit {
   private formatAiConfidence(row: PublishedEquityScannerRow): string {
     const value = this.aiConfidence(row);
     if (value === null) {
-      return '—';
+      return 'LOW (0.0%)';
     }
     const tier = value >= 80 ? 'HIGH' : value >= 55 ? 'MOD' : 'LOW';
     return `${tier} (${value.toFixed(1)}%)`;
@@ -2049,7 +2338,10 @@ export class EquitiesComponent implements OnInit {
 
   private aiConfidenceTone(row: PublishedEquityScannerRow): GghpDataTableTone | null {
     const value = this.aiConfidence(row);
-    return value === null ? null : value >= 80 ? 'positive' : value >= 55 ? 'warning' : 'negative';
+    if (value === null || value < 55) {
+      return 'negative';
+    }
+    return value >= 80 ? 'positive' : 'warning';
   }
 
   private financialTone(value: unknown): GghpDataTableTone | null {
@@ -2118,7 +2410,9 @@ export class EquitiesComponent implements OnInit {
     const selectedCount = this.activeInstrumentKeys().length;
     const quoteCount = rows.filter((row) => this.hasValues(row.quote)).length;
     const passedCount = rows.filter((row) => this.isStage4Eligible(row)).length;
-    const enrichmentCount = rows.filter((row) => this.hasValues(row.enrichment)).length;
+    const enrichmentCount = rows.filter(
+      (row) => this.isStage4Eligible(row) && this.hasStage3Enrichment(row),
+    ).length;
     const thesisCount = this.stage4ShortlistRows().length;
     const stage4CandidateCount = this.quickFilteredRows().filter((row) =>
       this.isStage4Eligible(row),
@@ -2150,6 +2444,7 @@ export class EquitiesComponent implements OnInit {
               ? 'loading'
               : 'unavailable',
         detail: `${selectedCount} selected from published listings`,
+        timestamp: null,
       },
       {
         name: 'Live Pulse',
@@ -2157,6 +2452,9 @@ export class EquitiesComponent implements OnInit {
         total: rowTotal,
         status: stageStatus(quoteCount, rowTotal),
         detail: `${quoteCount} of ${rowTotal} rows have published quote data`,
+        timestamp: this.latestStageTimestamp(
+          rows.map((row) => row.quote['timestamp']),
+        ),
       },
       {
         name: 'Technical Screen',
@@ -2164,6 +2462,7 @@ export class EquitiesComponent implements OnInit {
         total: rowTotal,
         status: stageStatus(passedCount, rowTotal),
         detail: `${passedCount} passed JEV with technical features`,
+        timestamp: this.latestStageTimestamp(rows.map((row) => row.updatedAt)),
       },
       {
         name: 'Enrichment',
@@ -2171,6 +2470,9 @@ export class EquitiesComponent implements OnInit {
         total: passedCount,
         status: stageStatus(enrichmentCount, passedCount),
         detail: `${enrichmentCount} of ${passedCount} passed rows have enrichment`,
+        timestamp: this.latestStageTimestamp(
+          rows.map((row) => row.enrichment['fetched_at']),
+        ),
       },
       {
         name: 'AI Thesis',
@@ -2179,20 +2481,57 @@ export class EquitiesComponent implements OnInit {
         status: this.thesisLoading()
           ? 'loading'
           : this.thesisError() !== null
-            ? 'partial'
+            ? 'unavailable'
             : thesisCount > 0
               ? thesisCount === stage4CandidateCount
                 ? 'ready'
                 : 'partial'
-              : stage4CandidateCount > 0
-                ? 'idle'
-                : 'unavailable',
+              : 'idle',
         detail:
           thesisCount > 0
             ? `${thesisCount} AI thesis result(s)`
             : `${stage4CandidateCount} candidates eligible; run explicitly`,
+        timestamp: null,
       },
     ];
+  }
+
+  private latestStageTimestamp(values: unknown[]): string | null {
+    const timestamps = values
+      .map((value) => this.stageTimestamp(value))
+      .filter((value): value is string => value !== null)
+      .map((value) => ({ value, time: Date.parse(value) }))
+      .filter((entry) => Number.isFinite(entry.time))
+      .sort((left, right) => right.time - left.time);
+    return timestamps[0]?.value ?? null;
+  }
+
+  private stageTimestamp(value: unknown): string | null {
+    if (typeof value === 'string') {
+      const timestamp = value.trim();
+      return timestamp && Number.isFinite(Date.parse(timestamp)) ? timestamp : null;
+    }
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      return null;
+    }
+    const milliseconds = Math.abs(value) >= 1e12 ? value : value * 1000;
+    const date = new Date(milliseconds);
+    if (!Number.isFinite(date.getTime())) {
+      return null;
+    }
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(date);
+    const part = (type: Intl.DateTimeFormatPartTypes): string =>
+      parts.find((item) => item.type === type)?.value ?? '';
+    return `${part('year')}-${part('month')}-${part('day')} ${part('hour')}:${part('minute')}:${part('second')}.${String(date.getUTCMilliseconds()).padStart(3, '0')}+05:30`;
   }
 
   private portfolioListings(

@@ -10,7 +10,7 @@ import {
   runScannerPipelineSuccess,
   scanEquitiesSuccess,
 } from './equity-scanner.actions';
-import { EquityThesisBatchResult } from '../model/equity-scanner.models';
+import { EquityThesisBatchResult, PublishedEquityScannerRow } from '../model/equity-scanner.models';
 
 const thesisResult = (symbol: string, confidence: number): EquityThesisBatchResult => ({
   instrumentKey: `NSE_EQ|${symbol}`,
@@ -31,6 +31,43 @@ const thesisResult = (symbol: string, confidence: number): EquityThesisBatchResu
     bear_risks: [],
     data_gap_warnings: [],
   },
+});
+
+const publishedRow = (
+  ticker: string,
+  fields: Partial<PublishedEquityScannerRow> = {},
+): PublishedEquityScannerRow => ({
+  ticker,
+  instrumentKey: `NSE_EQ|${ticker}`,
+  exchange: 'NSE',
+  sector: null,
+  isFno: false,
+  price: 100,
+  dailyChangePct: 1,
+  oneMonthChangePct: 2,
+  threeMonthChangePct: 3,
+  relativeVolume: 1,
+  rsi14: 50,
+  positiveChecks: 10,
+  signalScore: 0.8,
+  recommendation: 'BUY',
+  horizon: '3Y+',
+  fundGrade: 'A',
+  piotroskiF: 6,
+  gateReason: 'All Gates Passed',
+  stage2Passed: true,
+  isLocked: false,
+  historyBars: 120,
+  updatedAt: '2026-12-14T04:15:00Z',
+  instrument: {},
+  quote: {},
+  features: {},
+  fundamentals: {},
+  decision: {},
+  enrichment: {},
+  macro: {},
+  macroFetchedAt: null,
+  ...fields,
 });
 
 describe('equityScannerReducer', () => {
@@ -124,6 +161,67 @@ describe('equityScannerReducer', () => {
     );
 
     expect(failed.snapshotLoading).toBe(false);
+    expect(failed.snapshotError).toBe('Published scanner rows could not be loaded.');
+  });
+
+  it('retains same-batch rows on partial responses and provider failures', () => {
+    const existing = publishedRow('ABC');
+    const loaded = equityScannerReducer(
+      initialEquityScannerState,
+      loadPublishedRowsSuccess({
+        response: {
+          status: 'AVAILABLE',
+          batchId: 'snapshot-1',
+          rows: [existing],
+          message: null,
+        },
+      }),
+    );
+    const loading = equityScannerReducer(
+      loaded,
+      loadPublishedRows({ instrumentKeys: [existing.instrumentKey] }),
+    );
+    const partial = equityScannerReducer(
+      loading,
+      loadPublishedRowsSuccess({
+        response: {
+          status: 'PARTIAL',
+          batchId: 'snapshot-1',
+          rows: [publishedRow('XYZ'), publishedRow('ABC', { price: 110 })],
+          message: 'Some rows unavailable',
+        },
+      }),
+    );
+
+    expect(loading.publishedRows).toEqual([existing]);
+    expect(partial.publishedRows.map((row) => row.instrumentKey)).toEqual([
+      existing.instrumentKey,
+      'NSE_EQ|XYZ',
+    ]);
+    expect(partial.publishedRows[0].price).toBe(110);
+
+    const newBatch = equityScannerReducer(
+      partial,
+      loadPublishedRowsSuccess({
+        response: {
+          status: 'PARTIAL',
+          batchId: 'snapshot-2',
+          rows: [publishedRow('LMN')],
+          message: 'A new batch is incomplete',
+        },
+      }),
+    );
+    expect(newBatch.publishedRows.map((row) => row.instrumentKey)).toEqual(['NSE_EQ|LMN']);
+
+    const refreshing = equityScannerReducer(
+      partial,
+      loadPublishedRows({ instrumentKeys: [existing.instrumentKey] }),
+    );
+    const failed = equityScannerReducer(
+      refreshing,
+      publishedSnapshotFailure({ message: 'Published scanner rows could not be loaded.' }),
+    );
+    expect(failed.publishedRows).toEqual(partial.publishedRows);
     expect(failed.snapshotError).toBe('Published scanner rows could not be loaded.');
   });
 

@@ -24,6 +24,19 @@ const mergeThesisResults = (
   return [...results.values()];
 };
 
+const mergePublishedRows = (
+  current: readonly PublishedEquityScannerRow[],
+  incoming: readonly PublishedEquityScannerRow[],
+): PublishedEquityScannerRow[] => {
+  const rows = new Map(
+    current.map((row) => [row.instrumentKey.trim().toUpperCase().replace(/:/g, '|'), row]),
+  );
+  incoming.forEach((row) =>
+    rows.set(row.instrumentKey.trim().toUpperCase().replace(/:/g, '|'), row),
+  );
+  return [...rows.values()];
+};
+
 export interface EquityScannerState {
   results: ScannerResult[];
   loading: boolean;
@@ -94,10 +107,6 @@ export const equityScannerReducer = createReducer(
     ...state,
     snapshotLoading: true,
     snapshotError: null,
-    publishedRows: [],
-    publishedRowsStatus: null,
-    publishedRowsBatchId: null,
-    publishedRowsMessage: null,
     thesisResults: [],
     thesisFailures: [],
     thesisError: null,
@@ -121,7 +130,12 @@ export const equityScannerReducer = createReducer(
   })),
   on(actions.loadPublishedRowsSuccess, (state, { response }) => ({
     ...state,
-    publishedRows: response.rows,
+    publishedRows:
+      response.status === 'PARTIAL' &&
+      response.batchId !== null &&
+      state.publishedRowsBatchId === response.batchId
+        ? mergePublishedRows(state.publishedRows, response.rows)
+        : response.rows,
     publishedRowsStatus: response.status,
     publishedRowsBatchId: response.batchId,
     publishedRowsMessage: response.message,

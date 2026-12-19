@@ -6,6 +6,7 @@ import { provideRouter } from '@angular/router';
 import { EquitiesComponent } from './equities.component';
 import { equityScannerReducer } from '../store/equity-scanner.reducer';
 import {
+  clearPublishedRows,
   loadPublishedCatalog,
   loadPublishedCatalogSuccess,
   loadPublishedRows,
@@ -172,42 +173,108 @@ describe('EquitiesComponent', () => {
     }).compileComponents();
   });
 
-  it('defaults to portfolio holdings and loads only the nine matched listings', async () => {
+  it('waits for a universe selection before loading published scanner rows', async () => {
     const fixture = TestBed.createComponent(EquitiesComponent);
     fixture.detectChanges();
     const component = fixture.componentInstance;
     const store = TestBed.inject(Store);
     const dispatch = vi.spyOn(store, 'dispatch');
     dispatch.mockClear();
-    const nineListings = Array.from({ length: 9 }, (_, index) => listing(`STOCK${index + 1}`));
+    const nseListings = Array.from({ length: 9 }, (_, index) => listing(`STOCK${index + 1}`));
+    const bseListing = {
+      ...listing('BSE1'),
+      instrumentKey: 'BSE_EQ|BSE1',
+      exchange: 'BSE',
+    };
 
     store.dispatch(
       portfolioLoaded({
-        holdings: nineListings.map((item) => ({
-          symbol: item.ticker,
-          exchange: item.exchange,
-          instrumentKey: item.instrumentKey,
-          quantity: 1,
-          averageCost: 100,
-          marketPrice: 110,
-        })),
+        holdings: [
+          {
+            symbol: bseListing.ticker,
+            exchange: bseListing.exchange,
+            instrumentKey: bseListing.instrumentKey,
+            quantity: 1,
+            averageCost: 100,
+            marketPrice: 110,
+          },
+        ],
       }),
     );
-    store.dispatch(loadPublishedCatalogSuccess({ catalog: catalog(nineListings) }));
+    store.dispatch(loadPublishedCatalogSuccess({ catalog: catalog([...nseListings, bseListing]) }));
     fixture.detectChanges();
     await fixture.whenStable();
 
-    expect(component.universe()).toBe('portfolio');
-    expect(component.activeInstrumentKeys()).toEqual(
-      nineListings.map((item) => item.instrumentKey),
+    expect(component.universe()).toBe('select');
+    expect(component.activeInstrumentKeys()).toEqual([]);
+    const universeSelect = (fixture.nativeElement as HTMLElement).querySelector(
+      'select',
+    ) as HTMLSelectElement;
+    expect(universeSelect.value).toBe('select');
+    expect(Array.from(universeSelect.options).map((option) => option.textContent?.trim())).toEqual([
+      'Portfolio holdings',
+      'All published equities',
+      'NSE',
+      'BSE',
+      'Select individual stocks',
+      'Choose a universe...',
+    ]);
+    expect(dispatch).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: '[Equity Scanner] Load Published Rows' }),
     );
+
+    const callsBeforeNseSelection = dispatch.mock.calls.length;
+    universeSelect.value = 'nse';
+    universeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(component.universe()).toBe('nse');
+    expect(dispatch).toHaveBeenCalledTimes(callsBeforeNseSelection + 2);
+    expect(component.activeInstrumentKeys()).toEqual(nseListings.map((item) => item.instrumentKey));
     expect(component.activeInstrumentKeys()).toHaveLength(9);
+    expect(universeSelect.value).toBe('nse');
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
         type: '[Equity Scanner] Load Published Rows',
-        instrumentKeys: nineListings.map((item) => item.instrumentKey),
+        instrumentKeys: nseListings.map((item) => item.instrumentKey),
       }),
     );
+    const callsAfterNseSelection = dispatch.mock.calls.length;
+    universeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(dispatch).toHaveBeenCalledTimes(callsAfterNseSelection);
+    store.dispatch(publishRows(...nseListings.map((item) => baseRow(item.ticker))));
+    fixture.detectChanges();
+    expect(
+      component
+        .stageSummary()
+        .slice(0, 4)
+        .map(({ count, total }) => [count, total]),
+    ).toEqual([
+      [9, 9],
+      [9, 9],
+      [9, 9],
+      [9, 9],
+    ]);
+    expect(component.stageSummary()[4].total).toBe(9);
+    expect(intelligenceApi.equityThesisBatch).not.toHaveBeenCalled();
+
+    dispatch.mockClear();
+    component.selectUniverse('all');
+    fixture.detectChanges();
+    expect(component.publishedRows()).toEqual([]);
+    expect(dispatch).toHaveBeenNthCalledWith(1, clearPublishedRows());
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: '[Equity Scanner] Load Published Rows',
+        instrumentKeys: [...nseListings, bseListing].map((item) => item.instrumentKey),
+      }),
+    );
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(component.activeInstrumentKeys()).toHaveLength(10);
+    fixture.destroy();
   });
 
   it('loads all published listings while deriving Stage 4 eligibility from returned rows', async () => {
@@ -314,8 +381,74 @@ describe('EquitiesComponent', () => {
     ]);
     expect(component.stageSummary()[1].count).toBe(2);
     expect(component.stageSummary()[2].count).toBe(1);
+    expect(component.stageSummary()[3].count).toBe(1);
+    expect(component.stageSummary()[3].total).toBe(1);
     expect(intelligenceApi.equityThesisBatch).not.toHaveBeenCalled();
     expect((fixture.nativeElement as HTMLElement).textContent).toContain('High-Volume Breakouts');
+  });
+
+  it('counts cached Stage 3 data and displays its stale state and source timestamp', () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    component.selectUniverse('all');
+    const store = TestBed.inject(Store);
+    const stale = baseRow('STALE', {
+      enrichment: {
+        cache_source: 'TURSO_CACHE',
+        cache_fresh: false,
+        cache_lookup_status: 'STALE',
+        fetched_at: 1_700_000_000,
+        derivatives: { status: 'OK' },
+        news_and_consensus: { status: 'OK' },
+      },
+    });
+    const missing = baseRow('MISSING', {
+      enrichment: { cache_lookup_status: 'MISSING' },
+    });
+    const unavailable = baseRow('UNAVAILABLE', {
+      enrichment: { cache_lookup_status: 'UNAVAILABLE' },
+    });
+    const invalidTimestamp = baseRow('INVALID-TIMESTAMP', {
+      enrichment: { cache_lookup_status: 'INVALID_TIMESTAMP' },
+    });
+    store.dispatch(publishRows(stale, missing, unavailable, invalidTimestamp));
+    fixture.detectChanges();
+
+    expect(component.stageSummary()[3].count).toBe(1);
+    const fundamentalsGroup = component.scannerDetailGroups(stale).find(
+      (group) => group.label === 'Fundamentals & outlook',
+    );
+    const cacheFields = fundamentalsGroup?.panels.flatMap((panel) => panel.fields) ?? [];
+    expect(cacheFields).toContainEqual(
+      expect.objectContaining({ label: 'Stage 3 cache', value: 'Stale cached data' }),
+    );
+    expect(
+      cacheFields.find((field) => field.label === 'Cache fetched at')?.value,
+    ).not.toBe('1700000000');
+    const missingCache = component
+      .scannerDetailGroups(missing)
+      .find((group) => group.label === 'Fundamentals & outlook')
+      ?.panels.flatMap((panel) => panel.fields);
+    expect(missingCache).toContainEqual(
+      expect.objectContaining({ label: 'Stage 3 cache', value: 'No cached record' }),
+    );
+    expect(missingCache).toContainEqual(
+      expect.objectContaining({ label: 'News/analyst status', value: 'Not enriched in DB yet.' }),
+    );
+    for (const [row, expected] of [
+      [unavailable, 'Cache lookup unavailable'],
+      [invalidTimestamp, 'Cached timestamp invalid or in the future'],
+    ] as const) {
+      const fields = component
+        .scannerDetailGroups(row)
+        .find((group) => group.label === 'Fundamentals & outlook')
+        ?.panels.flatMap((panel) => panel.fields);
+      expect(fields).toContainEqual(
+        expect.objectContaining({ label: 'Stage 3 cache', value: expected }),
+      );
+    }
+    fixture.destroy();
   });
 
   it('uses the Python Explore control and table labels and formats the snapshot time in IST', async () => {
@@ -326,14 +459,28 @@ describe('EquitiesComponent', () => {
     const store = TestBed.inject(Store);
     store.dispatch(loadPublishedCatalogSuccess({ catalog: catalog([listing('ABC')]) }));
     fixture.detectChanges();
-    store.dispatch(publishRows(baseRow('ABC')));
+    store.dispatch(
+      publishRows(
+        baseRow('ABC', {
+          updatedAt: '2025-01-01 10:00:00.123+05:30',
+          quote: { last_price: 120, timestamp: '2025-01-01T10:00:01.456+05:30' },
+        }),
+      ),
+    );
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
 
     const nativeElement = fixture.nativeElement as HTMLElement;
     expect(nativeElement.textContent).toContain('Choose which stocks to scan');
-    expect(nativeElement.textContent).toContain('Published 1 Jan 2025, 15:30 IST');
+    expect(nativeElement.textContent).toContain('Published 2025-01-01T10:00:00Z');
+    expect(nativeElement.textContent).toContain('Quote · 2025-01-01T10:00:01.456+05:30');
+    expect(nativeElement.textContent).toContain('DB · 2025-01-01 10:00:00.123+05:30');
+    expect(
+      nativeElement.querySelectorAll('.pipeline-stage')[2]?.querySelector('.stage-count')
+        ?.textContent?.replace(/\s+/g, ' ')
+        .trim(),
+    ).toBe('P1 / 1');
     expect(
       Array.from(nativeElement.querySelectorAll('button')).some(
         (button) => button.textContent?.trim() === 'Add to cart',
@@ -344,6 +491,29 @@ describe('EquitiesComponent', () => {
         (button) => button.textContent?.trim() === 'Download CSV',
       ),
     ).toBe(true);
+    fixture.destroy();
+  });
+
+  it('renders the five pipeline icons and explains that JEV settings are not editable', () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+
+    const nativeElement = fixture.nativeElement as HTMLElement;
+    expect(nativeElement.querySelectorAll('.pipeline-stage')).toHaveLength(5);
+    expect(nativeElement.querySelectorAll('.stage-icon')).toHaveLength(5);
+    expect(fixture.componentInstance.stageSummary()[4].status).toBe('idle');
+
+    const settings = nativeElement.querySelector(
+      '.jev-settings-popover',
+    ) as HTMLDetailsElement;
+    settings.querySelector('summary')?.click();
+    fixture.detectChanges();
+
+    expect(settings.open).toBe(true);
+    expect(settings.querySelector('[role="dialog"]')?.textContent).toContain(
+      'backend does not expose a safe editable JEV configuration contract',
+    );
+    expect(settings.querySelectorAll('input, select')).toHaveLength(0);
     fixture.destroy();
   });
 
@@ -539,9 +709,31 @@ describe('EquitiesComponent', () => {
     expect(columns.find((column) => column.key === 'gate_why')?.value(row)).toBe(
       'All Gates Passed',
     );
+    const mappedSnapshotRow = baseRow('TCS', {
+      dailyChangePct: -0.88,
+      oneMonthChangePct: 6.33,
+      threeMonthChangePct: 19.05,
+      quote: { change_pct: 0 },
+      features: {},
+    });
+    expect(component.scannerDailyChange(mappedSnapshotRow)).toBe(-0.88);
+    expect(columns.find((column) => column.key === 'm1')?.value(mappedSnapshotRow)).toBe(6.33);
+    expect(columns.find((column) => column.key === 'm3')?.value(mappedSnapshotRow)).toBe(19.05);
     expect(component.scannerDecisionSummary(row)).toBe('Signal based on 15 of 22 positive checks.');
 
     const groups = component.scannerDetailGroups(row);
+    expect(groups.map((group) => group.label)).toEqual([
+      'Company & ownership',
+      'Live market data',
+      'Trend & momentum',
+      'Jev screening',
+      'Investment classification',
+      'Fundamentals & outlook',
+      'News & events',
+      'Market context',
+      'Derivatives',
+      'AI research',
+    ]);
     const liveQuote = groups.find((group) => group.label === 'Live market data')?.panels[0];
     expect(liveQuote?.fields.find((field) => field.key === 'quote.last_price')?.value).toBe(
       '583.5',
@@ -556,10 +748,69 @@ describe('EquitiesComponent', () => {
       .find((group) => group.label === 'Trend & momentum')
       ?.panels.find((panel) => panel.label === 'Technical indicators');
     expect(indicators?.summary).toBe('15 positive of 22 assessed');
+    expect(indicators?.summaryTone).toBe('positive');
     expect(indicators?.fields).toHaveLength(22);
+    const fundamentals = groups.find((group) => group.label === 'Fundamentals & outlook');
+    expect(fundamentals?.panels.map((panel) => panel.label)).toEqual([
+      'Fundamentals',
+      'Analyst outlook',
+    ]);
+    expect(fundamentals?.panels[0].fields[0].value).toBe('No cached fundamentals available');
+    expect(fundamentals?.panels[1].fields[0].value).toBe('Cache status not reported');
+    const news = groups.find((group) => group.label === 'News & events');
+    expect(news?.panels.map((panel) => panel.label)).toEqual(['Recent news']);
+    expect(news?.panels[0].fields[0].value).toBe('No recent headlines available');
     expect(
-      groups.find((group) => group.label === 'Fundamentals & outlook')?.panels[0].fields[0].value,
-    ).toBe('No cached fundamentals available');
+      groups.find((group) => group.label === 'Market context')?.panels[0].fields[0].value,
+    ).toBe('Macro context not available');
+    const cachedMacroRow = baseRow('MACRO', {
+      macro: {
+        'BZ=F': { close: 95.44, observed_at: '2026-11-27T00:00:00+05:30' },
+        'GC=F': { close: 3640, observed_at: '2026-11-27T00:00:00+05:30' },
+        'INR=X': { close: 92.99, observed_at: '2026-11-28T00:00:00+05:30' },
+        '^INDIAVIX': { close: 16.55, observed_at: '2026-11-27T00:00:00+05:30' },
+        '^NSEI': {
+          close: 25611.35,
+          dma_200: 24110.25,
+          observed_at: '2026-11-27T00:00:00+05:30',
+        },
+      },
+      macroFetchedAt: 1_800_000_000,
+    });
+    const macroFields = component
+      .scannerDetailGroups(cachedMacroRow)
+      .find((group) => group.label === 'Market context')?.panels[0].fields;
+    expect(macroFields?.find((field) => field.label === 'Bz=F · Close')?.value).toBe('95.44');
+    expect(macroFields?.find((field) => field.label === 'Gc=F · Close')?.value).toBe('3,640');
+    expect(macroFields?.find((field) => field.label === 'Inr=X · Close')?.value).toBe('92.99');
+    expect(macroFields?.find((field) => field.label === '^Indiavix · Close')?.value).toBe('16.55');
+    expect(macroFields?.find((field) => field.label === '^Nsei · Dma 200')?.value).toBe(
+      '2.411e+04',
+    );
+    expect(macroFields?.find((field) => field.label === 'Bz=F · Observed At')?.value).toBe(
+      '27 Nov 2026, 12:00 AM IST',
+    );
+    expect(
+      groups.find((group) => group.label === 'AI research')?.panels[0].fields[0].value,
+    ).toBe('Run AI thesis to generate a governed view');
+
+    const nativeElement = fixture.nativeElement as HTMLElement;
+    (
+      nativeElement.querySelector(
+        'button[aria-label="Expand details for ZENSARTECH"]',
+      ) as HTMLButtonElement
+    ).click();
+    fixture.detectChanges();
+    const renderedSections = Array.from(
+      nativeElement.querySelectorAll('.scanner-detail-group-label'),
+    );
+    expect(renderedSections.map((section) => section.textContent?.trim())).toEqual(
+      groups.map((group) => group.label),
+    );
+    expect(nativeElement.querySelectorAll('.scanner-detail-group details')).toHaveLength(0);
+    expect(nativeElement.querySelector('.scanner-detail-fields dt')?.textContent).toContain(
+      'Company',
+    );
 
     const techMahindra = baseRow('TECHM', { quote: { last_price: 959.25 } });
     expect(
@@ -583,6 +834,71 @@ describe('EquitiesComponent', () => {
       },
     });
     expect(component.scannerGateReason(lowVolumeBuy)).toBe('Low Rel Vol (0.40x)');
+    fixture.destroy();
+  });
+
+  it('formats available fundamental values and long details like Python GGHP', () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    const row = baseRow('ZENSARTECH', {
+      fundamentals: {
+        financialData: {
+          currentPrice: 586,
+          targetMeanPrice: 600.5,
+          totalRevenue: 59_750_000_000,
+          profitMargins: 0.1313,
+          returnOnEquity: 0.1715,
+          debtToEquity: 1.325,
+        },
+        defaultKeyStatistics: {
+          mostRecentQuarter: '2026-09-30 00:00:00',
+        },
+        summaryProfile: {
+          longBusinessSummary: 'Business description '.repeat(12),
+        },
+      },
+    });
+
+    const groups = component.scannerDetailGroups(row);
+    const fundamentals = groups.find((group) => group.label === 'Fundamentals & outlook');
+    const fields = fundamentals?.panels[0].fields ?? [];
+    expect(fields.find((field) => field.label.endsWith('Current Price'))?.value).toBe('₹586.00');
+    expect(fields.find((field) => field.label.endsWith('Target Mean Price'))?.value).toBe('600.5');
+    const totalRevenue = fields.find((field) => field.label.endsWith('Total Revenue'));
+    expect(totalRevenue?.value).toBe('₹5,975.00Cr');
+    expect(totalRevenue?.title).toBe('59750000000');
+    expect(fields.find((field) => field.label.endsWith('Profit Margins'))?.value).toBe('₹0.13');
+    expect(fields.find((field) => field.label.endsWith('Return On Equity'))?.value).toBe('0.1715');
+    expect(fields.find((field) => field.label.endsWith('Debt To Equity'))?.value).toBe('1.33x');
+    expect(fields.find((field) => field.label.endsWith('Most Recent Quarter'))?.value).toBe(
+      '30 Sept 2026, 12:00 AM IST',
+    );
+
+    TestBed.inject(Store).dispatch(publishRows(row));
+    fixture.detectChanges();
+    const nativeElement = fixture.nativeElement as HTMLElement;
+    (
+      nativeElement.querySelector(
+        'button[aria-label="Expand details for ZENSARTECH"]',
+      ) as HTMLButtonElement
+    ).click();
+    fixture.detectChanges();
+    expect(
+      nativeElement.querySelector('.scanner-detail-value-details > summary')?.textContent?.trim(),
+    ).toBe('View full details');
+
+    const unknownCurrency = baseRow('ABC', {
+      exchange: 'NASDAQ',
+      instrumentKey: 'NASDAQ|ABC',
+      fundamentals: { financialData: { totalRevenue: 59_750_000_000 } },
+    });
+    expect(
+      component
+        .scannerDetailGroups(unknownCurrency)
+        .find((group) => group.label === 'Fundamentals & outlook')
+        ?.panels[0].fields[0].value,
+    ).toBe('5.975e+10');
     fixture.destroy();
   });
 
@@ -814,6 +1130,54 @@ describe('EquitiesComponent', () => {
       'Select one or more visible research rows',
     );
     expect(researchWorkspace.addScannerRows).not.toHaveBeenCalled();
+    fixture.destroy();
+  });
+
+  it('displays an unavailable AI thesis as LOW without storing a confidence value', () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    const row = baseRow('NOAI');
+    const store = TestBed.inject(Store);
+    store.dispatch(publishRows(row));
+    fixture.detectChanges();
+
+    const column = component.scannerTableColumns().find((item) => item.key === 'ai_confidence');
+    expect(column?.value?.(row)).toBeNull();
+    expect(column?.formatter?.(null, row)).toBe('LOW (0.0%)');
+    expect(column?.tone?.(row, null)).toBe('negative');
+    expect(intelligenceApi.equityThesisBatch).not.toHaveBeenCalled();
+
+    const actualLowResult: EquityThesisBatchResult = {
+      instrumentKey: row.instrumentKey,
+      cacheSource: 'CACHE',
+      createdAt: '2025-01-01T10:00:00Z',
+      cacheWarning: null,
+      thesis: {
+        symbol: row.ticker,
+        stance: 'HOLD',
+        confidence_score: 0,
+        time_horizon: 'INTRADAY',
+        entry_price: row.price ?? 0,
+        stop_loss: null,
+        target_price: null,
+        risk_reward_ratio: null,
+        executive_thesis: 'Cached test result',
+        bull_catalysts: [],
+        bear_risks: [],
+        data_gap_warnings: [],
+      },
+    };
+    store.dispatch(
+      runEquityThesisBatchSuccess({
+        response: { results: [actualLowResult], failures: [], total: 1, completed: 1 },
+      }),
+    );
+    fixture.detectChanges();
+
+    expect(column?.value?.(row)).toBe(0);
+    expect(column?.formatter?.(0, row)).toBe('LOW (0.0%)');
+    expect(intelligenceApi.equityThesisBatch).not.toHaveBeenCalled();
     fixture.destroy();
   });
 

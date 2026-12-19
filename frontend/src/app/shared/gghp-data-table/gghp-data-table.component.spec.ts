@@ -476,13 +476,21 @@ describe('GghpDataTableComponent', () => {
     const nativeElement = fixture.nativeElement as HTMLElement;
     const row = nativeElement.querySelector('tbody tr') as HTMLTableRowElement;
 
+    expect(row.getAttribute('data-expanded')).toBeNull();
     (row.querySelector('input[type="checkbox"]') as HTMLInputElement).click();
     fixture.detectChanges();
     expect(nativeElement.querySelector('.holding-details-row')).toBeNull();
+    expect(row.getAttribute('data-expanded')).toBeNull();
 
     (row.querySelectorAll('td')[2] as HTMLTableCellElement).click();
     fixture.detectChanges();
     expect(nativeElement.querySelector('.row-detail')?.textContent).toContain('Alpha');
+    expect(row.getAttribute('data-expanded')).toBe('true');
+
+    (row.querySelectorAll('td')[2] as HTMLTableCellElement).click();
+    fixture.detectChanges();
+    expect(nativeElement.querySelector('.holding-details-row')).toBeNull();
+    expect(row.getAttribute('data-expanded')).toBeNull();
     fixture.destroy();
   });
 

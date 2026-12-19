@@ -271,6 +271,7 @@
             @for (row of pageRows(); track rowIdentity()(row); let rowIndex = $index) {
               <tr
                 [attr.data-selected]="isRowSelected(row) ? 'true' : null"
+                [attr.data-expanded]="isRowExpanded(row) ? 'true' : null"
                 [class.expandable-row]="!!expandableConfig()"
                 (click)="handleRowClick(row, $event)"
               >

@@ -11,6 +11,8 @@ import com.investiq.brokers.service.BrokerCredentialVault.BrokerSecret;
 import com.investiq.brokers.service.BrokerCredentialVault.CredentialMetadata;
 import com.investiq.brokers.service.BrokerOAuthProviderClient.TokenSet;
 import com.investiq.security.VerifiedOwnerScope;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -18,8 +20,9 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Base64;
 import java.util.Arrays;
+import java.util.Base64;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -313,6 +316,55 @@ public class BrokerOAuthService {
                 return refreshed.accessToken();
             } finally {
                 Arrays.fill(refreshToken, '\0');
+            }
+        }
+    }
+
+    public Optional<String> cachedAccessTokenFingerprint(
+        VerifiedOwnerScope owner,
+        BrokerId broker
+    ) {
+        BrokerCredentialVault vault = vaultSupplier.get();
+        if (vault == null) {
+            return Optional.empty();
+        }
+        BrokerSecret secret = vault.load(owner, broker).orElse(null);
+        if (secret == null) {
+            return Optional.empty();
+        }
+        try (secret) {
+            char[] accessToken = secret.credential("access_token");
+            if (accessToken == null) {
+                return Optional.empty();
+            }
+            try {
+                Instant expiresAt = secretInstant(secret, "access_token_expires_at");
+                if (expiresAt != null && !expiresAt.isAfter(clock.instant())) {
+                    return Optional.empty();
+                }
+                return Optional.of(sha256Hex(accessToken));
+            } finally {
+                Arrays.fill(accessToken, '\0');
+            }
+        }
+    }
+
+    private String sha256Hex(char[] value) {
+        ByteBuffer encoded = null;
+        byte[] bytes = null;
+        try {
+            encoded = StandardCharsets.UTF_8.newEncoder().encode(CharBuffer.wrap(value));
+            bytes = new byte[encoded.remaining()];
+            encoded.get(bytes);
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (java.nio.charset.CharacterCodingException | NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("Could not fingerprint the cached broker token.", exception);
+        } finally {
+            if (bytes != null) {
+                Arrays.fill(bytes, (byte) 0);
+            }
+            if (encoded != null && encoded.hasArray()) {
+                Arrays.fill(encoded.array(), (byte) 0);
             }
         }
     }

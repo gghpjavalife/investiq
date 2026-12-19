@@ -14,9 +14,10 @@ import com.investiq.brokers.model.BrokerId;
 import com.investiq.brokers.model.BrokerOAuthCallbackResult.CallbackStatus;
 import com.investiq.security.AuthenticatedOwnerResolver;
 import com.investiq.security.VerifiedOwnerScope;
-import java.nio.file.Path;
-import java.security.SecureRandom;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -125,6 +126,47 @@ class BrokerOAuthServiceTests {
             assertThat(new String(stored.credential("refresh_token")))
                 .isEqualTo("synthetic-upstox-refresh");
         }
+        server.verify();
+    }
+
+    @Test
+    void fingerprintsOnlyAnUnexpiredVaultTokenWithoutRefreshingIt() throws Exception {
+        VerifiedOwnerScope owner = owner("owner-a");
+        char[] token = "synthetic-cached-access".toCharArray();
+        try (var secret = new BrokerCredentialVault.BrokerSecret(
+            Map.of(
+                "access_token", token,
+                "access_token_expires_at", START.plusSeconds(3600).toString().toCharArray()
+            ),
+            null
+        )) {
+            vault.store(owner, BrokerId.UPSTOX, secret);
+        } finally {
+            Arrays.fill(token, '\0');
+        }
+
+        assertThat(service.cachedAccessTokenFingerprint(owner, BrokerId.UPSTOX))
+            .contains(sha256Hex("synthetic-cached-access"));
+        server.verify();
+    }
+
+    @Test
+    void doesNotUseOrRefreshAnExpiredVaultTokenForCacheIdentity() {
+        VerifiedOwnerScope owner = owner("owner-a");
+        char[] token = "synthetic-expired-access".toCharArray();
+        try (var secret = new BrokerCredentialVault.BrokerSecret(
+            Map.of(
+                "access_token", token,
+                "access_token_expires_at", START.minusSeconds(1).toString().toCharArray()
+            ),
+            null
+        )) {
+            vault.store(owner, BrokerId.UPSTOX, secret);
+        } finally {
+            Arrays.fill(token, '\0');
+        }
+
+        assertThat(service.cachedAccessTokenFingerprint(owner, BrokerId.UPSTOX)).isEmpty();
         server.verify();
     }
 
@@ -482,6 +524,13 @@ class BrokerOAuthServiceTests {
                 AuthorityUtils.createAuthorityList("ROLE_USER"),
                 subject
             ));
+    }
+
+    private String sha256Hex(String value) throws Exception {
+        return java.util.HexFormat.of().formatHex(
+            MessageDigest.getInstance("SHA-256")
+                .digest(value.getBytes(StandardCharsets.UTF_8))
+        );
     }
 
     private VerifiedOwnerScope localOwner() {

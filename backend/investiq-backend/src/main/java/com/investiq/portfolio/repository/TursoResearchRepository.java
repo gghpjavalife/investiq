@@ -24,6 +24,12 @@ public interface TursoResearchRepository {
             "The published equity scanner source is not available."
         );
     }
+    default PublishedEquityScannerRows findPublishedEquityScannerRows(
+        List<String> instrumentKeys,
+        String activeAccessTokenFingerprint
+    ) {
+        return findPublishedEquityScannerRows(instrumentKeys);
+    }
     default Optional<CachedEquityThesis> findCachedEquityThesis(String thesisKey) {
         return Optional.empty();
     }

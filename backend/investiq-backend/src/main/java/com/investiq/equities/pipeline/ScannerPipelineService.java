@@ -41,10 +41,20 @@ public class ScannerPipelineService {
     }
 
     public PublishedEquityScannerRows publishedRows(List<String> instrumentKeys) {
+        return publishedRows(instrumentKeys, null);
+    }
+
+    public PublishedEquityScannerRows publishedRows(
+        List<String> instrumentKeys,
+        String activeAccessTokenFingerprint
+    ) {
         if (researchRepository == null) {
             throw new IllegalStateException("The scanner research source is not configured.");
         }
-        return researchRepository.findPublishedEquityScannerRows(instrumentKeys);
+        return researchRepository.findPublishedEquityScannerRows(
+            instrumentKeys,
+            activeAccessTokenFingerprint
+        );
     }
 
     public ScannerPipelineResponse run(

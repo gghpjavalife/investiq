@@ -1,5 +1,6 @@
 package com.investiq.portfolio.repository;
 
+import com.investiq.equities.service.JevEligibilityPolicy;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -12,6 +13,7 @@ import com.investiq.portfolio.model.PublishedEquityScannerRows;
 import com.investiq.portfolio.model.CachedEquityThesis;
 import com.investiq.portfolio.service.TursoResearchProperties;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.io.IOException;
@@ -22,6 +24,8 @@ import java.net.http.HttpTimeoutException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -46,12 +50,41 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
         LoggerFactory.getLogger(HttpTursoResearchRepository.class);
     private static final String ACTIVE_BATCH_QUERY = "active-batch";
     private static final String SCANNER_FEATURES_QUERY = "scanner-features";
+    private static final String STAGE0_MARKET_CONTEXT_QUERY = "stage0-market-context";
     private static final String STOCK_ENRICHMENT_QUERY = "stock-enrichment";
     private static final String AI_THESIS_QUERY = "ai-thesis";
     private static final String SCANNER_UNIVERSE_KEY = "ALL_NSE_BSE";
     private static final int SCANNER_PAGE_SIZE = 1_000;
     private static final int SCANNER_KEY_BATCH_SIZE = 400;
     private static final int MAX_SCANNER_ROWS = 10_000;
+    private static final long STAGE3_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60;
+    private static final long RATE_LIMIT_CACHE_MIN_SECONDS = 30;
+
+    private record ScannerHistory(
+        BigDecimal latestClose,
+        BigDecimal previousClose,
+        BigDecimal oneMonthBaseClose,
+        BigDecimal threeMonthBaseClose,
+        int validBars
+    ) { }
+
+    private record Stage0MacroSnapshot(Map<String, Object> values, Object fetchedAt) {
+        private static Stage0MacroSnapshot empty() {
+            return new Stage0MacroSnapshot(Map.of(), null);
+        }
+    }
+
+    private record CachedStockEnrichment(
+        String rawJson,
+        Map<String, Object> value,
+        double fetchedAt
+    ) { }
+
+    private record StockEnrichmentLookup(
+        Map<String, CachedStockEnrichment> byInstrument,
+        Map<String, String> statusByInstrument,
+        boolean complete
+    ) { }
 
     private final TursoResearchProperties properties;
     private final ObjectMapper objectMapper;
@@ -313,6 +346,14 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
     public PublishedEquityScannerRows findPublishedEquityScannerRows(
         List<String> instrumentKeys
     ) {
+        return findPublishedEquityScannerRows(instrumentKeys, null);
+    }
+
+    @Override
+    public PublishedEquityScannerRows findPublishedEquityScannerRows(
+        List<String> instrumentKeys,
+        String activeAccessTokenFingerprint
+    ) {
         if (instrumentKeys == null || instrumentKeys.isEmpty()) {
             return PublishedEquityScannerRows.unavailable(
                 "Select at least one listing before loading scanner data."
@@ -347,7 +388,7 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
                 return PublishedEquityScannerRows.noSnapshot();
             }
             String batchId = text(metadata, "active_batch_id");
-            List<PublishedEquityScannerRow> rows = new ArrayList<>();
+            List<JsonNode> sourceRows = new ArrayList<>();
             for (int start = 0; start < normalizedKeys.size(); start += SCANNER_KEY_BATCH_SIZE) {
                 List<String> batch = normalizedKeys.subList(
                     start,
@@ -374,20 +415,136 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
                     )
                 );
                 for (JsonNode row : result) {
-                    PublishedEquityScannerRow parsed = parsePublishedScannerRow(row);
-                    if (parsed != null) {
-                        rows.add(parsed);
+                    if (text(row, "ticker") != null && text(row, "instrument_key") != null) {
+                        sourceRows.add(row);
                     }
                 }
             }
-            String status = rows.size() == normalizedKeys.size()
-                ? "AVAILABLE"
-                : "PARTIAL";
-            String message = "PARTIAL".equals(status)
-                ? "Some selected listings have no record in the active scanner snapshot."
-                : null;
+            Stage0MacroSnapshot stage0Macro = Stage0MacroSnapshot.empty();
+            if (sourceRows.stream().anyMatch(this::needsStage0Macro)) {
+                try {
+                    stage0Macro = findStage0MacroSnapshot();
+                } catch (TursoQueryFailure exception) {
+                    logFailure(
+                        exception.category(),
+                        exception.httpStatus(),
+                        exception.queryId(),
+                        exception.errorCode()
+                    );
+                }
+            }
+            List<String> historyKeys = sourceRows.stream()
+                .filter(this::needsScannerHistory)
+                .map(row -> normalizeKey(text(row, "instrument_key")))
+                .distinct()
+                .toList();
+            Map<String, ScannerHistory> history = Map.of();
+            boolean historyUnavailable = false;
+            if (!historyKeys.isEmpty()) {
+                try {
+                    history = findScannerHistory(historyKeys);
+                } catch (TursoQueryFailure exception) {
+                    logFailure(
+                        exception.category(),
+                        exception.httpStatus(),
+                        exception.queryId(),
+                        exception.errorCode()
+                    );
+                    historyUnavailable = true;
+                }
+            }
+            Map<String, ScannerHistory> loadedHistory = history;
+            Stage0MacroSnapshot loadedStage0Macro = stage0Macro;
+            Map<String, JevEligibilityPolicy.Input> jevInputs = new LinkedHashMap<>();
+            for (JsonNode row : sourceRows) {
+                jevInputs.put(
+                    normalizeKey(text(row, "instrument_key")),
+                    publishedJevInput(row)
+                );
+            }
+            boolean spreadGateSkipped =
+                JevEligibilityPolicy.shouldSkipSpreadGate(jevInputs.values());
+            Map<String, JevEligibilityPolicy.Evaluation> jevEvaluations = new LinkedHashMap<>();
+            jevInputs.forEach((key, input) ->
+                jevEvaluations.put(
+                    key,
+                    JevEligibilityPolicy.evaluate(input, spreadGateSkipped)
+                )
+            );
+            ArrayNode stage3Candidates = objectMapper.createArrayNode();
+            java.util.Set<String> stage3EligibleKeys = new java.util.LinkedHashSet<>();
+            for (JsonNode row : sourceRows) {
+                String key = normalizeKey(text(row, "instrument_key"));
+                JevEligibilityPolicy.Evaluation evaluation = jevEvaluations.get(key);
+                if (evaluation != null
+                    && evaluation.passed()
+                    && hasPublishedTechnicalFeatures(row)) {
+                    stage3Candidates.add(row);
+                    stage3EligibleKeys.add(key);
+                }
+            }
+            StockEnrichmentLookup stage3Lookup = loadStockEnrichmentLookup(
+                stage3Candidates,
+                activeAccessTokenFingerprint
+            );
+            List<PublishedEquityScannerRow> rows = sourceRows.stream()
+                .map(row -> {
+                    String key = normalizeKey(text(row, "instrument_key"));
+                    return parsePublishedScannerRow(
+                        row,
+                        loadedHistory.get(key),
+                        loadedStage0Macro,
+                        jevInputs.get(key),
+                        jevEvaluations.get(key),
+                        stage3Lookup.byInstrument().get(key),
+                        stage3EligibleKeys.contains(key),
+                        stage3Lookup.statusByInstrument().get(key)
+                    );
+                })
+                .filter(java.util.Objects::nonNull)
+                .toList();
+            boolean missingRows = rows.size() != normalizedKeys.size();
+            boolean missingMarketContext = rows.stream()
+                .anyMatch(row -> row.macro().isEmpty());
+            boolean stage3LookupUnavailable = !stage3Lookup.complete();
+            String status = missingRows || historyUnavailable || missingMarketContext
+                || stage3LookupUnavailable
+                ? "PARTIAL"
+                : "AVAILABLE";
+            List<String> messages = new ArrayList<>();
+            if (missingRows) {
+                messages.add(
+                    "Some selected listings have no record in the active scanner snapshot."
+                );
+            }
+            if (historyUnavailable) {
+                messages.add(
+                    "Historical return data could not be loaded; published values are shown where available."
+                );
+            }
+            if (missingMarketContext) {
+                messages.add(
+                    "Cached Stage 0 market context is unavailable for some selected listings."
+                );
+            }
+            if (stage3LookupUnavailable) {
+                messages.add(
+                    "Stage 3 cache lookup was incomplete; published scanner data remains available."
+                );
+            } else if (!stage3EligibleKeys.isEmpty()
+                && stage3Lookup.byInstrument().size() < stage3EligibleKeys.size()) {
+                messages.add(
+                    "Cached Stage 3 enrichment is available for "
+                        + stage3Lookup.byInstrument().size() + " of "
+                        + stage3EligibleKeys.size()
+                        + " eligible rows; the remaining rows have no cached record."
+                );
+            }
             return new PublishedEquityScannerRows(
-                status, batchId, List.copyOf(rows), message
+                status,
+                batchId,
+                rows,
+                messages.isEmpty() ? null : String.join(" ", messages)
             );
         } catch (TursoQueryFailure exception) {
             logFailure(
@@ -600,7 +757,255 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
         return rows.isEmpty() ? null : rows.get(0);
     }
 
-    private PublishedEquityScannerRow parsePublishedScannerRow(JsonNode row) {
+    private Stage0MacroSnapshot findStage0MacroSnapshot() throws TursoQueryFailure {
+        JsonNode rows = execute(
+            STAGE0_MARKET_CONTEXT_QUERY,
+            "SELECT universe_snapshot_json FROM equity_universe "
+                + "WHERE selection_key = ? LIMIT 1",
+            List.of("bootstrap:market_data")
+        );
+        if (rows.isEmpty()) {
+            return Stage0MacroSnapshot.empty();
+        }
+        JsonNode snapshot = parseObject(text(rows.get(0), "universe_snapshot_json"));
+        JsonNode macro = snapshot.path("macro");
+        Object fetchedAt = snapshot.hasNonNull("macro_updated_at")
+            ? objectMapper.convertValue(snapshot.get("macro_updated_at"), Object.class)
+            : null;
+        return new Stage0MacroSnapshot(objectMap(macro), fetchedAt);
+    }
+
+    private Map<String, ScannerHistory> findScannerHistory(List<String> instrumentKeys)
+        throws TursoQueryFailure {
+        Map<String, ScannerHistory> history = new LinkedHashMap<>();
+        for (int start = 0; start < instrumentKeys.size(); start += SCANNER_KEY_BATCH_SIZE) {
+            List<String> batch = instrumentKeys.subList(
+                start,
+                Math.min(start + SCANNER_KEY_BATCH_SIZE, instrumentKeys.size())
+            );
+            String placeholders = String.join(
+                ",",
+                batch.stream().map(value -> "?").toList()
+            );
+            String sql =
+                "WITH candles AS ("
+                    + "SELECT history.instrument_key, CAST(candle.key AS INTEGER) AS candle_index, "
+                    + "CAST(json_extract(candle.value, '$.close') AS REAL) AS close_price "
+                    + "FROM daily_equity_history history "
+                    + "JOIN json_each(history.candles_json) candle "
+                    + "WHERE history.instrument_key IN (" + placeholders + ") "
+                    + "AND json_extract(candle.value, '$.close') IS NOT NULL "
+                    + "AND CAST(json_extract(candle.value, '$.close') AS REAL) > 0 "
+                    + "AND CAST(json_extract(candle.value, '$.close') AS REAL) < 1.0e308"
+                    + "), ranked AS ("
+                    + "SELECT instrument_key, close_price, "
+                    + "ROW_NUMBER() OVER (PARTITION BY instrument_key "
+                    + "ORDER BY candle_index DESC) AS position_from_latest "
+                    + "FROM candles"
+                    + ") "
+                    + "SELECT instrument_key, "
+                    + "MAX(CASE WHEN position_from_latest = 1 THEN close_price END) "
+                    + "AS latest_close, "
+                    + "MAX(CASE WHEN position_from_latest = 2 THEN close_price END) "
+                    + "AS previous_close, "
+                    + "MAX(CASE WHEN position_from_latest = 22 THEN close_price END) "
+                    + "AS one_month_base_close, "
+                    + "MAX(CASE WHEN position_from_latest = 64 THEN close_price END) "
+                    + "AS three_month_base_close, COUNT(*) AS valid_bars "
+                    + "FROM ranked GROUP BY instrument_key LIMIT ?";
+            JsonNode result = execute(
+                "scanner-history",
+                sql,
+                withArgs(List.of(), batch, List.of(batch.size()))
+            );
+            for (JsonNode row : result) {
+                String instrumentKey = text(row, "instrument_key");
+                if (instrumentKey != null) {
+                    history.put(
+                        normalizeKey(instrumentKey),
+                        new ScannerHistory(
+                            decimal(row, "latest_close"),
+                            decimal(row, "previous_close"),
+                            decimal(row, "one_month_base_close"),
+                            decimal(row, "three_month_base_close"),
+                            integer(row, "valid_bars") == null
+                                ? 0
+                                : integer(row, "valid_bars")
+                        )
+                    );
+                }
+            }
+        }
+        return history;
+    }
+
+    private boolean needsScannerHistory(JsonNode row) {
+        JsonNode payload = payload(row);
+        JsonNode quote = payload.path("quote");
+        JsonNode features = payload.path("features");
+        JsonNode scannerFields = payload.path("scanner_fields");
+        BigDecimal change = decimal(row, "change_pct");
+        if (change == null) {
+            change = decimal(quote, "change_pct");
+        }
+        return change == null
+            || change.signum() == 0
+            || hasNoNonZeroReturn(row, payload, features, scannerFields, "return_1d_pct")
+            || hasNoNonZeroReturn(row, payload, features, scannerFields, "return_1m_pct")
+            || hasNoNonZeroReturn(row, payload, features, scannerFields, "return_3m_pct");
+    }
+
+    private boolean hasNoNonZeroReturn(
+        JsonNode row,
+        JsonNode payload,
+        JsonNode features,
+        JsonNode scannerFields,
+        String field
+    ) {
+        BigDecimal value = cachedScannerReturn(row, payload, features, scannerFields, field);
+        return value == null || value.signum() == 0;
+    }
+
+    private JevEligibilityPolicy.Input publishedJevInput(JsonNode row) {
+        JsonNode payload = payload(row);
+        JsonNode scannerFields = payload.path("scanner_fields");
+        JsonNode quote = payload.path("quote");
+        JsonNode features = payload.path("features");
+        JsonNode fundamentals = payload.path("fundamentals");
+        JsonNode decision = payload.path("decision");
+        JsonNode classification = decision.path("investment_classification");
+        Map<String, Object> featureValues = objectMap(features);
+        String horizonTag = scannerText(scannerFields, "horizon_tag", row);
+        if (horizonTag == null || horizonTag.isBlank()) {
+            horizonTag = scannerText(scannerFields, "investment_tag", row);
+        }
+        if (horizonTag == null || horizonTag.isBlank()) {
+            horizonTag = text(classification, "investment_tag");
+        }
+        if (horizonTag == null || horizonTag.isBlank()) {
+            horizonTag = text(decision, "investment_tag");
+        }
+        if (horizonTag == null || horizonTag.isBlank()) {
+            horizonTag = "REJECT";
+        }
+        Integer historyBars;
+        if (scannerFields.isObject() && scannerFields.has("history_bars")) {
+            historyBars = integer(scannerFields, "history_bars");
+        } else if (row.has("history_bars")) {
+            historyBars = integer(row, "history_bars");
+        } else {
+            historyBars = featureValues.isEmpty() ? 0 : 50;
+        }
+        JsonNode locked = scannerFields.isObject() && scannerFields.has("is_locked")
+            ? scannerFields.get("is_locked")
+            : row.has("is_locked")
+                ? row.get("is_locked")
+                : quote.get("is_circuit_locked");
+        return new JevEligibilityPolicy.Input(
+            scannerNumber(scannerFields, "ltp", row, quote, "last_price"),
+            scannerNumber(scannerFields, "spread_pct", row, quote, "bid_ask_spread_pct"),
+            scannerNumber(scannerFields, "volume", row, quote, "volume"),
+            scannerNumber(scannerFields, "adx_14", row, features, "adx_14"),
+            scannerNumber(
+                scannerFields,
+                "choppiness_14",
+                row,
+                features,
+                "choppiness_14"
+            ),
+            scannerNumber(
+                scannerFields,
+                "piotroski_f",
+                row,
+                fundamentals,
+                "piotroski_f_score"
+            ),
+            scannerNumber(scannerFields, "altman_z", row, fundamentals, "altman_z_score"),
+            scannerNumber(
+                scannerFields,
+                "promoter_pledge_pct",
+                row,
+                fundamentals,
+                "promoter_pledge_pct"
+            ),
+            historyBars,
+            horizonTag,
+            booleanValue(locked),
+            doubleValue(features.get("rvol_20")),
+            featureValues,
+            stringList(decision.path("failed_short")),
+            stringList(decision.path("failed_long"))
+        );
+    }
+
+    private Double scannerNumber(
+        JsonNode scannerFields,
+        String field,
+        JsonNode row,
+        JsonNode fallback,
+        String fallbackField
+    ) {
+        if (scannerFields.isObject() && scannerFields.has(field)) {
+            return doubleValue(scannerFields.get(field));
+        }
+        if (row.has(field)) {
+            return doubleValue(row.get(field));
+        }
+        return doubleValue(fallback.get(fallbackField));
+    }
+
+    private String scannerText(JsonNode scannerFields, String field, JsonNode row) {
+        if (scannerFields.isObject() && scannerFields.has(field)) {
+            return text(scannerFields, field);
+        }
+        return text(row, field);
+    }
+
+    private List<String> stringList(JsonNode values) {
+        if (values == null || !values.isArray()) {
+            return List.of();
+        }
+        List<String> result = new ArrayList<>();
+        for (JsonNode value : values) {
+            if (value.isTextual() && !value.asText().isBlank()) {
+                result.add(value.asText());
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    private Map<String, Object> evaluatedDecision(
+        JsonNode decision,
+        JevEligibilityPolicy.Input input,
+        JevEligibilityPolicy.Evaluation evaluation
+    ) {
+        Map<String, Object> result = new LinkedHashMap<>(objectMap(decision));
+        result.put("passed", evaluation.passed());
+        result.put("score", evaluation.technicalScore());
+        result.put("signal_tier", evaluation.signal().replace(' ', '_'));
+        result.put("reject_reasons", evaluation.rejectReasons());
+        result.put("investment_tag", input.horizonTag());
+        Map<String, Object> classification = new LinkedHashMap<>(
+            objectMap(decision.path("investment_classification"))
+        );
+        classification.put("piotroski_f", input.piotroskiF());
+        classification.put("altman_z", input.altmanZ());
+        classification.put("promoter_pledge_pct", input.promoterPledgePct());
+        classification.put("investment_tag", input.horizonTag());
+        result.put("investment_classification", classification);
+        return result;
+    }
+
+    private PublishedEquityScannerRow parsePublishedScannerRow(
+        JsonNode row,
+        ScannerHistory history,
+        Stage0MacroSnapshot stage0Macro,
+        JevEligibilityPolicy.Input jevInput,
+        JevEligibilityPolicy.Evaluation jevEvaluation,
+        CachedStockEnrichment cachedEnrichment,
+        boolean stage3Eligible,
+        String stage3LookupStatus
+    ) {
         String ticker = text(row, "ticker");
         String instrumentKey = text(row, "instrument_key");
         if (ticker == null || instrumentKey == null) {
@@ -608,63 +1013,55 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
         }
         JsonNode payload = payload(row);
         JsonNode features = payload.path("features");
+        JsonNode scannerFields = payload.path("scanner_fields");
         JsonNode decision = payload.path("decision");
         JsonNode quote = payload.path("quote");
         JsonNode fundamentals = payload.path("fundamentals");
-        JsonNode enrichment = payload.path("enrichment");
-        Boolean passed = decision.path("passed").isBoolean()
-            ? decision.path("passed").booleanValue()
-            : null;
-        Integer positiveChecks = integer(row, "positive_checks");
-        Double relativeVolume = doubleValue(features.get("rvol_20"));
-        String horizon = normalizeHorizon(text(row, "horizon_tag"));
-        String recommendation = passed == null && positiveChecks == null
-            ? "NOT RATED"
-            : "REJECT".equals(horizon)
-                || Boolean.FALSE.equals(passed)
-                || positiveChecks == null
-                || positiveChecks < 8
-                    ? "REJECTED"
-                    : classifyJevSignal(
-                        positiveChecks,
-                        relativeVolume,
-                        horizon,
-                        Boolean.TRUE.equals(passed)
-                    );
-        BigDecimal fundScore = decimal(row, "piotroski_f");
-        BigDecimal altmanScore = decimal(row, "altman_z");
-        String fundGrade = payload.path("fund_grade_label").asText("");
-        if (fundGrade.isBlank()) {
-            fundGrade = fundScore == null && altmanScore == null
-                ? "—"
-                : "F" + (fundScore == null ? "—" : fundScore.stripTrailingZeros().toPlainString())
-                    + " • Z" + (altmanScore == null
-                        ? "—"
-                        : altmanScore.setScale(1, RoundingMode.HALF_UP).toPlainString());
+        Map<String, Object> enrichment = new LinkedHashMap<>(
+            objectMap(payload.path("enrichment"))
+        );
+        if (cachedEnrichment != null) {
+            enrichment.putAll(cachedEnrichment.value());
+            enrichment.put(
+                "cache_lookup_status",
+                Boolean.TRUE.equals(cachedEnrichment.value().get("cache_fresh"))
+                    ? "FOUND"
+                    : "STALE"
+            );
+        } else if (stage3Eligible) {
+            enrichment.put("cache_lookup_status", stage3LookupStatus);
         }
-        JsonNode score = decision.get("score");
-        Integer signalScore = score == null || !score.isNumber()
-            ? null
-            : score.intValue();
+        Integer positiveChecks = jevEvaluation.positiveChecks();
+        Double relativeVolume = jevInput.relativeVolume();
+        String horizon = normalizeHorizon(jevInput.horizonTag());
+        String recommendation = jevEvaluation.signal();
+        Double fundScore = jevInput.piotroskiF();
+        Double altmanScore = jevInput.altmanZ();
+        String fundGrade = JevEligibilityPolicy.fundamentalGradeLabel(
+            fundScore,
+            altmanScore
+        );
+        Integer signalScore = jevEvaluation.technicalScore();
         JsonNode historyBars = payload.get("history_bars");
         Integer parsedHistoryBars = historyBars == null || !historyBars.isNumber()
             ? null
             : historyBars.intValue();
-        JsonNode decisionFeatures = decision.path("features");
-        Boolean stage2Passed = passed != null
-            ? passed && (features.isObject() && !features.isEmpty()
-                || decisionFeatures.isObject() && !decisionFeatures.isEmpty())
-            : null;
-        BigDecimal dailyChange = scannerDailyChange(row, quote, features);
-        BigDecimal oneMonthChange = scannerReturn(row, payload, features, "return_1m_pct");
-        BigDecimal threeMonthChange = scannerReturn(row, payload, features, "return_3m_pct");
-        String gateReason = payload.path("gate_why_reason").asText("");
-        if (gateReason.isBlank()) {
-            gateReason = decision.path("gate_why_reason").asText("");
-        }
-        if (gateReason.isBlank()) {
-            gateReason = "Research unavailable";
-        }
+        Boolean stage2Passed = jevEvaluation.passed();
+        BigDecimal dailyChange = scannerDailyChange(
+            row, quote, payload, features, scannerFields, history
+        );
+        BigDecimal oneMonthChange = scannerReturn(
+            row, payload, features, scannerFields, history, "return_1m_pct"
+        );
+        BigDecimal threeMonthChange = scannerReturn(
+            row, payload, features, scannerFields, history, "return_3m_pct"
+        );
+        String gateReason = jevEvaluation.gateReason();
+        Map<String, Object> macro = new LinkedHashMap<>(stage0Macro.values());
+        macro.putAll(objectMap(payload.path("macro")));
+        Object macroFetchedAt = payload.hasNonNull("macro_fetched_at")
+            ? objectMapper.convertValue(payload.get("macro_fetched_at"), Object.class)
+            : stage0Macro.fetchedAt();
         return new PublishedEquityScannerRow(
             ticker,
             normalizeKey(instrumentKey),
@@ -682,7 +1079,7 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
             recommendation,
             horizon,
             fundGrade,
-            fundScore == null ? null : fundScore.doubleValue(),
+            fundScore,
             gateReason,
             stage2Passed,
             booleanValue(row, "is_locked"),
@@ -692,60 +1089,105 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
             objectMap(quote),
             objectMap(features),
             objectMap(fundamentals),
-            objectMap(decision),
-            objectMap(enrichment),
-            objectMap(payload.path("macro")),
-            payload.hasNonNull("macro_fetched_at")
-                ? objectMapper.convertValue(payload.get("macro_fetched_at"), Object.class)
-                : null
+            evaluatedDecision(decision, jevInput, jevEvaluation),
+            enrichment,
+            macro,
+            macroFetchedAt
         );
+    }
+
+    private boolean needsStage0Macro(JsonNode row) {
+        JsonNode payload = payload(row);
+        JsonNode macro = payload.path("macro");
+        return !macro.isObject()
+            || macro.size() == 0
+            || !payload.hasNonNull("macro_fetched_at");
     }
 
     private BigDecimal scannerDailyChange(
         JsonNode row,
         JsonNode quote,
-        JsonNode features
+        JsonNode payload,
+        JsonNode features,
+        JsonNode scannerFields,
+        ScannerHistory history
     ) {
-        BigDecimal dailyChange = decimal(features, "return_1d_pct");
-        if (dailyChange == null) {
-            dailyChange = decimal(row, "return_1d_pct");
-        }
-        BigDecimal quoteChange = decimal(quote, "change_pct");
+        BigDecimal quoteChange = decimal(row, "change_pct");
         if (quoteChange == null) {
-            quoteChange = decimal(row, "change_pct");
+            quoteChange = decimal(quote, "change_pct");
         }
         if (quoteChange != null && quoteChange.signum() != 0) {
             return quoteChange;
         }
-        if (dailyChange != null) {
-            return dailyChange;
+        if (history != null
+            && history.validBars() >= 2
+            && history.latestClose() != null
+            && history.previousClose() != null
+            && history.previousClose().signum() > 0) {
+            return percentageChange(history.latestClose(), history.previousClose());
         }
-
-        BigDecimal previousClose = decimal(quote, "close");
-        BigDecimal currentPrice = decimal(features, "last_price");
-        if (currentPrice == null) {
-            currentPrice = decimal(quote, "last_price");
-        }
-        if (previousClose == null || previousClose.signum() <= 0
-            || currentPrice == null || currentPrice.signum() <= 0) {
-            return null;
-        }
-        return currentPrice.subtract(previousClose)
-            .multiply(BigDecimal.valueOf(100))
-            .divide(previousClose, 8, RoundingMode.HALF_UP);
+        return cachedScannerReturn(
+            row, payload, features, scannerFields, "return_1d_pct"
+        );
     }
 
     private BigDecimal scannerReturn(
         JsonNode row,
         JsonNode payload,
         JsonNode features,
+        JsonNode scannerFields,
+        ScannerHistory history,
         String field
     ) {
-        BigDecimal value = decimal(features, field);
-        if (value == null) {
-            value = decimal(payload, field);
+        BigDecimal currentPrice = decimal(payload.path("quote"), "last_price");
+        if (currentPrice == null || currentPrice.signum() <= 0) {
+            currentPrice = history == null ? null : history.latestClose();
         }
-        return value == null ? decimal(row, field) : value;
+        if (history != null
+            && "return_1m_pct".equals(field)
+            && history.validBars() >= 22
+            && currentPrice != null
+            && history.oneMonthBaseClose() != null
+            && history.oneMonthBaseClose().signum() > 0) {
+            return percentageChange(currentPrice, history.oneMonthBaseClose());
+        }
+        if (history != null
+            && "return_3m_pct".equals(field)
+            && history.validBars() >= 64
+            && currentPrice != null
+            && history.threeMonthBaseClose() != null
+            && history.threeMonthBaseClose().signum() > 0) {
+            return percentageChange(currentPrice, history.threeMonthBaseClose());
+        }
+        return cachedScannerReturn(row, payload, features, scannerFields, field);
+    }
+
+    private BigDecimal cachedScannerReturn(
+        JsonNode row,
+        JsonNode payload,
+        JsonNode features,
+        JsonNode scannerFields,
+        String field
+    ) {
+        BigDecimal firstAvailable = null;
+        for (JsonNode source : List.of(row, payload, features, scannerFields)) {
+            BigDecimal value = decimal(source, field);
+            if (value != null) {
+                if (firstAvailable == null) {
+                    firstAvailable = value;
+                }
+                if (value.signum() != 0) {
+                    return value;
+                }
+            }
+        }
+        return firstAvailable;
+    }
+
+    private BigDecimal percentageChange(BigDecimal current, BigDecimal reference) {
+        return current.subtract(reference)
+            .multiply(BigDecimal.valueOf(100))
+            .divide(reference, 8, RoundingMode.HALF_UP);
     }
 
     private JsonNode parseObject(String raw) {
@@ -1047,37 +1489,128 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
     }
 
     private Map<String, String> loadStockEnrichment(JsonNode rows) {
-        if (rows == null || !rows.isArray() || rows.isEmpty()
-            || properties.analyticsToken() == null
-            || properties.analyticsToken().isBlank()) {
-            return Map.of();
+        StockEnrichmentLookup lookup = loadStockEnrichmentLookup(rows, false, null);
+        Map<String, String> byInstrument = new LinkedHashMap<>();
+        lookup.byInstrument().forEach((key, value) -> byInstrument.put(key, value.rawJson()));
+        return byInstrument;
+    }
+
+    private StockEnrichmentLookup loadStockEnrichmentLookup(JsonNode rows) {
+        return loadStockEnrichmentLookup(rows, true, null);
+    }
+
+    private StockEnrichmentLookup loadStockEnrichmentLookup(
+        JsonNode rows,
+        String activeAccessTokenFingerprint
+    ) {
+        return loadStockEnrichmentLookup(rows, true, activeAccessTokenFingerprint);
+    }
+
+    private StockEnrichmentLookup loadStockEnrichmentLookup(
+        JsonNode rows,
+        boolean publishedRows,
+        String activeAccessTokenFingerprint
+    ) {
+        if (rows == null || !rows.isArray() || rows.isEmpty()) {
+            return new StockEnrichmentLookup(Map.of(), Map.of(), true);
         }
-        List<String> keys = new ArrayList<>();
+        String analyticsToken = properties.analyticsToken();
+        List<String> tokenFingerprints = new ArrayList<>();
+        if (activeAccessTokenFingerprint != null
+            && !activeAccessTokenFingerprint.isBlank()) {
+            tokenFingerprints.add(activeAccessTokenFingerprint);
+        }
+        if (analyticsToken != null && !analyticsToken.isBlank()) {
+            try {
+                String fingerprint = sha256(analyticsToken);
+                if (!tokenFingerprints.contains(fingerprint)) {
+                    tokenFingerprints.add(fingerprint);
+                }
+            } catch (NoSuchAlgorithmException exception) {
+                return unavailableStockEnrichmentLookup(rows, publishedRows);
+            }
+        }
+        if (tokenFingerprints.isEmpty()) {
+            return unavailableStockEnrichmentLookup(rows, publishedRows);
+        }
+
+        Map<String, List<String>> cacheKeysByInstrument = new LinkedHashMap<>();
+        List<String> cacheKeys = new ArrayList<>();
         for (JsonNode row : rows) {
             String instrumentKey = text(row, "instrument_key");
             String ticker = text(row, "ticker");
-            String exchange = text(row, "exchange");
             if (instrumentKey == null || ticker == null) {
                 continue;
             }
-            String key = stage3CacheKey(
-                instrumentKey,
-                ticker,
-                exchange == null ? "" : exchange,
-                properties.analyticsToken()
-            );
-            if (!keys.contains(key)) {
-                keys.add(key);
+            String normalizedInstrumentKey = publishedRows
+                ? normalizeKey(instrumentKey)
+                : instrumentKey;
+            JsonNode instrument = publishedRows
+                ? payload(row).path("instrument")
+                : objectMapper.createObjectNode();
+            String symbol = publishedRows ? text(instrument, "symbol") : ticker;
+            if (publishedRows && (symbol == null || symbol.isBlank())) {
+                symbol = text(instrument, "trading_symbol");
+            }
+            if (symbol == null || symbol.isBlank()) {
+                symbol = ticker;
+            }
+            String segment = text(instrument, "segment");
+            boolean isBse = publishedRows && ("BSE_EQ".equalsIgnoreCase(segment)
+                || normalizedInstrumentKey.startsWith("BSE_EQ|"));
+            String exchange = publishedRows
+                ? isBse
+                    ? "BSE"
+                    : Optional.ofNullable(text(row, "exchange")).orElse("NSE")
+                : Optional.ofNullable(text(row, "exchange")).orElse("");
+            List<String> candidateSymbols = new ArrayList<>();
+            candidateSymbols.add(symbol);
+            if (publishedRows && isBse) {
+                String bareSymbol = symbol.trim().toUpperCase(Locale.ROOT);
+                if (bareSymbol.endsWith(".BO")) {
+                    bareSymbol = bareSymbol.substring(0, bareSymbol.length() - 3);
+                }
+                candidateSymbols.add(bareSymbol);
+                candidateSymbols.add(bareSymbol + ".BO");
+            }
+            List<String> instrumentCacheKeys = new ArrayList<>();
+            for (String tokenFingerprint : tokenFingerprints) {
+                for (String candidateSymbol : candidateSymbols) {
+                    String cacheKey = stage3CacheKeyWithFingerprint(
+                        normalizedInstrumentKey,
+                        candidateSymbol,
+                        exchange,
+                        tokenFingerprint
+                    );
+                    if (!cacheKey.isBlank() && !instrumentCacheKeys.contains(cacheKey)) {
+                        instrumentCacheKeys.add(cacheKey);
+                        if (!cacheKeys.contains(cacheKey)) {
+                            cacheKeys.add(cacheKey);
+                        }
+                    }
+                }
+            }
+            if (!instrumentCacheKeys.isEmpty()) {
+                cacheKeysByInstrument.put(normalizedInstrumentKey, instrumentCacheKeys);
             }
         }
-        if (keys.isEmpty()) {
-            return Map.of();
+        if (cacheKeys.isEmpty()) {
+            return unavailableStockEnrichmentLookup(rows, publishedRows);
         }
-        Map<String, String> result = new LinkedHashMap<>();
-        try {
-            for (int start = 0; start < keys.size(); start += 400) {
-                List<String> batch = keys.subList(start, Math.min(start + 400, keys.size()));
-                String placeholders = String.join(",", batch.stream().map(value -> "?").toList());
+
+        Map<String, CachedStockEnrichment> recordsByCacheKey = new LinkedHashMap<>();
+        java.util.Set<String> invalidTimestampKeys = new java.util.HashSet<>();
+        java.util.Set<String> invalidRecordKeys = new java.util.HashSet<>();
+        java.util.Set<String> failedCacheKeys = new java.util.HashSet<>();
+        boolean complete = true;
+        double now = Instant.now().toEpochMilli() / 1000.0;
+        for (int start = 0; start < cacheKeys.size(); start += SCANNER_KEY_BATCH_SIZE) {
+            List<String> batch = cacheKeys.subList(
+                start,
+                Math.min(start + SCANNER_KEY_BATCH_SIZE, cacheKeys.size())
+            );
+            String placeholders = String.join(",", batch.stream().map(value -> "?").toList());
+            try {
                 JsonNode records = execute(
                     STOCK_ENRICHMENT_QUERY,
                     "SELECT enrichment_key, enrichment_json, fetched_at "
@@ -1088,58 +1621,195 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
                 for (JsonNode record : records) {
                     String key = text(record, "enrichment_key");
                     String json = text(record, "enrichment_json");
-                    if (key != null && json != null) {
-                        result.put(key, json);
+                    Double fetchedAt = timestampSeconds(record.get("fetched_at"));
+                    if (key == null) {
+                        continue;
+                    }
+                    if (!publishedRows) {
+                        if (json == null) {
+                            continue;
+                        }
+                        recordsByCacheKey.put(
+                            key,
+                            new CachedStockEnrichment(json, Map.of(), fetchedAt == null ? 0 : fetchedAt)
+                        );
+                        continue;
+                    }
+                    if (fetchedAt == null || fetchedAt > now) {
+                        invalidTimestampKeys.add(key);
+                        continue;
+                    }
+                    if (json == null) {
+                        invalidRecordKeys.add(key);
+                        continue;
+                    }
+                    JsonNode payload;
+                    try {
+                        payload = objectMapper.readTree(json);
+                    } catch (JsonProcessingException exception) {
+                        invalidRecordKeys.add(key);
+                        continue;
+                    }
+                    if (payload == null || !payload.isObject()) {
+                        invalidRecordKeys.add(key);
+                        continue;
+                    }
+                    Map<String, Object> values = new LinkedHashMap<>(objectMap(payload));
+                    boolean fresh = now - fetchedAt < stockEnrichmentTtlSeconds(payload);
+                    values.put("fetched_at", fetchedAt);
+                    values.put("cache_source", "TURSO_CACHE");
+                    values.put("cache_fresh", fresh);
+                    CachedStockEnrichment cached = new CachedStockEnrichment(
+                        json,
+                        values,
+                        fetchedAt
+                    );
+                    CachedStockEnrichment existing = recordsByCacheKey.get(key);
+                    if (existing == null || fetchedAt > existing.fetchedAt()) {
+                        recordsByCacheKey.put(key, cached);
                     }
                 }
-            }
-        } catch (TursoQueryFailure exception) {
-            logFailure(
-                exception.category(),
-                exception.httpStatus(),
-                exception.queryId(),
-                exception.errorCode()
-            );
-            return Map.of();
-        } catch (Exception exception) {
-            logFailure(
-                "INTERNAL_FAILURE",
-                null,
-                STOCK_ENRICHMENT_QUERY,
-                "UNEXPECTED_LOOKUP_ERROR"
-            );
-            return Map.of();
-        }
-        Map<String, String> byInstrument = new LinkedHashMap<>();
-        for (JsonNode row : rows) {
-            String instrumentKey = text(row, "instrument_key");
-            String ticker = text(row, "ticker");
-            String exchange = text(row, "exchange");
-            if (instrumentKey == null || ticker == null) {
-                continue;
-            }
-            String key = stage3CacheKey(
-                instrumentKey,
-                ticker,
-                exchange == null ? "" : exchange,
-                properties.analyticsToken()
-            );
-            String json = result.get(key);
-            if (json != null) {
-                byInstrument.put(instrumentKey, json);
+            } catch (TursoQueryFailure exception) {
+                complete = false;
+                failedCacheKeys.addAll(batch);
+                logFailure(
+                    exception.category(),
+                    exception.httpStatus(),
+                    exception.queryId(),
+                    exception.errorCode()
+                );
+            } catch (Exception exception) {
+                complete = false;
+                failedCacheKeys.addAll(batch);
+                logFailure(
+                    "INTERNAL_FAILURE",
+                    null,
+                    STOCK_ENRICHMENT_QUERY,
+                    "UNEXPECTED_LOOKUP_ERROR"
+                );
             }
         }
-        return byInstrument;
+
+        Map<String, CachedStockEnrichment> byInstrument = new LinkedHashMap<>();
+        Map<String, String> statusByInstrument = new LinkedHashMap<>();
+        cacheKeysByInstrument.forEach((instrumentKey, candidates) -> {
+            CachedStockEnrichment latest = null;
+            for (String candidate : candidates) {
+                CachedStockEnrichment cached = recordsByCacheKey.get(candidate);
+                if (cached != null && (latest == null || cached.fetchedAt() > latest.fetchedAt())) {
+                    latest = cached;
+                }
+            }
+            if (latest != null) {
+                byInstrument.put(instrumentKey, latest);
+                statusByInstrument.put(
+                    instrumentKey,
+                    Boolean.TRUE.equals(latest.value().get("cache_fresh")) ? "FOUND" : "STALE"
+                );
+            } else if (candidates.stream().anyMatch(failedCacheKeys::contains)) {
+                statusByInstrument.put(instrumentKey, "UNAVAILABLE");
+            } else if (candidates.stream().anyMatch(invalidTimestampKeys::contains)) {
+                statusByInstrument.put(instrumentKey, "INVALID_TIMESTAMP");
+            } else if (candidates.stream().anyMatch(invalidRecordKeys::contains)) {
+                statusByInstrument.put(instrumentKey, "INVALID_RECORD");
+            } else {
+                statusByInstrument.put(instrumentKey, "MISSING");
+            }
+        });
+        return new StockEnrichmentLookup(byInstrument, statusByInstrument, complete);
     }
 
-    private static String stage3CacheKey(
+    private StockEnrichmentLookup unavailableStockEnrichmentLookup(
+        JsonNode rows,
+        boolean publishedRows
+    ) {
+        Map<String, String> statuses = new LinkedHashMap<>();
+        if (publishedRows && rows != null && rows.isArray()) {
+            for (JsonNode row : rows) {
+                String instrumentKey = text(row, "instrument_key");
+                if (instrumentKey != null) {
+                    statuses.put(normalizeKey(instrumentKey), "UNAVAILABLE");
+                }
+            }
+        }
+        return new StockEnrichmentLookup(Map.of(), statuses, false);
+    }
+
+    private boolean hasPublishedTechnicalFeatures(JsonNode row) {
+        JsonNode payload = payload(row);
+        JsonNode features = payload.path("features");
+        JsonNode decisionFeatures = payload.path("decision").path("features");
+        return (features.isObject() && !features.isEmpty())
+            || (decisionFeatures.isObject() && !decisionFeatures.isEmpty());
+    }
+
+    private long stockEnrichmentTtlSeconds(JsonNode payload) {
+        JsonNode derivatives = payload.path("derivatives");
+        if (!"RATE_LIMITED".equals(text(derivatives, "status"))) {
+            return STAGE3_CACHE_TTL_SECONDS;
+        }
+        Double retryAfter = doubleValue(derivatives.get("retry_after_seconds"));
+        long retryTtl = retryAfter == null ? 0 : (long) Math.ceil(retryAfter);
+        return Math.max(RATE_LIMIT_CACHE_MIN_SECONDS, retryTtl);
+    }
+
+    private Double timestampSeconds(JsonNode value) {
+        if (value == null || value.isNull() || value.isBoolean()) {
+            return null;
+        }
+        String timestamp = value.asText().trim();
+        if (timestamp.isEmpty()) {
+            return null;
+        }
+        try {
+            double numeric = Double.parseDouble(timestamp);
+            return Double.isFinite(numeric) ? numeric : null;
+        } catch (NumberFormatException exception) {
+            String parsedTimestamp = timestamp;
+            if (parsedTimestamp.endsWith(" IST")) {
+                parsedTimestamp = parsedTimestamp
+                    .substring(0, parsedTimestamp.length() - 4)
+                    .replace(' ', 'T');
+                try {
+                    LocalDateTime local = LocalDateTime.parse(
+                        parsedTimestamp,
+                        DateTimeFormatter.ISO_LOCAL_DATE_TIME
+                    );
+                    return instantSeconds(local.toInstant(ZoneOffset.ofHoursMinutes(5, 30)));
+                } catch (RuntimeException ignored) {
+                    return null;
+                }
+            }
+            try {
+                return instantSeconds(
+                    OffsetDateTime.parse(parsedTimestamp.replace(' ', 'T')).toInstant()
+                );
+            } catch (RuntimeException ignored) {
+                try {
+                    String localTimestamp = parsedTimestamp.replace(' ', 'T');
+                    LocalDateTime local = LocalDateTime.parse(
+                        localTimestamp,
+                        DateTimeFormatter.ISO_LOCAL_DATE_TIME
+                    );
+                    return instantSeconds(local.toInstant(ZoneOffset.ofHoursMinutes(5, 30)));
+                } catch (RuntimeException ignoredLocal) {
+                    return null;
+                }
+            }
+        }
+    }
+
+    private double instantSeconds(Instant instant) {
+        return instant.getEpochSecond() + instant.getNano() / 1_000_000_000.0;
+    }
+
+    private static String stage3CacheKeyWithFingerprint(
         String instrumentKey,
         String symbol,
         String exchange,
-        String accessToken
+        String tokenFingerprint
     ) {
         try {
-            String tokenFingerprint = sha256(accessToken);
             String identity = String.join("\n",
                 instrumentKey.trim().toUpperCase(Locale.ROOT).replace(":", "|"),
                 symbol.trim().toUpperCase(Locale.ROOT),
@@ -1471,12 +2141,24 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
     }
 
     private Boolean booleanValue(JsonNode row, String name) {
-        JsonNode value = row.get(name);
+        return booleanValue(row.get(name));
+    }
+
+    private Boolean booleanValue(JsonNode value) {
         if (value == null || value.isNull()) {
             return null;
         }
+        if (value.isBoolean()) {
+            return value.booleanValue();
+        }
+        if (value.isNumber()) {
+            return value.doubleValue() == 1.0;
+        }
         String text = value.asText();
-        return "1".equals(text) || Boolean.parseBoolean(text);
+        String normalized = text.trim();
+        return "1".equals(normalized)
+            || "yes".equalsIgnoreCase(normalized)
+            || Boolean.parseBoolean(normalized);
     }
 
     private static class ArrayNodeBuilder {
