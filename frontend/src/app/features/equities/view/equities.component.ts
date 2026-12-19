@@ -147,6 +147,16 @@ const SIGNAL_RANK: Readonly<Record<string, number>> = {
 };
 
 const TECHNICAL_CHECK_TOTAL = 22;
+const JEV_SCREENING_LABELS: Readonly<Record<JevRuleValueKey, string>> = {
+  minLastPrice: 'Minimum price',
+  maxSpreadPct: 'Maximum bid/ask spread',
+  minDailyVolume: 'Minimum daily volume',
+  minAdxTrend: 'Minimum ADX',
+  maxChoppinessIndex: 'Maximum choppiness',
+  minPiotroskiScore: 'Minimum Piotroski score',
+  minAltmanZScore: 'Minimum Altman Z-score',
+  maxPromoterPledgePct: 'Maximum promoter pledge',
+};
 const SCANNER_RECORDS: readonly (readonly [ScannerRecordKey, string])[] = [
   ['instrument', 'Instrument'],
   ['quote', 'Quote'],
@@ -1396,17 +1406,42 @@ export class EquitiesComponent implements OnInit {
       ),
     ]);
 
-    const signalTier = this.text(decision['signal_tier']) || row.recommendation;
+    const decisionAvailable = Object.keys(decision).length > 0;
+    const signalTier =
+      this.text(decision['signal_tier']) ||
+      (decisionAvailable ? row.recommendation : 'Not available');
     const decisionScore = this.finiteNumber(decision['score']);
     const rejectReasons = this.stringList(decision['reject_reasons']);
+    const jevSettings = this.jevSettings();
+    const jevRuleFields = this.jevRuleControls.map((control) => {
+      const threshold = jevSettings[control.key];
+      const enabled = jevSettings[control.enabledKey];
+      const formattedThreshold = this.formatJevThreshold(control.key, threshold);
+      return this.detailField(
+        `jev.${control.key}`,
+        JEV_SCREENING_LABELS[control.key],
+        `${enabled ? 'On' : 'Off'} · ${formattedThreshold}`,
+        'neutral',
+        'Configured deterministic gatekeeper threshold.',
+      );
+    });
     this.addDetailGroup(groups, 'Jev screening', [
       this.detailPanel('Jev screening', [
         this.detailField(
           'decision.signal',
           'Decision',
-          decisionScore === null ? signalTier : `${signalTier} · ${decisionScore.toFixed(1)}/100`,
-          row.stage2Passed === true ? 'positive' : 'neutral',
+          decisionAvailable
+            ? decisionScore === null
+              ? signalTier
+              : `${signalTier} · ${decisionScore.toFixed(1)}/100`
+            : 'Not available',
+          decision['passed'] === true
+            ? 'positive'
+            : decision['passed'] === false
+              ? 'negative'
+              : 'neutral',
         ),
+        ...jevRuleFields,
         this.detailField(
           'decision.reject_reasons',
           'Rejection reasons',
@@ -1601,6 +1636,37 @@ export class EquitiesComponent implements OnInit {
       ]),
     ]);
     return groups;
+  }
+
+  private formatJevThreshold(key: JevRuleValueKey, value: number): string {
+    if (!Number.isFinite(value)) {
+      return 'Unavailable';
+    }
+    switch (key) {
+      case 'minLastPrice':
+        return new Intl.NumberFormat('en-IN', {
+          style: 'currency',
+          currency: 'INR',
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        }).format(value);
+      case 'maxSpreadPct':
+      case 'maxPromoterPledgePct':
+        return `${value.toFixed(2)}%`;
+      case 'minDailyVolume':
+        return `${new Intl.NumberFormat('en-IN', {
+          maximumFractionDigits: 0,
+        }).format(value)} shares`;
+      case 'minAdxTrend':
+      case 'maxChoppinessIndex':
+        return value.toFixed(1);
+      case 'minPiotroskiScore':
+        return new Intl.NumberFormat('en-IN', {
+          maximumFractionDigits: 0,
+        }).format(value);
+      case 'minAltmanZScore':
+        return value.toFixed(2);
+    }
   }
 
   scannerDetailHelp(field: ScannerDetailField): string {
@@ -2679,7 +2745,9 @@ export class EquitiesComponent implements OnInit {
     const rows = this.publishedRows();
     const selectedCount = this.activeInstrumentKeys().length;
     const quoteCount = rows.filter((row) => this.hasValues(row.quote)).length;
-    const passedCount = rows.filter((row) => this.isStage4Eligible(row)).length;
+    const passedCount = rows.filter(
+      (row) => row.stage2Passed === true && this.hasTechnicalFeatures(row),
+    ).length;
     const filteredEligibleRows = this.activeFilteredEligibleRows();
     const enrichmentCount = filteredEligibleRows.filter((row) =>
       this.hasStage3Enrichment(row),
@@ -2763,6 +2831,25 @@ export class EquitiesComponent implements OnInit {
         timestamp: null,
       },
     ];
+  }
+
+  formatPublishedAt(value: string): string {
+    const timestamp = new Date(value);
+    if (!Number.isFinite(timestamp.getTime())) {
+      return value;
+    }
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(timestamp);
+    const part = (type: Intl.DateTimeFormatPartTypes): string =>
+      parts.find((item) => item.type === type)?.value ?? '';
+    return `${part('day')} ${part('month')} ${part('year')}, ${part('hour')}:${part('minute')} IST`;
   }
 
   private latestStageTimestamp(values: unknown[]): string | null {

@@ -321,7 +321,7 @@ app-dashboard .holdings-table th button {
   padding: 0;
   color: #f2c94c;
   font: inherit;
-  font-size: 0.75rem;
+  font-size: 0.72rem;
   letter-spacing: 0.08em;
   text-align: left;
   white-space: nowrap;
@@ -464,6 +464,50 @@ app-dashboard .holdings-table td[data-financial-sign='negative'] {
 
 app-dashboard .holdings-table td[data-financial-sign='neutral'] {
   color: var(--gghp-neutral);
+}
+
+app-dashboard .holdings-table td[data-financial-sign='warning'] {
+  color: #eab308;
+}
+
+app-dashboard .holdings-table tbody tr[data-return-tint='strong-gain']:not(.holding-details-row) > td {
+  background: #216b44;
+  color: #ecfdf5;
+}
+
+app-dashboard .holdings-table tbody tr[data-return-tint='gain']:not(.holding-details-row) > td {
+  background: #1b5237;
+  color: #d1fae5;
+}
+
+app-dashboard .holdings-table tbody tr[data-return-tint='small-gain']:not(.holding-details-row) > td {
+  background: #173d2a;
+  color: #d1fae5;
+}
+
+app-dashboard .holdings-table tbody tr[data-return-tint='neutral']:not(.holding-details-row) > td {
+  background: #172334;
+  color: #cbd5e1;
+}
+
+app-dashboard .holdings-table tbody tr[data-return-tint='small-loss']:not(.holding-details-row) > td {
+  background: #4b2429;
+  color: #fee2e2;
+}
+
+app-dashboard .holdings-table tbody tr[data-return-tint='loss']:not(.holding-details-row) > td {
+  background: #64282f;
+  color: #fee2e2;
+}
+
+app-dashboard .holdings-table tbody tr[data-return-tint='strong-loss']:not(.holding-details-row) > td {
+  background: #7c2d32;
+  color: #fff1f2;
+}
+
+app-dashboard .holdings-table tbody tr[data-return-tint]:not(.holding-details-row) > td.signal-column {
+  background: #172334;
+  color: #f8fafc;
 }
 
 app-dashboard .technical-score-meter {

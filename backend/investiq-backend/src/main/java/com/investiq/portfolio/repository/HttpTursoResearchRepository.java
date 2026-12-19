@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.investiq.portfolio.model.HoldingResearchEnrichment;
+import com.investiq.portfolio.model.HoldingResearchDetails;
 import com.investiq.portfolio.model.HoldingResearchIdentity;
 import com.investiq.portfolio.model.PublishedEquityScannerCatalog;
 import com.investiq.portfolio.model.PublishedEquityScannerListing;
@@ -1986,7 +1987,39 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
             text(row, "updated_at"),
             relativeVolume,
             enrichmentJson,
-            "VERIFIED"
+            "VERIFIED",
+            researchDetails(row, enrichmentJson)
+        );
+    }
+
+    private HoldingResearchDetails researchDetails(JsonNode row, String enrichmentJson) {
+        JsonNode rowPayload = payload(row);
+        Map<String, Object> features = rowPayload.path("features").isObject()
+            ? objectMap(rowPayload.path("features"))
+            : null;
+        Map<String, Object> fundamentals = new LinkedHashMap<>();
+        for (String field : List.of("piotroski_f", "altman_z", "promoter_pledge_pct")) {
+            JsonNode value = row.get(field);
+            if (value != null && !value.isNull()) {
+                fundamentals.put(field, objectMapper.convertValue(value, Object.class));
+            }
+        }
+        fundamentals.putAll(objectMap(rowPayload.path("fundamentals")));
+        Map<String, Object> stage3Enrichment = null;
+        if (enrichmentJson != null && !enrichmentJson.isBlank()) {
+            try {
+                JsonNode stage3 = objectMapper.readTree(enrichmentJson);
+                if (stage3 != null && stage3.isObject()) {
+                    stage3Enrichment = objectMap(stage3);
+                }
+            } catch (JsonProcessingException exception) {
+                LOGGER.info("turso_research_details category=INVALID_STAGE3_JSON");
+            }
+        }
+        return new HoldingResearchDetails(
+            features,
+            fundamentals.isEmpty() ? null : fundamentals,
+            stage3Enrichment
         );
     }
 

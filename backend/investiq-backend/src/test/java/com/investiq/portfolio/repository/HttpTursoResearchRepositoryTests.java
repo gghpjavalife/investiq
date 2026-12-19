@@ -287,16 +287,38 @@ class HttpTursoResearchRepositoryTests {
                 {"type":"text","value":"NSE"},{"type":"integer","value":"1"},
                 {"type":"integer","value":"15"},{"type":"text","value":"SHORT + LONG"},
                 {"type":"float","value":1.25},{"type":"float","value":2.5},
-                {"type":"float","value":7.5},{"type":"text","value":"{\\"decision\\":{\\"passed\\":true,\\"signal_tier\\":\\"STRONG_BUY\\"},\\"features\\":{}}"}
+                {"type":"float","value":7.5},{"type":"text","value":"{\\"decision\\":{\\"passed\\":true,\\"signal_tier\\":\\"STRONG_BUY\\"},\\"features\\":{\\"last_price\\":100.0,\\"atr_14\\":2.5,\\"sma_20\\":90.0},\\"fundamentals\\":{\\"values\\":{\\"roe\\":15.5}}}"}
               ]]
             }}}]}
             """);
+        String analyticsToken = "test-analytics-token";
+        String stage3Json = mapper.writeValueAsString(Map.of(
+            "derivatives", Map.of("pcr", 0.9),
+            "news_and_consensus", Map.of(
+                "analyst_consensus", "Buy",
+                "recent_headlines", List.of(Map.of("title", "Saved headline"))
+            )
+        ));
+        HttpResponse<String> stage3Response = httpResponse(tursoResult(
+            List.of("enrichment_key", "enrichment_json", "fetched_at"),
+            List.of(List.of(
+                stage3CacheKey(
+                    "NSE_EQ|ABC",
+                    "ABC",
+                    "NSE",
+                    analyticsToken
+                ),
+                stage3Json,
+                Instant.now().getEpochSecond()
+            ))
+        ));
         when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
-            .thenReturn(metaResponse, rowResponse);
+            .thenReturn(metaResponse, rowResponse, stage3Response);
         var repository = new HttpTursoResearchRepository(
             new TursoResearchProperties(
                 "libsql://example.turso.io",
                 "test-only-token",
+                analyticsToken,
                 100
             ),
             mapper,
@@ -312,6 +334,15 @@ class HttpTursoResearchRepositoryTests {
         assertThat(enrichment.positiveChecks()).isEqualTo(15);
         assertThat(enrichment.oneMonthChangePercentage()).isEqualByComparingTo("2.50000000");
         assertThat(enrichment.fno()).isTrue();
+        assertThat(enrichment.details().features())
+            .containsEntry("last_price", 100.0)
+            .containsEntry("atr_14", 2.5)
+            .containsEntry("sma_20", 90.0);
+        assertThat(enrichment.details().fundamentals())
+            .containsEntry("values", Map.of("roe", 15.5));
+        assertThat(enrichment.details().stage3Enrichment())
+            .containsEntry("derivatives", Map.of("pcr", 0.9))
+            .containsKey("news_and_consensus");
     }
 
     @SuppressWarnings("unchecked")

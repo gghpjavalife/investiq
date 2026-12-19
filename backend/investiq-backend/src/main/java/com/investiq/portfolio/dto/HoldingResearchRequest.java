@@ -1,6 +1,7 @@
 package com.investiq.portfolio.dto;
 
 import java.math.BigDecimal;
+import com.investiq.portfolio.model.HoldingResearchDetails;
 
 public record HoldingResearchRequest(
     String instrumentKey,
@@ -18,6 +19,7 @@ public record HoldingResearchRequest(
     String researchUpdatedAt,
     Double relativeVolume,
     String researchStatus,
-    String enrichmentJson
+    String enrichmentJson,
+    HoldingResearchDetails details
 ) {
 }

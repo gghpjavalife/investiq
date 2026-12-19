@@ -1,3 +1,5 @@
+import type { HoldingResearchDetails } from '../../portfolio/model/portfolio.models';
+
 export type BrokerId = 'UPSTOX' | 'ZERODHA' | 'ANGEL_ONE' | 'DHAN' | 'CUSTOM';
 export type ConfigurableBrokerId = Exclude<BrokerId, 'CUSTOM'>;
 export type BrokerCapability = 'ACCOUNT' | 'HOLDINGS' | 'POSITIONS';
@@ -233,6 +235,11 @@ export interface BrokerPortfolioSummary {
       aiReview?: string | null;
       fno?: boolean | null;
       researchStatus?: string | null;
+      researchBatchId?: string | null;
+      researchPublishedAt?: string | null;
+      researchUpdatedAt?: string | null;
+      relativeVolume?: number | null;
+      details?: HoldingResearchDetails | null;
     } | null;
   }>;
 }

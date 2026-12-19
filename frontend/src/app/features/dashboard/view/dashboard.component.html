@@ -267,12 +267,14 @@
       class="portfolio-metric"
       label="Invested"
       icon="savings"
+      helpText="Total cost basis across supported asset classes."
       [value]="portfolioInvestedLabel()"
     />
     <app-metric-card
       class="portfolio-metric"
       label="Total portfolio"
       icon="account_balance_wallet"
+      helpText="Current asset value plus available broker cash."
       [value]="portfolioValueLabel()"
     />
     <app-metric-card
@@ -457,10 +459,14 @@
               tabindex="0"
             >
               <dl>
-                @for (field of holdingDetailFields(selectedHoldingDetailTab(holding)); track field.label) {
+                @for (field of holdingDetailFields(selectedHoldingDetailTab(holding), holding); track field.label) {
                   <div>
                     <dt>{{ field.label }}</dt>
-                    <dd>{{ formatHoldingDetailValue(holding, field) }}</dd>
+                    <dd
+                      [class]="field.indicatorKey
+                        ? holdingDetailIndicatorTone(holdingDetailIndicatorStatus(holding, field.indicatorKey))
+                        : null"
+                    >{{ formatHoldingDetailValue(holding, field) }}</dd>
                   </div>
                 }
               </dl>
@@ -651,7 +657,10 @@
                 </thead>
                 <tbody>
                   @for (holding of pageHoldings(); track holding.assetType + ':' + holding.symbol) {
-                    <tr [attr.data-selected]="isHoldingSelected(holding) ? 'true' : null">
+                    <tr
+                      [attr.data-selected]="isHoldingSelected(holding) ? 'true' : null"
+                      [attr.data-return-tint]="returnTint(holding)"
+                    >
                       <td class="expansion-cell">
                         <button
                           type="button"
@@ -675,6 +684,7 @@
                       @for (column of tableColumns(); track column.key) {
                         <td
                           [class.ticker-cell]="column.key === 'symbol'"
+                          [class.signal-column]="column.key === 'signal'"
                           [class.horizon-column]="column.key === 'horizon'"
                           [class.financial-cell]="column.kind === 'currency'
                             || column.kind === 'percent'
@@ -700,9 +710,12 @@
                             @if (holding.fno ?? holding.enrichment?.fno) {
                               <span class="fno-badge" aria-label="F&O eligible">F&amp;O</span>
                             }
-                          } @else if (column.key === 'technicalScore') {
-                            @if (formatPortfolioValue(holding, column) !== 'Unavailable') {
-                              <span class="technical-score-meter" aria-label="Technical score">
+                          } @else if (column.key === 'technicalScore' || column.key === 'strength') {
+                            @if (
+                              formatPortfolioValue(holding, column) !== 'Unavailable'
+                              && formatPortfolioValue(holding, column) !== '—/22'
+                            ) {
+                              <span class="technical-score-meter" aria-label="Technical strength">
                                 <span class="technical-score-track" aria-hidden="true">
                                   <span
                                     class="technical-score-fill"
@@ -714,7 +727,7 @@
                                 </span>
                               </span>
                             } @else {
-                              <span class="missing-value">—/22</span>
+                              <span class="missing-value">{{ formatPortfolioValue(holding, column) }}</span>
                             }
                           } @else {
                             {{ formatPortfolioValue(holding, column) }}

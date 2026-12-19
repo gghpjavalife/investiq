@@ -1,6 +1,7 @@
 package com.investiq.portfolio.dto;
 
 import java.math.BigDecimal;
+import com.investiq.portfolio.model.HoldingResearchEnrichment;
 
 public record CalculatedHoldingResponse(
     String symbol,
@@ -26,6 +27,7 @@ public record CalculatedHoldingResponse(
     String researchBatchId,
     String researchPublishedAt,
     String researchUpdatedAt,
-    Double relativeVolume
+    Double relativeVolume,
+    HoldingResearchEnrichment enrichment
 ) {
 }

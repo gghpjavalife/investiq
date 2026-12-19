@@ -33,13 +33,44 @@ export type MetricCardIcon =
           </svg>
         }
         {{ label() }}
+        @if (helpText(); as help) {
+          <span
+            class="metric-card-help"
+            tabindex="0"
+            [attr.title]="help"
+            [attr.aria-label]="help">i</span>
+        }
       </mat-card-title>
       <mat-card-content>{{ value() }}</mat-card-content>
     </mat-card>
-  `
+  `,
+  styles: [`
+    .metric-card-help {
+      display: inline-flex;
+      width: 0.95rem;
+      height: 0.95rem;
+      align-items: center;
+      justify-content: center;
+      margin-left: 0.3rem;
+      border: 1px solid #d4af37;
+      border-radius: 50%;
+      color: #d4af37;
+      font-size: 0.62rem;
+      font-weight: 700;
+      line-height: 1;
+      vertical-align: middle;
+      cursor: help;
+    }
+
+    .metric-card-help:focus-visible {
+      outline: 2px solid #e6b800;
+      outline-offset: 2px;
+    }
+  `]
 })
 export class MetricCardComponent {
   readonly label = input.required<string>();
   readonly value = input<string | null>(null);
   readonly icon = input<MetricCardIcon | null>(null);
+  readonly helpText = input<string | null>(null);
 }

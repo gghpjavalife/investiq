@@ -14,6 +14,7 @@ import {
   publishedSnapshotFailure,
   runEquityThesisBatch,
   runEquityThesisBatchSuccess,
+  updateJevSettings,
 } from '../store/equity-scanner.actions';
 import { ResearchWorkspaceService } from '../../watchlists-cart/service/research-workspace.service';
 import { portfolioReducer } from '../../portfolio/store/portfolio.reducer';
@@ -214,12 +215,12 @@ describe('EquitiesComponent', () => {
     ) as HTMLSelectElement;
     expect(universeSelect.value).toBe('select');
     expect(Array.from(universeSelect.options).map((option) => option.textContent?.trim())).toEqual([
+      'Select stocks to scan',
+      'All listed stocks (NSE + BSE)',
+      'NSE-listed stocks',
+      'BSE-listed stocks',
       'Portfolio holdings',
-      'All published equities',
-      'NSE',
-      'BSE',
-      'Select individual stocks',
-      'Choose a universe...',
+      'Pick individual stocks',
     ]);
     expect(dispatch).not.toHaveBeenCalledWith(
       expect.objectContaining({ type: '[Equity Scanner] Load Published Rows' }),
@@ -787,7 +788,7 @@ describe('EquitiesComponent', () => {
 
     const nativeElement = fixture.nativeElement as HTMLElement;
     expect(nativeElement.textContent).toContain('Choose which stocks to scan');
-    expect(nativeElement.textContent).toContain('Published 2025-01-01T10:00:00Z');
+    expect(nativeElement.textContent).toContain('Scanner snapshot: 01 Jan 2025, 15:30 IST');
     expect(nativeElement.textContent).toContain('Quote · 2025-01-01T10:00:01.456+05:30');
     expect(nativeElement.textContent).toContain('DB · 2025-01-01 10:00:00.123+05:30');
     expect(
@@ -1159,6 +1160,34 @@ describe('EquitiesComponent', () => {
       'Derivatives',
       'AI research',
     ]);
+    const jevFields = groups.find((group) => group.label === 'Jev screening')?.panels[0].fields;
+    expect(jevFields?.map((field) => field.label)).toEqual([
+      'Decision',
+      'Minimum price',
+      'Maximum bid/ask spread',
+      'Minimum daily volume',
+      'Minimum ADX',
+      'Maximum choppiness',
+      'Minimum Piotroski score',
+      'Minimum Altman Z-score',
+      'Maximum promoter pledge',
+      'Rejection reasons',
+    ]);
+    expect(jevFields?.map((field) => field.value)).toEqual([
+      'STRONG_BUY · 93.0/100',
+      'On · ₹20.00',
+      'On · 0.75%',
+      'On · 50,000 shares',
+      'On · 18.0',
+      'On · 61.8',
+      'On · 4',
+      'On · 1.81',
+      'On · 25.00%',
+      'None',
+    ]);
+    expect(jevFields?.slice(1, 9).every((field) =>
+      field.help === 'Configured deterministic gatekeeper threshold.'
+        && field.tone === 'neutral')).toBe(true);
     const liveQuote = groups.find((group) => group.label === 'Live market data')?.panels[0];
     expect(liveQuote?.fields.find((field) => field.key === 'quote.last_price')?.value).toBe(
       '583.5',
@@ -1236,6 +1265,22 @@ describe('EquitiesComponent', () => {
     expect(nativeElement.querySelector('.scanner-detail-fields dt')?.textContent).toContain(
       'Company',
     );
+    const jevGroup = nativeElement.querySelector(
+      '.scanner-detail-group[data-detail-group="Jev screening"]',
+    ) as HTMLDetailsElement;
+    jevGroup.querySelector('summary')?.dispatchEvent(
+      new MouseEvent('click', { bubbles: true }),
+    );
+    fixture.detectChanges();
+    const minimumPriceInfo = Array.from(
+      nativeElement.querySelectorAll<HTMLElement>('.scanner-detail-info'),
+    ).find((icon) =>
+      icon.parentElement?.textContent?.includes('Minimum price'),
+    );
+    expect(minimumPriceInfo?.getAttribute('title'))
+      .toBe('Configured deterministic gatekeeper threshold.');
+    expect(jevGroup.textContent).toContain('On · ₹20.00');
+    expect(jevGroup.textContent).toContain('On · 50,000 shares');
 
     const techMahindra = baseRow('TECHM', { quote: { last_price: 959.25 } });
     expect(
@@ -1259,6 +1304,56 @@ describe('EquitiesComponent', () => {
       },
     });
     expect(component.scannerGateReason(lowVolumeBuy)).toBe('Low Rel Vol (0.40x)');
+    fixture.destroy();
+  });
+
+  it('reflects edited JEV thresholds and enabled states in expanded screening details', () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    const row = baseRow('EDITED', {
+      decision: {
+        passed: false,
+        signal_tier: 'REJECTED',
+        score: 42.55,
+        reject_reasons: ['LOW_VOLUME<25000'],
+      },
+    });
+    const editedSettings = {
+      ...DEFAULT_JEV_ELIGIBILITY_SETTINGS,
+      enableMinLastPrice: false,
+      minLastPrice: 1234.5,
+      enableMaxSpreadPct: false,
+      maxSpreadPct: 0.25,
+    };
+    TestBed.inject(Store).dispatch(updateJevSettings({ settings: editedSettings }));
+
+    const jevFields = component
+      .scannerDetailGroups(row)
+      .find((group) => group.label === 'Jev screening')?.panels[0].fields;
+    expect(jevFields?.[0]).toMatchObject({
+      value: 'REJECTED · 42.5/100',
+      tone: 'negative',
+    });
+    expect(jevFields?.[1].value).toBe('Off · ₹1,234.50');
+    expect(jevFields?.[2].value).toBe('Off · 0.25%');
+    expect(jevFields?.[9]).toMatchObject({
+      value: 'LOW_VOLUME<25000',
+      tone: 'negative',
+    });
+
+    const noDecision = baseRow('MISSING_DECISION', { decision: {} });
+    const missingDecisionFields = component
+      .scannerDetailGroups(noDecision)
+      .find((group) => group.label === 'Jev screening')?.panels[0].fields;
+    expect(missingDecisionFields?.[0]).toMatchObject({
+      value: 'Not available',
+      tone: 'neutral',
+    });
+    expect(missingDecisionFields?.[9]).toMatchObject({
+      value: 'None',
+      tone: 'positive',
+    });
     fixture.destroy();
   });
 

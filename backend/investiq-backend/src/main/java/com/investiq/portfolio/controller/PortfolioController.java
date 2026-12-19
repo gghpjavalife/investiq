@@ -66,7 +66,8 @@ public class PortfolioController {
                 holding.enrichment().researchBatchId(),
                 holding.enrichment().researchPublishedAt(),
                 holding.enrichment().researchUpdatedAt(),
-                holding.enrichment().relativeVolume()
+                holding.enrichment().relativeVolume(),
+                holding.enrichment()
             ))
             .toList();
         return ApiResponse.success(new PortfolioResponse(
@@ -101,7 +102,8 @@ public class PortfolioController {
             request.researchUpdatedAt(),
             request.relativeVolume(),
             request.enrichmentJson(),
-            request.researchStatus()
+            request.researchStatus(),
+            request.details()
         );
     }
 }

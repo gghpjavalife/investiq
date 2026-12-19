@@ -57,6 +57,36 @@ const portfolioHolding = {
   gateReason: 'JEV passed',
   aiReview: 'Not requested',
   fno: true,
+  researchStatus: 'VERIFIED',
+  enrichment: {
+    details: {
+      features: { last_price: 110, atr_14: 5, sma_20: 100 },
+      fundamentals: { values: { piotroski_f_score: 8, roe: 12.5 } },
+      stage3Enrichment: {
+        derivatives: { pcr: 0.9 },
+        news_and_consensus: {
+          analyst_consensus: 'Buy',
+          recent_headlines: [{ title: 'Saved fixture headline' }],
+        },
+      },
+    },
+  },
+};
+
+const mutualFundHolding = {
+  ...portfolioHolding,
+  symbol: 'INDEX FUND',
+  assetType: 'Mutual fund' as const,
+  quantity: 4,
+  averageCost: 75,
+  marketPrice: 100,
+  marketValue: 400,
+  profitLoss: 100,
+  returnPercentage: 33.33,
+  allocationPercentage: 0,
+  action: null,
+  researchStatus: null,
+  enrichment: null,
 };
 
 async function seedPortfolioHoldings(page: import('@playwright/test').Page) {
@@ -125,7 +155,7 @@ async function seedPortfolioHoldings(page: import('@playwright/test').Page) {
       });
       database.close();
     },
-    [portfolioHolding],
+    [portfolioHolding, mutualFundHolding],
   );
 }
 
@@ -283,7 +313,7 @@ test('measures rendered Portfolio, Explore, and Cart tables with isolated fixtur
       const body = request.postDataJSON() as {
         holdings: Array<Record<string, unknown>>;
       };
-      const holdings = body.holdings.map((holding) => {
+      const calculatedHoldings = body.holdings.map((holding) => {
         const quantity = Number(holding.quantity);
         const averageCost = Number(holding.averageCost);
         const marketPrice = Number(holding.marketPrice);
@@ -295,17 +325,21 @@ test('measures rendered Portfolio, Explore, and Cart tables with isolated fixtur
           profitLoss: marketValue - investedValue,
           returnPercentage:
             investedValue === 0 ? 0 : ((marketValue - investedValue) / investedValue) * 100,
-          allocationPercentage: 100,
         };
       });
-      const investedValue = holdings.reduce(
+      const investedValue = calculatedHoldings.reduce(
         (total, holding) => total + Number(holding.quantity) * Number(holding.averageCost),
         0,
       );
-      const marketValue = holdings.reduce(
+      const marketValue = calculatedHoldings.reduce(
         (total, holding) => total + Number(holding.marketValue),
         0,
       );
+      const holdings = calculatedHoldings.map((holding) => ({
+        ...holding,
+        allocationPercentage:
+          marketValue === 0 ? 0 : Number(holding.marketValue) / marketValue * 100,
+      }));
       const profitLoss = marketValue - investedValue;
       await route.fulfill({
         status: 200,
@@ -378,6 +412,34 @@ test('measures rendered Portfolio, Explore, and Cart tables with isolated fixtur
   const portfolio = await measureTable(page);
   console.log('PORTFOLIO_LAYOUT_AFTER', JSON.stringify(portfolio));
   await page.screenshot({ path: testInfo.outputPath('portfolio-after.png') });
+  await page.getByRole('button', { name: 'Expand details for SAMPLE' }).click();
+  await expect(page.getByRole('region', { name: 'Details for SAMPLE' })).toBeVisible();
+  await expect(page.locator('.holding-detail-panel')).toContainText('₹1,000.00');
+  await expect(page.locator('.holding-detail-panel')).toContainText('₹1,100.00');
+  await expect(page.locator('.holding-detail-panel')).toContainText('Portfolio Weight %');
+  await expect(page.locator('.holding-detail-panel')).toContainText('3M %');
+  await page.locator('.holding-detail-panel').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath('portfolio-details-desktop.png') });
+  await page.getByRole('tab', { name: 'Technicals & Gate' }).click();
+  await expect(page.locator('.holding-detail-panel')).toContainText('100.00 · Positive');
+  await page.getByRole('tab', { name: 'Fundamentals' }).click();
+  await expect(page.locator('.holding-detail-panel')).toContainText('Piotroski F-Score');
+  await page.getByRole('tab', { name: 'Options & News' }).click();
+  await expect(page.locator('.holding-detail-panel')).toContainText('Saved fixture headline');
+  await expect(page.locator('.holding-detail-panel')).toContainText('Analyst consensus');
+  await page.getByRole('tab', { name: /Mutual Funds/ }).click();
+  const fundRow = page
+    .locator('.holdings-table tbody tr')
+    .filter({ hasText: 'INDEX FUND' });
+  await expect(fundRow).toContainText('Not rated');
+  await expect(fundRow).toHaveAttribute('data-return-tint', 'strong-gain');
+  await page.screenshot({ path: testInfo.outputPath('mutual-funds-portfolio-after.png') });
+  await page.getByRole('tab', { name: /Equities/ }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole('region', { name: 'Details for SAMPLE' })).toBeVisible();
+  await page.locator('.holding-detail-panel').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath('portfolio-details-mobile.png') });
+  await page.setViewportSize({ width: 1920, height: 1128 });
 
   await page.goto('/equities');
   await page.locator('.universe-control select').selectOption('nse');

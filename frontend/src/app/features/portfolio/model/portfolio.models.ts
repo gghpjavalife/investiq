@@ -1,3 +1,9 @@
+export interface HoldingResearchDetails {
+  features?: Record<string, unknown> | null;
+  fundamentals?: Record<string, unknown> | null;
+  stage3Enrichment?: Record<string, unknown> | null;
+}
+
 export interface Holding {
   symbol: string;
   exchange?: string | null;
@@ -36,6 +42,7 @@ export interface Holding {
     researchPublishedAt?: string | null;
     researchUpdatedAt?: string | null;
     relativeVolume?: number | null;
+    details?: HoldingResearchDetails | null;
   } | null;
 }
 
@@ -71,6 +78,7 @@ export interface CalculatedHolding extends Holding {
     researchPublishedAt?: string | null;
     researchUpdatedAt?: string | null;
     relativeVolume?: number | null;
+    details?: HoldingResearchDetails | null;
   } | null;
 }
 

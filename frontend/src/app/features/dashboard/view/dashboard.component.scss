@@ -472,6 +472,18 @@
   color: #e6eaf2;
 }
 
+dd.positive {
+  color: var(--gghp-positive, #22c55e);
+}
+
+dd.negative {
+  color: var(--gghp-negative, #f87171);
+}
+
+dd.unavailable {
+  color: var(--mat-sys-on-surface-variant, #8b95a5);
+}
+
 .holding-detail-panel p {
   margin: 0.7rem 0 0;
   color: #b5bfce;

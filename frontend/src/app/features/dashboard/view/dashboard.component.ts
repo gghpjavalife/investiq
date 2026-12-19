@@ -80,6 +80,15 @@ import {
 import { type PortfolioThesisCartSuggestion } from '../../watchlists-cart/model/research-workspace.models';
 
 type HoldingsTab = 'Equities' | 'Trading' | 'Mutual Funds' | 'F&O';
+type ReturnTint =
+  | 'strong-gain'
+  | 'gain'
+  | 'small-gain'
+  | 'neutral'
+  | 'small-loss'
+  | 'loss'
+  | 'strong-loss'
+  | null;
 type HoldingDetailTab =
   | 'Position & Risk'
   | 'Technicals & Gate'
@@ -137,7 +146,37 @@ interface HoldingDetailField {
   label: string;
   key: PortfolioColumnKey | null;
   kind: PortfolioColumnKind;
+  source?: 'features' | 'fundamentals' | 'derivatives' | 'news' | 'missingEnrichment';
+  aliases?: readonly string[];
+  indicatorKey?: string;
+  headlineIndex?: number;
+  signed?: boolean;
 }
+
+const TECHNICAL_INDICATOR_FIELDS: readonly { key: string; label: string }[] = [
+  { key: 'sma_20', label: 'SMA 20' },
+  { key: 'sma_50', label: 'SMA 50' },
+  { key: 'sma_200', label: 'SMA 200' },
+  { key: 'ema_21', label: 'EMA 21' },
+  { key: 'macd_line', label: 'MACD line' },
+  { key: 'macd_signal', label: 'MACD signal' },
+  { key: 'macd_hist', label: 'MACD histogram' },
+  { key: 'rsi_14', label: 'RSI 14' },
+  { key: 'bb_upper', label: 'Bollinger upper' },
+  { key: 'bb_lower', label: 'Bollinger lower' },
+  { key: 'bb_width_pct', label: 'Bollinger width %' },
+  { key: 'atr_14', label: 'ATR 14' },
+  { key: 'atr_percentile', label: 'ATR percentile' },
+  { key: 'squeeze_alert', label: 'Bollinger/Keltner squeeze' },
+  { key: 'adx_14', label: 'ADX 14' },
+  { key: 'choppiness_14', label: 'Choppiness 14' },
+  { key: 'mfi_14', label: 'MFI 14' },
+  { key: 'vpt', label: 'Volume-price trend' },
+  { key: 'rvol_20', label: 'Relative volume 20' },
+  { key: 'stoch_k', label: 'Stochastic %K' },
+  { key: 'roc_10', label: 'Rate of change 10' },
+  { key: 'dist_52w_high_pct', label: 'Distance from 52-week high %' }
+];
 
 interface ColumnFilter {
   text: string;
@@ -171,30 +210,89 @@ const HOLDING_DETAIL_FIELDS: Readonly<Record<HoldingDetailTab, readonly HoldingD
     { label: 'Qty', key: 'quantity', kind: 'number' },
     { label: 'Invested Value', key: 'investedValue', kind: 'currency' },
     { label: 'Market Value', key: 'marketValue', kind: 'currency' },
-    { label: 'Portfolio Weight %', key: 'allocationPercentage', kind: 'percent' },
+    { label: 'Portfolio Weight %', key: 'allocationPercentage', kind: 'percent', signed: true },
     { label: 'Unrealized P&L', key: 'profitLoss', kind: 'currency' },
-    { label: '1D %', key: 'dailyChange', kind: 'percent' },
-    { label: '1M %', key: 'oneMonthChange', kind: 'percent' },
-    { label: 'ATR Trailing Stop', key: null, kind: 'currency' }
+    { label: '1D %', key: 'dailyChange', kind: 'percent', signed: true },
+    { label: '1M %', key: 'oneMonthChange', kind: 'percent', signed: true },
+    { label: '3M %', key: 'threeMonthChange', kind: 'percent', signed: true },
+    {
+      label: 'ATR Trailing Stop',
+      key: null,
+      kind: 'currency',
+      source: 'features',
+      aliases: ['atr_14']
+    }
   ],
   'Technicals & Gate': [
     { label: 'TECH SCORE (X/22)', key: 'technicalScore', kind: 'text' },
-    { label: 'GATE WHY', key: 'gateReason', kind: 'text' },
-    { label: 'Indicator checks', key: null, kind: 'text' }
+    { label: 'GATE WHY', key: 'gateReason', kind: 'text' }
   ],
   Fundamentals: [
-    { label: 'Piotroski F-Score', key: null, kind: 'number' },
-    { label: 'Altman Z-Score', key: null, kind: 'number' },
-    { label: 'ROE', key: null, kind: 'percent' },
-    { label: 'ROCE', key: null, kind: 'percent' },
-    { label: 'Promoter Pledging %', key: null, kind: 'percent' }
+    {
+      label: 'Piotroski F-Score',
+      key: null,
+      kind: 'number',
+      source: 'fundamentals',
+      aliases: ['piotroski_f', 'piotroski_f_score']
+    },
+    {
+      label: 'Altman Z-Score',
+      key: null,
+      kind: 'number',
+      source: 'fundamentals',
+      aliases: ['altman_z', 'altman_z_score']
+    },
+    {
+      label: 'ROE',
+      key: null,
+      kind: 'percent',
+      source: 'fundamentals',
+      aliases: ['roe', 'return_on_equity']
+    },
+    {
+      label: 'ROCE',
+      key: null,
+      kind: 'percent',
+      source: 'fundamentals',
+      aliases: ['roce', 'return_on_capital_employed']
+    },
+    {
+      label: 'Promoter Pledging %',
+      key: null,
+      kind: 'percent',
+      source: 'fundamentals',
+      aliases: ['promoter_pledge_pct']
+    }
   ],
   'Options & News': [
-    { label: 'PCR', key: null, kind: 'number' },
-    { label: 'Max Pain', key: null, kind: 'currency' },
-    { label: 'ATM IV', key: null, kind: 'percent' },
-    { label: 'Analyst consensus', key: null, kind: 'text' },
-    { label: '7-day headlines', key: null, kind: 'text' }
+    {
+      label: 'PCR',
+      key: null,
+      kind: 'number',
+      source: 'derivatives',
+      aliases: ['pcr', 'pcr_oi', 'pcr_volume', 'put_call_ratio']
+    },
+    {
+      label: 'Max Pain',
+      key: null,
+      kind: 'number',
+      source: 'derivatives',
+      aliases: ['max_pain']
+    },
+    {
+      label: 'ATM IV',
+      key: null,
+      kind: 'percent',
+      source: 'derivatives',
+      aliases: ['atm_iv', 'atm_iv_pct', 'atm_implied_volatility']
+    },
+    {
+      label: 'Analyst consensus',
+      key: null,
+      kind: 'text',
+      source: 'news',
+      aliases: ['analyst_consensus', 'consensus', 'consensus_label']
+    }
   ]
 };
 
@@ -934,7 +1032,19 @@ export class DashboardComponent implements OnInit {
   financialSign(
     holding: CalculatedHolding,
     key: PortfolioColumnKey
-  ): 'positive' | 'negative' | 'neutral' | null {
+  ): 'positive' | 'negative' | 'neutral' | 'warning' | null {
+    if (key === 'rsi') {
+      const value = this.valueFor(holding, key);
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        return null;
+      }
+      return value >= 50 && value <= 70
+        ? 'positive'
+        : value > 75 || value < 35 ? 'negative' : 'warning';
+    }
+    if (key === 'volume') {
+      return this.valueFor(holding, key) === null ? null : 'neutral';
+    }
     const value = key === 'profitLoss'
       ? holding.profitLoss
       : key === 'returnPercentage'
@@ -1076,7 +1186,59 @@ export class DashboardComponent implements OnInit {
     });
   }
 
-  holdingDetailFields(tab: HoldingDetailTab): readonly HoldingDetailField[] {
+  holdingDetailFields(
+    tab: HoldingDetailTab,
+    holding: CalculatedHolding
+  ): readonly HoldingDetailField[] {
+    if (tab === 'Technicals & Gate') {
+      return [
+        ...HOLDING_DETAIL_FIELDS[tab],
+        ...TECHNICAL_INDICATOR_FIELDS.map(({ key, label }) => ({
+          label,
+          key: null,
+          kind: 'text' as const,
+          source: 'features' as const,
+          aliases: [key],
+          indicatorKey: key
+        }))
+      ];
+    }
+    if (tab === 'Options & News') {
+      const enrichment = holding.enrichment?.details?.stage3Enrichment;
+      if (!enrichment) {
+        return [{
+          label: 'Options & News',
+          key: null,
+          kind: 'text',
+          source: 'missingEnrichment'
+        }];
+      }
+      const news = this.researchSection(enrichment, 'news_and_consensus');
+      const headlines = this.researchList(news, 'recent_headlines', 'headlines');
+      const headlineFields = headlines.slice(0, 7).flatMap((article, index) => {
+        const title = this.researchHeadlineTitle(article);
+        return title === null || title === undefined || title === ''
+          ? []
+          : [{
+              label: `Headline ${index + 1}`,
+              key: null,
+              kind: 'text' as const,
+              source: 'news' as const,
+              headlineIndex: index
+            }];
+      });
+      return [
+        ...HOLDING_DETAIL_FIELDS[tab],
+        ...(headlineFields.length > 0
+          ? headlineFields
+          : [{
+              label: '7-day headlines',
+              key: null,
+              kind: 'text' as const,
+              source: 'news' as const
+            }])
+      ];
+    }
     return HOLDING_DETAIL_FIELDS[tab];
   }
 
@@ -1084,10 +1246,240 @@ export class DashboardComponent implements OnInit {
     holding: CalculatedHolding,
     field: HoldingDetailField
   ): string {
-    const key = field.key;
-    return key === null
-      ? 'Unavailable'
-      : this.formatPortfolioValue(holding, { ...field, key });
+    if (field.source === 'missingEnrichment') {
+      return 'Not enriched in DB yet';
+    }
+    if (field.indicatorKey) {
+      const features = holding.enrichment?.details?.features;
+      const value = this.researchValue(features, [field.indicatorKey]);
+      return `${this.formatTechnicalValue(value)} · ${this.holdingDetailIndicatorStatus(holding, field.indicatorKey)}`;
+    }
+    if (field.label === 'ATR Trailing Stop') {
+      const atr = this.researchNumber(
+        holding.enrichment?.details?.features,
+        ['atr_14']
+      );
+      return atr === null || holding.marketPrice <= 0
+        ? '—'
+        : this.formatDetailCurrency(holding.marketPrice - 2 * atr);
+    }
+    if (field.key !== null) {
+      const value = this.valueFor(holding, field.key);
+      if (value === null) {
+        return '—';
+      }
+      if (field.label === 'Qty' && typeof value === 'number') {
+        return String(value);
+      }
+      if (field.kind === 'currency' && typeof value === 'number') {
+        return this.formatDetailCurrency(value);
+      }
+      return this.formatPortfolioValue(holding, {
+        key: field.key,
+        label: field.label,
+        kind: field.kind,
+        signed: field.signed
+      });
+    }
+    if (field.headlineIndex !== undefined) {
+      const enrichment = holding.enrichment?.details?.stage3Enrichment;
+      const news = this.researchSection(enrichment, 'news_and_consensus');
+      const articles = this.researchList(news, 'recent_headlines', 'headlines');
+      const title = this.researchHeadlineTitle(articles[field.headlineIndex]);
+      return title === null || title === undefined || title === ''
+        ? '—'
+        : String(title);
+    }
+    const source = this.researchDetailSource(holding, field.source);
+    const value = this.researchValue(source, field.aliases ?? []);
+    if (value === null || value === undefined) {
+      return field.label === '7-day headlines' ? 'Not enriched in DB yet' : '—';
+    }
+    return field.kind === 'percent' ? `${String(value)}%` : String(value);
+  }
+
+  holdingDetailIndicatorStatus(
+    holding: CalculatedHolding,
+    key: string
+  ): string {
+    const features = holding.enrichment?.details?.features;
+    const value = this.researchNumber(features, [key]);
+    if (value === null) {
+      return this.researchValue(features, [key]) === null ? 'Unavailable' : 'Neutral';
+    }
+    const price = this.researchNumber(features, ['last_price']);
+    const other = (name: string) => this.researchNumber(features, [name]);
+    switch (key) {
+      case 'sma_20':
+      case 'sma_50':
+      case 'sma_200':
+      case 'ema_21':
+        return price === null ? 'Negative' : price > value ? 'Positive' : 'Negative';
+      case 'macd_line': {
+        const signal = other('macd_signal');
+        return signal === null ? 'Neutral' : value > signal ? 'Positive' : 'Negative';
+      }
+      case 'macd_signal':
+      case 'macd_hist':
+        return value > 0 ? 'Positive' : 'Negative';
+      case 'rsi_14':
+        return value >= 50 && value <= 70
+          ? 'Positive'
+          : value > 70 || value < 40 ? 'Negative' : 'Neutral';
+      case 'bb_lower':
+        return price !== null && price >= value ? 'Positive' : 'Negative';
+      case 'bb_upper':
+      case 'bb_width_pct':
+      case 'atr_14':
+      case 'atr_percentile':
+      case 'squeeze_alert':
+        return 'Neutral';
+      case 'adx_14':
+        return value >= 18 ? 'Positive' : 'Negative';
+      case 'choppiness_14':
+        return value <= 61.8 ? 'Positive' : 'Negative';
+      case 'mfi_14':
+        return value >= 50 ? 'Positive' : 'Negative';
+      case 'vpt':
+      case 'roc_10':
+        return value > 0 ? 'Positive' : 'Negative';
+      case 'rvol_20':
+        return value >= 1 ? 'Positive' : 'Negative';
+      case 'stoch_k':
+        return value >= 20 && value <= 80 ? 'Positive' : 'Neutral';
+      case 'dist_52w_high_pct':
+        return value >= -10 ? 'Positive' : 'Negative';
+      default:
+        return 'Neutral';
+    }
+  }
+
+  holdingDetailIndicatorTone(status: string): string {
+    return status === 'Positive'
+      ? 'positive'
+      : status === 'Negative'
+        ? 'negative'
+        : status === 'Unavailable' ? 'unavailable' : 'neutral';
+  }
+
+  private researchDetailSource(
+    holding: CalculatedHolding,
+    source: HoldingDetailField['source']
+  ): Record<string, unknown> | null {
+    const details = holding.enrichment?.details;
+    if (source === 'features') {
+      return details?.features ?? null;
+    }
+    if (source === 'fundamentals') {
+      return details?.fundamentals ?? null;
+    }
+    const enrichment = details?.stage3Enrichment;
+    if (source === 'derivatives') {
+      return holding.fno === true
+        ? this.researchSection(enrichment, 'derivatives')
+        : null;
+    }
+    if (source === 'news') {
+      return this.researchSection(enrichment, 'news_and_consensus');
+    }
+    return null;
+  }
+
+  private researchHeadlineTitle(article: unknown): unknown {
+    if (typeof article === 'string') {
+      return article;
+    }
+    return this.researchValue(article, ['title']);
+  }
+
+  private researchSection(
+    value: Record<string, unknown> | null | undefined,
+    key: string
+  ): Record<string, unknown> {
+    const section = value?.[key];
+    return section !== null && typeof section === 'object' && !Array.isArray(section)
+      ? section as Record<string, unknown>
+      : {};
+  }
+
+  private researchList(
+    value: Record<string, unknown>,
+    ...keys: string[]
+  ): unknown[] {
+    for (const key of keys) {
+      const items = value[key];
+      if (Array.isArray(items)) {
+        return items;
+      }
+    }
+    return [];
+  }
+
+  private researchValue(
+    value: Record<string, unknown> | unknown,
+    aliases: readonly string[]
+  ): unknown {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      return null;
+    }
+    const record = value as Record<string, unknown>;
+    const values = record['values'];
+    const nested = values !== null && typeof values === 'object' && !Array.isArray(values)
+      ? values as Record<string, unknown>
+      : null;
+    for (const source of [nested, record]) {
+      for (const alias of aliases) {
+        const candidate = source?.[alias];
+        if (candidate !== null && candidate !== undefined) {
+          return candidate;
+        }
+      }
+    }
+    if (aliases[0] === 'recent_headlines' || aliases[0] === 'headlines') {
+      const headlines = this.researchList(record, ...aliases);
+      return headlines.length > 0 ? headlines : null;
+    }
+    return null;
+  }
+
+  private researchNumber(
+    value: Record<string, unknown> | null | undefined,
+    aliases: readonly string[]
+  ): number | null {
+    const candidate = this.researchValue(value, aliases);
+    if (typeof candidate !== 'number' || !Number.isFinite(candidate)) {
+      return null;
+    }
+    return candidate;
+  }
+
+  private formatTechnicalValue(value: unknown): string {
+    if (value === null || value === undefined) {
+      return 'Unavailable';
+    }
+    if (typeof value === 'boolean') {
+      return value ? 'Yes' : 'No';
+    }
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      return value.toFixed(2);
+    }
+    if (typeof value === 'string') {
+      const parsed = Number(value);
+      return value.trim() !== '' && Number.isFinite(parsed)
+        ? parsed.toFixed(2)
+        : value;
+    }
+    return String(value);
+  }
+
+  private formatDetailCurrency(value: number): string {
+    const formatted = new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: 'INR',
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    }).format(Math.abs(value));
+    return value < 0 ? formatted.replace('₹', '₹-') : formatted;
   }
 
   holdingDetailsId(holding: CalculatedHolding): string {
@@ -1251,7 +1643,9 @@ export class DashboardComponent implements OnInit {
   formatPortfolioValue(holding: CalculatedHolding, column: PortfolioColumn): string {
     const value = this.valueFor(holding, column.key);
     if (value === null) {
-      return 'Unavailable';
+      return column.key === 'technicalScore'
+        ? 'Unavailable'
+        : column.key === 'strength' ? '—/22' : '—';
     }
     if (column.kind === 'currency' && typeof value === 'number') {
       return new Intl.NumberFormat('en-IN', {
@@ -1268,10 +1662,39 @@ export class DashboardComponent implements OnInit {
       const formatted = `${Math.abs(value).toFixed(2)}%`;
       return value > 0 ? `+${formatted}` : value < 0 ? `-${formatted}` : formatted;
     }
+    if (column.key === 'rsi' && typeof value === 'number') {
+      return value.toFixed(2);
+    }
+    if (column.key === 'volume' && typeof value === 'number') {
+      return `${value.toFixed(2)}x`;
+    }
     if (column.kind === 'number' && typeof value === 'number') {
       return new Intl.NumberFormat('en-IN', { maximumFractionDigits: 4 }).format(value);
     }
     return String(value);
+  }
+
+  returnTint(holding: CalculatedHolding): ReturnTint {
+    if (this.selectedHoldingsTab() !== 'Mutual Funds') {
+      return null;
+    }
+    const value = holding.returnPercentage;
+    if (!Number.isFinite(value) || value === 0) {
+      return 'neutral';
+    }
+    if (value >= 20) {
+      return 'strong-gain';
+    }
+    if (value > 5) {
+      return 'gain';
+    }
+    if (value > 0) {
+      return 'small-gain';
+    }
+    if (value <= -20) {
+      return 'strong-loss';
+    }
+    return value < -5 ? 'loss' : 'small-loss';
   }
 
   private formatEquityPortfolioValue(
@@ -2430,7 +2853,20 @@ export class DashboardComponent implements OnInit {
   ): number {
     const leftAction = String(this.valueFor(left, 'action') ?? 'NOT RATED').toUpperCase();
     const rightAction = String(this.valueFor(right, 'action') ?? 'NOT RATED').toUpperCase();
-    return (ACTION_SORT_RANK[leftAction] ?? -1) - (ACTION_SORT_RANK[rightAction] ?? -1);
+    const rankDifference = (ACTION_SORT_RANK[leftAction] ?? -1)
+      - (ACTION_SORT_RANK[rightAction] ?? -1);
+    return rankDifference || this.homeEquityTicker(left).localeCompare(
+      this.homeEquityTicker(right)
+    );
+  }
+
+  private homeEquityTicker(holding: CalculatedHolding): string {
+    const symbol = holding.symbol.trim().toUpperCase()
+      .replace(/\.(NS|BO)$/i, '')
+      .replace(/-EQ$/i, '');
+    const isBse = holding.exchange?.toUpperCase() === 'BSE'
+      || holding.symbol.toUpperCase().endsWith('.BO');
+    return `${symbol}${isBse ? '.BO' : '.NS'}`;
   }
 
   private aiReviewTone(
@@ -2504,20 +2940,13 @@ export class DashboardComponent implements OnInit {
       case 'symbol':
       case 'fund':
         return holding.symbol;
-      case 'action':
       case 'signal':
-        if (holding.action ?? holding.enrichment?.action) {
-          return holding.action ?? holding.enrichment?.action ?? 'NOT RATED';
+        if (this.selectedHoldingsTab() === 'Mutual Funds') {
+          return 'Not rated';
         }
-        const researchStatus = holding.researchStatus
-          ?? holding.enrichment?.researchStatus;
-        if (researchStatus === 'LOOKUP_FAILED') {
-          return 'Research unavailable';
-        }
-        if (researchStatus === 'NO_RECORD') {
-          return 'No research record';
-        }
-        return 'NOT RATED';
+        return this.holdingSignal(holding);
+      case 'action':
+        return this.holdingSignal(holding);
       case 'allocationPercentage':
         return this.selectedHoldingsTab() === 'Mutual Funds'
           ? holding.allocationPercentage
@@ -2538,6 +2967,10 @@ export class DashboardComponent implements OnInit {
       case 'quantity':
       case 'units':
         return holding.quantity;
+      case 'investedValue': {
+        const investedValue = Math.abs(holding.quantity * holding.averageCost);
+        return Number.isFinite(investedValue) ? investedValue : null;
+      }
       case 'dailyChange':
         return holding.dailyChangePercentage ?? holding.enrichment?.dailyChangePercentage ?? null;
       case 'oneMonthChange':
@@ -2557,14 +2990,48 @@ export class DashboardComponent implements OnInit {
       case 'aiReview':
         return holding.aiReview ?? holding.enrichment?.aiReview ?? null;
       case 'rsi':
-      case 'volume':
-      case 'strength':
+        return this.researchNumber(
+          holding.enrichment?.details?.features,
+          ['rsi_14']
+        );
+      case 'volume': {
+        const relativeVolume = holding.enrichment?.relativeVolume
+          ?? holding.relativeVolume;
+        if (typeof relativeVolume === 'number' && Number.isFinite(relativeVolume)) {
+          return relativeVolume;
+        }
+        return this.researchNumber(
+          holding.enrichment?.details?.features,
+          ['rvol_20', 'relative_volume']
+        );
+      }
+      case 'strength': {
+        const positiveChecks = holding.positiveChecks
+          ?? holding.enrichment?.positiveChecks;
+        return typeof positiveChecks === 'number' && Number.isFinite(positiveChecks)
+          ? `${positiveChecks}/22`
+          : null;
+      }
       case 'folio':
       case 'isin':
-      case 'investedValue':
       case 'navDate':
         return null;
     }
+  }
+
+  private holdingSignal(holding: CalculatedHolding): string {
+    if (holding.action ?? holding.enrichment?.action) {
+      return holding.action ?? holding.enrichment?.action ?? 'NOT RATED';
+    }
+    const researchStatus = holding.researchStatus
+      ?? holding.enrichment?.researchStatus;
+    if (researchStatus === 'LOOKUP_FAILED') {
+      return 'Research unavailable';
+    }
+    if (researchStatus === 'NO_RECORD') {
+      return 'No research record';
+    }
+    return 'NOT RATED';
   }
 
   private portfolioWeightPercentage(holding: CalculatedHolding): number {

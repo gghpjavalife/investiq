@@ -1,8 +1,8 @@
 {
-  "planHash": "f57b2f7a686b4b36a15138bfc52a9f0e5c79205a3b88db29c3297ecea37d022c",
+  "planHash": "a6d2bc165d597fe67407dd54cd72cc73ea73a1ff5a658ce5356bd0afde64653d",
   "phase": "standalone",
-  "recordedAtUtc": "2026-12-13T16:35:35.2845499Z",
-  "retryCount": 0,
+  "recordedAtUtc": "2026-12-19T15:57:54.6421375Z",
+  "retryCount": 3,
   "resetBaseline": false,
   "complete": true,
   "result": {
@@ -19,8 +19,8 @@
         "skipped": false,
         "skippedReason": null,
         "exitCode": 0,
-        "outputSample": "npm warn Unknown env config \u0022scripts-prepend-node-path\u0022. This will stop working in the next major version of npm. See \u0060npm help npmrc\u0060 for supported config options.\r\n\r\n\u003E investiq@0.0.0 build\r\n\u003E ng build\r\n\r\n\u003E Building...\r\n\u221A Building...\r\nInitial chunk files | Names                  |  Raw size | Estimated transfer size\r\nmain-BVL6ZUJ2.js    | main                   | 469.99 kB |               119.64 kB\r\nstyles-MKJ6OREN.css | styles                 |  16.50 kB |                 3.63 kB\r\n\r\n                    | Initial total          | 486.49 kB |               123.28 kB\r\n\r\nLazy chunk files    | Names                  |  Raw size | Estimated transfer size\r\nchunk-BGKGzdZY.js   | dashboard-routes       |  83.90 kB |                18.85 kB\r\nchunk-BruVMMdD.js   | settings-routes        |  55.41 kB |                12.92 kB\r\nchunk-BaB0e6G-.js   | -                      |  46.36 kB |                 9.92 kB\r\nchunk-Cz3v6Rsw.js   | -                      |  43.85 kB |                 9.50 kB\r\nchunk-D3Nlhvuz.js   | watchlists-cart-routes |  12.43 kB |                 3.89 kB\r\nchunk-NavoXXmP.js   | mutual-funds-routes    |  11.31 kB |                 3.54 kB\r\nchunk-DQ9z3Nhy.js   | notifications-routes   |   9.87 kB |                 3.25 kB\r\nchunk-C7k50qP0.js   | intelligence-routes    |   9.60 kB |                 3.00 kB\r\nchunk-CTBg1Hg2.js   | market-data-routes     |   9.42 kB |                 2.95 kB\r\nchunk-D19O4Ypa.js   | equities-routes        |   8.85 kB |                 2.67 kB\r\nchunk-VouESUti.js   | -                      |   7.79 kB |                 1.59 kB\r\nchunk-Cdpl1s_A.js   | brokers-routes         |   7.27 kB |                 2.56 kB\r\nchunk-CQak8BQn.js   | portfolio-routes       |   5.33 kB |                 1.69 kB\r\nchunk-DnJlAXqH.js   | risk-routes            |   3.59 kB |                 1.43 kB\r\nchunk-BmZODbWQ.js   | trading-routes         |   3.02 kB |                 1.30 kB\r\n...and 4 more lazy chunks files. Use \u0022--verbose\u0022 to show all the files.\r\n\r\nApplication bundle generation complete. [3.604 seconds] - 2026-12-13T16:35:16.248Z\r\n\r\n\u001B[33m\u25B2 \u001B[43;33m[\u001B[43;30mWARNING\u001B[43;33m]\u001B[0m \u001B[1msrc/app/features/dashboard/view/dashboard.component.scss exceeded maximum budget. Budget 4.00 kB was not met by 3.95 kB with a total of 7.95 kB.\u001B[0m\r\n\r\n\r\n\u001B[33m\u25B2 \u001B[43;33m[\u001B[43;30mWARNING\u001B[43;33m]\u001B[0m \u001B[1msrc/app/features/settings/view/settings.component.scss exceeded maximum budget. Budget 4.00 kB was not met by 2.37 kB with a total of 6.37 kB.\u001B[0m\r\n\r\n\r\nOutput location: C:\\Projects\\investiq\\frontend\\dist\\investiq\r\n\r\n",
-        "durationMs": 5366
+        "outputSample": "npm warn Unknown env config \u0022scripts-prepend-node-path\u0022. This will stop working in the next major version of npm. See \u0060npm help npmrc\u0060 for supported config options.\r\n\r\n\u003E investiq@0.0.0 build\r\n\u003E ng build\r\n\r\n\u003E Building...\r\n\u221A Building...\r\nInitial chunk files | Names                  |  Raw size | Estimated transfer size\r\nmain-J2A77TUY.js    | main                   | 483.62 kB |               122.25 kB\r\nstyles-YIKWBBAB.css | styles                 |  32.24 kB |                 5.96 kB\r\n\r\n                    | Initial total          | 515.85 kB |               128.20 kB\r\n\r\nLazy chunk files    | Names                  |  Raw size | Estimated transfer size\r\nchunk-DS3rmUqa.js   | dashboard-routes       | 108.46 kB |                25.06 kB\r\nchunk-C5cYP2mN.js   | equities-routes        |  90.96 kB |                22.99 kB\r\nchunk-KuBNTYxL.js   | settings-routes        |  55.38 kB |                12.90 kB\r\nchunk-QLJM69iq.js   | portfolio-routes       |  48.97 kB |                10.89 kB\r\nchunk-7v003RKc.js   | -                      |  46.36 kB |                 9.93 kB\r\nchunk-C4F3MH_K.js   | -                      |  41.39 kB |                 9.21 kB\r\nchunk-DRaJi8N8.js   | watchlists-cart-routes |  29.63 kB |                 7.92 kB\r\nchunk-CHltRsfV.js   | mutual-funds-routes    |  11.31 kB |                 3.54 kB\r\nchunk-x5tk5Mhz.js   | notifications-routes   |   9.87 kB |                 3.25 kB\r\nchunk-BuD6Xgas.js   | intelligence-routes    |   9.60 kB |                 2.99 kB\r\nchunk-D4L4rmje.js   | market-data-routes     |   9.42 kB |                 2.95 kB\r\nchunk-PEc2_jQX.js   | -                      |   7.79 kB |                 1.59 kB\r\nchunk-CAL9vVIW.js   | brokers-routes         |   7.27 kB |                 2.57 kB\r\nchunk-CSGFqVlk.js   | risk-routes            |   3.60 kB |                 1.42 kB\r\nchunk-Cu8EUC6E.js   | trading-routes         |   3.02 kB |                 1.30 kB\r\n...and 4 more lazy chunks files. Use \u0022--verbose\u0022 to show all the files.\r\n\r\nApplication bundle generation complete. [9.249 seconds] - 2026-12-19T15:56:38.114Z\r\n\r\n\u001B[33m\u25B2 \u001B[43;33m[\u001B[43;30mWARNING\u001B[43;33m]\u001B[0m \u001B[1mbundle initial exceeded maximum budget. Budget 500.00 kB was not met by 15.85 kB with a total of 515.85 kB.\u001B[0m\r\n\r\n\r\n\u001B[33m\u25B2 \u001B[43;33m[\u001B[43;30mWARNING\u001B[43;33m]\u001B[0m \u001B[1msrc/app/features/settings/view/settings.component.scss exceeded maximum budget. Budget 4.00 kB was not met by 2.37 kB with a total of 6.37 kB.\u001B[0m\r\n\r\n\r\n\u001B[33m\u25B2 \u001B[43;33m[\u001B[43;30mWARNING\u001B[43;33m]\u001B[0m \u001B[1msrc/app/shared/gghp-data-table/gghp-data-table.component.scss exceeded maximum budget. Budget 4.00 kB was not met by 3.54 kB with a total of 7.54 kB.\u001B[0m\r\n\r\n\r\n\u001B[33m\u25B2 \u001B[43;33m[\u001B[43;30mWARNING\u001B[43;33m]\u001B[0m \u001B[1msrc/app/features/dashboard/view/dashboard.component.scss exceeded maximum budget. Budget 4.00 kB was not met by 3.74 kB with a total of 7.74 kB.\u001B[0m\r\n\r\n\r\n\u001B[33m\u25B2 \u001B[43;33m[\u001B[43;30mWARNING\u001B[43;33m]\u001B[0m \u001B[1msrc/app/features/equities/view/equities.component.scss exceeded maximum budget. Budget 4.00 kB was not met by 4.00 kB with a total of 8.00 kB.\u001B[0m\r\n\r\n\r\nOutput location: C:\\Projects\\investiq\\frontend\\dist\\investiq\r\n\r\n",
+        "durationMs": 13015
       },
       {
         "name": "tests-pass",
@@ -31,17 +31,29 @@
         "skipped": false,
         "skippedReason": null,
         "exitCode": 0,
-        "outputSample": "npm warn Unknown env config \u0022scripts-prepend-node-path\u0022. This will stop working in the next major version of npm. See \u0060npm help npmrc\u0060 for supported config options.\r\n\r\n\u003E investiq@0.0.0 test\r\n\u003E ng test --watch=false\r\n\r\n\u003E Building...\r\n\u221A Building...\r\nApplication bundle generation complete. [3.927 seconds] - 2026-12-13T16:35:21.993Z\r\n\r\n\r\n\u001B[1m\u001B[30m\u001B[46m RUN \u001B[49m\u001B[39m\u001B[22m \u001B[36mv5.1.2 \u001B[39m\u001B[90mC:/Projects/investiq/frontend\u001B[39m\r\n\r\n\r\n\u001B[2m Test Files \u001B[22m \u001B[1m\u001B[32m30 passed\u001B[39m\u001B[22m\u001B[90m (30)\u001B[39m\r\n\u001B[2m      Tests \u001B[22m \u001B[1m\u001B[32m157 passed\u001B[39m\u001B[22m\u001B[90m (157)\u001B[39m\r\n\u001B[2m   Start at \u001B[22m 22:05:22\r\n\u001B[2m   Duration \u001B[22m 7.32s\u001B[2m (environment 74%, setup 13%, import 7%, tests 6%)\u001B[22m\r\n\r\n",
-        "durationMs": 13419,
+        "outputSample": "npm warn Unknown env config \u0022scripts-prepend-node-path\u0022. This will stop working in the next major version of npm. See \u0060npm help npmrc\u0060 for supported config options.\r\n\r\n\u003E investiq@0.0.0 test\r\n\u003E ng test --watch=false --include=app/features/equities/view/equities.component.spec.ts --include=app/features/dashboard/view/dashboard.component.spec.ts --include=app/shared/gghp-data-table/gghp-data-table.component.spec.ts --filter=(waits for a universe selection before loading published scanner rows|completes loading with an accurate empty state after an empty successful response|recalculates the same published universe after a valid JEV settings edit|filters published listings whose sector is missing without throwing|renders the five source-derived stages without automatically running AI|shows published Stage 3 records when selected without starting an enrichment or AI run|reloads saved Stage 3 data on selection and does not repeat completed lookups|counts mixed found, missing, and unavailable Stage 3 lookup outcomes|distinguishes an empty Stage 3 result from an unavailable lookup or request error|retries unavailable published Stage 3 rows through the existing snapshot action|counts cached Stage 3 data and displays its stale state and source timestamp|uses the Python Explore control and table labels and formats the snapshot time in IST|renders the five pipeline icons and Python-default editable JEV controls|rejects invalid history bars and recalculates the selected universe|updates each JEV rule toggle independently|routes the shared-table Refresh action to the published catalog loader|applies the source-equivalent quick-filter predicates|renders source-ordered columns and delegates sorting and filtering to the shared table|uses published feature values and GGHP-formatted non-AI scanner details|reflects edited JEV thresholds and enabled states in expanded screening details|formats available fundamental values and long details like Python GGHP|keeps selection while applying a searched optional scanner column|renders saved technical indicators and strength in the Trading tab|renders GGHP equity columns and filters, sorts, and paginates saved holdings|keeps every Home Equities column sortable and sorts financial values as numbers|uses the source-defined Home Equities filter choices and predicates|orders holdings by GGHP action priority and colors numeric P\u0026L and returns by sign|uses the Python Home Equities ticker order when action priorities tie|renders verified Turso-style enrichment and keeps missing fields unavailable|renders GGHP action colors, exchange badges, F\u0026O badges, and technical score meters|formats equity weights and signed P\u0026L like the Python Home Equities table|renders exchange badges only when the holding contract provides an exchange|expands a holding into source-matched detail tabs without changing row selection|renders saved scanner and Stage 3 details with Python-equivalent formatting|preserves Python field-specific grouping and em-dash missing values|displays verified research batch and update timestamp in holding details|sorts raw numeric values and changes direction when a sortable header is clicked|uses direction-aware null placement and deterministic identity tie-breaking|uses shared widths and left-aligns headers, filters, and values|keeps missing values last in either direction when configured|applies text, numeric, and select filters and clears an individual filter|combines exact-value and text search for optional text fields|supports equal, greater-than, less-than, and inclusive numeric-range filters|expands from a row click without treating selection as an expansion click|shows loading, empty, and error states without inventing rows)\r\n\r\n\u003E Building...\r\n\u221A Building...\r\nApplication bundle generation complete. [4.484 seconds] - 2026-12-19T15:56:44.955Z\r\n\r\n\r\n\u001B[1m\u001B[30m\u001B[46m RUN \u001B[49m\u001B[39m\u001B[22m \u001B[36mv5.1.2 \u001B[39m\u001B[90mC:/Projects/investiq/frontend\u001B[39m\r\n\r\n\r\n\u001B[2m Test Files \u001B[22m \u001B[1m\u001B[32m3 passed\u001B[39m\u001B[22m\u001B[90m (3)\u001B[39m\r\n\u001B[2m      Tests \u001B[22m \u001B[1m\u001B[32m45 passed\u001B[39m\u001B[22m\u001B[2m | \u001B[22m\u001B[33m52 skipped\u001B[39m\u001B[90m (97)\n\u2026[truncated]",
+        "durationMs": 11217,
         "testResults": {
           "testFramework": "vitest",
           "runnerDetectedFrom": "package_json",
-          "testsTotal": 157,
-          "testsPassed": 157,
+          "testsTotal": 97,
+          "testsPassed": 45,
           "testsFailed": 0,
-          "testsSkipped": 0,
+          "testsSkipped": 52,
           "parseFailed": false
         }
+      },
+      {
+        "name": "explore-empty-error-e2e",
+        "kind": "process",
+        "verificationMethod": "test-results",
+        "passed": false,
+        "timedOut": true,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": null,
+        "outputSample": "npm warn Unknown env config \u0022scripts-prepend-node-path\u0022. This will stop working in the next major version of npm. See \u0060npm help npmrc\u0060 for supported config options.\r\n\r\n\u003E investiq@0.0.0 test:e2e\r\n\u003E playwright test e2e/explore-scanner.spec.ts --grep Explore distinguishes a valid empty result from a failed published-row request\r\n\r\n[WebServer] (node:14360) [DEP0190] DeprecationWarning: Passing args to a child process with shell option true can lead to security vulnerabilities, as the arguments are not escaped, only concatenated.\r\n[WebServer] (Use \u0060node --trace-deprecation ...\u0060 to show where the warning was created)\r\n[WebServer] npm warn Unknown env config \u0022scripts-prepend-node-path\u0022. This will stop working in the next major version of npm. See \u0060npm help npmrc\u0060 for supported config options.\r\n\r\nRunning 1 test using 1 worker\r\n\r\n  ok 1 [chromium] \u203A e2e\\explore-scanner.spec.ts:332:1 \u203A Explore distinguishes a valid empty result from a failed published-row request (739ms)\r\n",
+        "durationMs": 60015
       },
       {
         "name": "frontend-home-200",
@@ -52,8 +64,8 @@
         "skipped": false,
         "skippedReason": null,
         "exitCode": null,
-        "outputSample": "HTTP 200\n\u003C!doctype html\u003E\r\n\u003Chtml lang=\u0022en\u0022\u003E\r\n\u003Chead\u003E\n  \u003Cscript type=\u0022module\u0022 src=\u0022/@vite/client\u0022\u003E\u003C/script\u003E\n\r\n  \u003Cmeta charset=\u0022utf-8\u0022\u003E\r\n  \u003Ctitle\u003EGGHP | Governed Portfolio Companion\u003C/title\u003E\r\n  \u003Cbase href=\u0022/\u0022\u003E\r\n  \u003Cmeta name=\u0022viewport\u0022 content=\u0022width=device-width, initial-scale=1\u0022\u003E\r\n  \u003Clink rel=\u0022icon\u0022 type=\u0022image/x-icon\u0022 href=\u0022favicon.ico\u0022\u003E\r\n\u003Clink rel=\u0022stylesheet\u0022 href=\u0022styles.css\u0022\u003E\u003C/head\u003E\r\n\u003Cbody\u003E\r\n  \u003Capp-root\u003E\u003C/app-root\u003E\r\n\u003Cscript src=\u0022main.js\u0022 type=\u0022module\u0022\u003E\u003C/script\u003E\u003C/body\u003E\r\n\u003C/html\u003E\r\n\n--- server output ---\nnpm warn Unknown env config \u0022scripts-prepend-node-path\u0022. This will stop working in the next major version of npm. See \u0060npm help npmrc\u0060 for supported config options.\r\n\r\n\u003E investiq@0.0.0 start\r\n\u003E ng serve --host 127.0.0.1 --port 4202\r\n\r\n\u003E Building...\r\n\u221A Building...\r\nInitial chunk files | Names                  |  Raw size\r\nmain.js             | main                   | 111.05 kB | \r\nstyles.css          | styles                 |  19.56 kB | \r\nchunk-626MUDVO.js   | -                      |  15.14 kB | \r\nchunk-X3SWNGWL.js   | -                      |   8.02 kB | \r\nchunk-ICDUVJXL.js   | -                      |   7.83 kB | \r\nchunk-EVYSYFFU.js   | -                      |   4.04 kB | \r\nchunk-RVGEOJQ6.js   | -                      |   3.95 kB | \r\nchunk-2XAP6TE7.js   | -                      |   2.59 kB | \r\nchunk-OY5B6BR7.js   | -                      |   1.72 kB | \r\nchunk-RO7ZOWVJ.js   | -                      |   1.54 kB | \r\nchunk-J64VRPH2.js   | -                      |   1.47 kB | \r\nchunk-GOMI4DH3.js   | -                      |   1.42 kB | \r\nchunk-IGVQFEOX.js   | -                      |   1.31 kB | \r\nchunk-DY55737O.js   | -                      |   1.29 kB | \r\nchunk-SZJARIOP.js   | -                      |   1.13 kB | \r\nchunk-4S4GGZWW.js   | -                      | 901 bytes | \r\nchunk-77OEBKBO.js   | -                      | 760 bytes | \r\nchunk-MTMXDZKF.js   | -                      | 574 bytes | \r\nchunk-CFZLWBY4.js   | -                      | 507 bytes | \r\nchunk-ODF63V3A.js   | -                      | 470 bytes | \r\nchunk-E7J5CXPT.js   | -                      | 299 bytes | \r\nchunk-ZQGCSQMH.js   | -                      | 232 bytes | \r\n\r\n                    | Initial total          | 185.81 kB\r\n\r\nLazy chunk files    | Names                  |  Raw size\r\nchunk-BW7ZOQVX.js   | dashboard-routes       | 214.33 kB | \r\nchunk-C3ZUQOET.js   | settings-routes        | 148.59 kB | \r\nchunk-IHCI5NVC.js   | watchlists-cart-routes |  37.76 kB | \r\nchunk-2C2EKJ4G.js   | mutual-funds-routes    |  34.71 kB | \r\nchunk-GC47SHMW.js   | market-data-routes     |  33.46 kB | \r\nchunk-JN6M3G5N.js   | intelligence-routes    |  31.30 kB | \r\nchunk-YQRZMJ66.js   | notifications-routes   |  29.73 kB | \r\nchunk-SAC7JGNR.js   | equities-routes        |  29.03 kB | \r\nchunk-FLLZTLZV.js   | brokers-routes         |  22.53 kB | \r\nchunk-6H3ZAR3J.js   | portfolio-routes       |  19.39 kB | \r\nchunk-NNTM6RWY.js   | risk-routes            |  13.04 kB | \r\nchunk-ELEJN22S.js   | trading-routes         |  10.42 kB | \r\nchunk-UXAC7PNZ.js   | -                      |   5.32 kB | \r\nchunk-CRMU4AMH.js   | -                      |   3.33 kB | \r\nchunk-S2G7HXLV.js   | coming-soon-component  |   2.83 kB | \r\n...and 1 more lazy chunks files. Use \u0022--verbose\u0022 to show all the files.\r\n\r\nApplication bundle generation complete. [3.190 seconds] - 2026-12-13T16:35:35.060Z\r\n\r\nWatch mode enabled. Watching for file changes...\r\nNOTE: Raw file sizes do not reflect development server per-request transformations.\r\n  \u001B[32m\u279C\u001B[39m  \u001B[1mLocal\u001B[22m:   \u001B[36mhttp://127.0.0.1:\u001B[1m4202\u001B[22m/\u001B[39m\r\n",
-        "durationMs": 5363
+        "outputSample": "HTTP 200\n\u003C!doctype html\u003E\r\n\u003Chtml lang=\u0022en\u0022\u003E\r\n\u003Chead\u003E\n  \u003Cscript type=\u0022module\u0022 src=\u0022/@vite/client\u0022\u003E\u003C/script\u003E\n\r\n  \u003Cmeta charset=\u0022utf-8\u0022\u003E\r\n  \u003Ctitle\u003EGGHP | Governed Portfolio Companion\u003C/title\u003E\r\n  \u003Cbase href=\u0022/\u0022\u003E\r\n  \u003Cmeta name=\u0022viewport\u0022 content=\u0022width=device-width, initial-scale=1\u0022\u003E\r\n  \u003Clink rel=\u0022icon\u0022 type=\u0022image/x-icon\u0022 href=\u0022favicon.ico\u0022\u003E\r\n\u003Clink rel=\u0022stylesheet\u0022 href=\u0022styles.css\u0022\u003E\u003C/head\u003E\r\n\u003Cbody\u003E\r\n  \u003Capp-root\u003E\u003C/app-root\u003E\r\n\u003Cscript src=\u0022main.js\u0022 type=\u0022module\u0022\u003E\u003C/script\u003E\u003C/body\u003E\r\n\u003C/html\u003E\r\n\n--- server output ---\nnpm warn Unknown env config \u0022scripts-prepend-node-path\u0022. This will stop working in the next major version of npm. See \u0060npm help npmrc\u0060 for supported config options.\r\n\r\n\u003E investiq@0.0.0 start\r\n\u003E ng serve --host 127.0.0.1 --port 4202\r\n\r\n\u003E Building...\r\n\u221A Building...\r\nInitial chunk files | Names                  |  Raw size\r\nmain.js             | main                   | 124.68 kB | \r\nstyles.css          | styles                 |  38.29 kB | \r\nchunk-W6SDOCQ2.js   | -                      |  17.95 kB | \r\nchunk-J33ZB625.js   | -                      |   8.02 kB | \r\nchunk-WQHM4CGD.js   | -                      |   7.83 kB | \r\nchunk-NAKR7HCA.js   | -                      |   4.04 kB | \r\nchunk-2XAP6TE7.js   | -                      |   2.59 kB | \r\nchunk-3DXJJXFA.js   | -                      |   2.16 kB | \r\nchunk-G2EON2AC.js   | -                      |   2.04 kB | \r\nchunk-4FKQQJKU.js   | -                      |   2.01 kB | \r\nchunk-OY5B6BR7.js   | -                      |   1.72 kB | \r\nchunk-I3BNZBJR.js   | -                      |   1.54 kB | \r\nchunk-HFBNPKKE.js   | -                      |   1.50 kB | \r\nchunk-J64VRPH2.js   | -                      |   1.47 kB | \r\nchunk-IGVQFEOX.js   | -                      |   1.31 kB | \r\nchunk-DY55737O.js   | -                      |   1.29 kB | \r\nchunk-SZJARIOP.js   | -                      |   1.13 kB | \r\nchunk-4S4GGZWW.js   | -                      | 901 bytes | \r\nchunk-MTMXDZKF.js   | -                      | 574 bytes | \r\nchunk-CFZLWBY4.js   | -                      | 507 bytes | \r\nchunk-ODF63V3A.js   | -                      | 470 bytes | \r\nchunk-E7J5CXPT.js   | -                      | 299 bytes | \r\nchunk-ZQGCSQMH.js   | -                      | 232 bytes | \r\n\r\n                    | Initial total          | 222.56 kB\r\n\r\nLazy chunk files    | Names                  |  Raw size\r\nchunk-PFHZG6S3.js   | dashboard-routes       | 272.39 kB | \r\nchunk-GTFR5DK4.js   | equities-routes        | 205.05 kB | \r\nchunk-BMG74UPT.js   | settings-routes        | 148.63 kB | \r\nchunk-L6UU6JQE.js   | -                      | 128.29 kB | \r\nchunk-KZHH7HRO.js   | watchlists-cart-routes |  76.52 kB | \r\nchunk-PNOZ5TTB.js   | mutual-funds-routes    |  34.71 kB | \r\nchunk-YZW2SWCO.js   | market-data-routes     |  33.46 kB | \r\nchunk-3XFOEO47.js   | intelligence-routes    |  31.30 kB | \r\nchunk-ASN7VG7G.js   | notifications-routes   |  29.73 kB | \r\nchunk-B5DMLOA7.js   | brokers-routes         |  22.53 kB | \r\nchunk-RDALIYBH.js   | portfolio-routes       |  19.39 kB | \r\nchunk-ITP3NWYN.js   | risk-routes            |  13.04 kB | \r\nchunk-DOW6CC76.js   | trading-routes         |  10.42 kB | \r\nchunk-UXAC7PNZ.js   | -                      |   5.32 kB | \r\nchunk-BNEU2TVW.js   | -                      |   3.33 kB | \r\n...and 2 more lazy chunks files. Use \u0022--verbose\u0022 to show all the files.\r\n\r\nApplication bundle generation complete. [3.332 seconds] - 2026-12-19T15:57:54.276Z\r\n\r\nWatch mode enabled. Watching for file changes...\r\nNOTE: Raw file sizes do not reflect development server per-request transformations.\r\n  \u001B[32m\u279C\u001B[39m  \u001B[1mLocal\u001B[22m:   \u001B[36mhttp://127.0.0.1:\u001B[1m4202\u001B[22m/\u001B[39m\r\n",
+        "durationMs": 5127
       }
     ],
     "executions": [
@@ -74,10 +86,10 @@
         "packageManagerExecutable": "C:\\Program Files\\nodejs\\npm.cmd",
         "packageManagerVersion": "11.21.3",
         "cleanup": {
-          "RootProcessId": 22152,
+          "RootProcessId": 12628,
           "Completed": true,
           "ProcessesObserved": 10,
-          "ProcessesTerminated": 0,
+          "ProcessesTerminated": 1,
           "Failure": null
         }
       },
@@ -87,7 +99,11 @@
         "args": [
           "test",
           "--",
-          "--watch=false"
+          "--watch=false",
+          "--include=app/features/equities/view/equities.component.spec.ts",
+          "--include=app/features/dashboard/view/dashboard.component.spec.ts",
+          "--include=app/shared/gghp-data-table/gghp-data-table.component.spec.ts",
+          "--filter=(waits for a universe selection before loading published scanner rows|completes loading with an accurate empty state after an empty successful response|recalculates the same published universe after a valid JEV settings edit|filters published listings whose sector is missing without throwing|renders the five source-derived stages without automatically running AI|shows published Stage 3 records when selected without starting an enrichment or AI run|reloads saved Stage 3 data on selection and does not repeat completed lookups|counts mixed found, missing, and unavailable Stage 3 lookup outcomes|distinguishes an empty Stage 3 result from an unavailable lookup or request error|retries unavailable published Stage 3 rows through the existing snapshot action|counts cached Stage 3 data and displays its stale state and source timestamp|uses the Python Explore control and table labels and formats the snapshot time in IST|renders the five pipeline icons and Python-default editable JEV controls|rejects invalid history bars and recalculates the selected universe|updates each JEV rule toggle independently|routes the shared-table Refresh action to the published catalog loader|applies the source-equivalent quick-filter predicates|renders source-ordered columns and delegates sorting and filtering to the shared table|uses published feature values and GGHP-formatted non-AI scanner details|reflects edited JEV thresholds and enabled states in expanded screening details|formats available fundamental values and long details like Python GGHP|keeps selection while applying a searched optional scanner column|renders saved technical indicators and strength in the Trading tab|renders GGHP equity columns and filters, sorts, and paginates saved holdings|keeps every Home Equities column sortable and sorts financial values as numbers|uses the source-defined Home Equities filter choices and predicates|orders holdings by GGHP action priority and colors numeric P\u0026L and returns by sign|uses the Python Home Equities ticker order when action priorities tie|renders verified Turso-style enrichment and keeps missing fields unavailable|renders GGHP action colors, exchange badges, F\u0026O badges, and technical score meters|formats equity weights and signed P\u0026L like the Python Home Equities table|renders exchange badges only when the holding contract provides an exchange|expands a holding into source-matched detail tabs without changing row selection|renders saved scanner and Stage 3 details with Python-equivalent formatting|preserves Python field-specific grouping and em-dash missing values|displays verified research batch and update timestamp in holding details|sorts raw numeric values and changes direction when a sortable header is clicked|uses direction-aware null placement and deterministic identity tie-breaking|uses shared widths and left-aligns headers, filters, and values|keeps missing values last in either direction when configured|applies text, numeric, and select filters and clears an individual filter|combines exact-value and text search for optional text fields|supports equal, greater-than, less-than, and inclusive numeric-range filters|expands from a row click without treating selection as an expansion click|shows loading, empty, and error states without inventing rows)"
         ],
         "cwd": "C:\\Projects\\investiq\\frontend",
         "env": {},
@@ -99,10 +115,38 @@
         "packageManagerExecutable": "C:\\Program Files\\nodejs\\npm.cmd",
         "packageManagerVersion": "11.21.3",
         "cleanup": {
-          "RootProcessId": 7928,
+          "RootProcessId": 24068,
           "Completed": true,
-          "ProcessesObserved": 24,
+          "ProcessesObserved": 14,
           "ProcessesTerminated": 1,
+          "Failure": null
+        }
+      },
+      {
+        "source": "explore-empty-error-e2e",
+        "resolvedExecutable": "C:\\Program Files\\nodejs\\npm.cmd",
+        "args": [
+          "run",
+          "test:e2e",
+          "--",
+          "e2e/explore-scanner.spec.ts",
+          "--grep",
+          "Explore distinguishes a valid empty result from a failed published-row request"
+        ],
+        "cwd": "C:\\Projects\\investiq\\frontend",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32",
+        "nodeExecutable": "C:\\Program Files\\nodejs\\node.EXE",
+        "nodeVersion": "v26.15.0",
+        "packageManager": "npm",
+        "packageManagerExecutable": "C:\\Program Files\\nodejs\\npm.cmd",
+        "packageManagerVersion": "11.21.3",
+        "cleanup": {
+          "RootProcessId": 25864,
+          "Completed": true,
+          "ProcessesObserved": 29,
+          "ProcessesTerminated": 17,
           "Failure": null
         }
       },
@@ -128,7 +172,7 @@
         "packageManagerExecutable": "C:\\Program Files\\nodejs\\npm.cmd",
         "packageManagerVersion": "11.21.3",
         "cleanup": {
-          "RootProcessId": 8440,
+          "RootProcessId": 26012,
           "Completed": true,
           "ProcessesObserved": 11,
           "ProcessesTerminated": 8,

@@ -436,6 +436,11 @@
   background: rgb(201 162 39 / 18%);
 }
 
+.holdings-table tbody tr.expandable-row[data-selected='true'] > td,
+.holdings-table tbody tr.expandable-row[data-selected='true']:hover > td {
+  background: rgb(201 162 39 / 18%);
+}
+
 .column-options span,
 .no-column-options {
   overflow-wrap: anywhere;

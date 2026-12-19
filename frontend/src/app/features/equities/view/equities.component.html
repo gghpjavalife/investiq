@@ -10,12 +10,12 @@
     <label class="universe-control">
       <span>Choose which stocks to scan</span>
       <select [value]="universe()" (change)="selectUniverse($any($event.target).value)">
+        <option value="select">Select stocks to scan</option>
+        <option value="all">All listed stocks (NSE + BSE)</option>
+        <option value="nse">NSE-listed stocks</option>
+        <option value="bse">BSE-listed stocks</option>
         <option value="portfolio">Portfolio holdings</option>
-        <option value="all">All published equities</option>
-        <option value="nse">NSE</option>
-        <option value="bse">BSE</option>
-        <option value="individual">Select individual stocks</option>
-        <option value="select">Choose a universe...</option>
+        <option value="individual">Pick individual stocks</option>
       </select>
     </label>
     @if (universe() === 'portfolio' && activeInstrumentKeys().length === 0) {
@@ -59,7 +59,7 @@
       @if (catalog(); as snapshot) {
         <span>{{ snapshot.status }} · {{ snapshot.totalSymbols.toLocaleString() }} symbols</span>
         @if (snapshot.publishedAt) {
-          <span>Published {{ snapshot.publishedAt }}</span>
+          <span>Scanner snapshot: {{ formatPublishedAt(snapshot.publishedAt) }}</span>
         }
         @if (snapshot.message) {
           <span>{{ snapshot.message }}</span>
@@ -293,7 +293,7 @@
   } @else if (universe() === 'select') {
     <section class="empty-state" aria-live="polite">
       <h2>Choose a research universe</h2>
-      <p>Select Portfolio holdings, NSE, BSE, all published equities, or specific stocks.</p>
+      <p>Select Portfolio holdings, NSE, BSE, all listed stocks, or individual stocks.</p>
     </section>
   } @else if (activeInstrumentKeys().length === 0 && !snapshotLoading()) {
     <section class="empty-state" aria-live="polite">

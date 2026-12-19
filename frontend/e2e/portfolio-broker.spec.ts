@@ -10,6 +10,16 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
   page,
   browserRequestUrls
 }) => {
+  const syncRequests: string[] = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (
+      request.method() === 'POST'
+      && url.pathname === '/api/v1/brokers/UPSTOX/sync'
+    ) {
+      syncRequests.push(url.pathname);
+    }
+  });
   await routeApplicationApiToLocalBackend(page);
   await page.goto('/settings');
 
@@ -71,6 +81,16 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
   await expect(page.locator('.sync-status')).toContainText('Last synced');
   await expect(page.locator('.stale')).toHaveCount(0);
   await expect(page.locator('.holdings-table tbody')).toContainText('E2E');
+  const syncCountBeforeReload = syncRequests.length;
+  expect(syncCountBeforeReload).toBeGreaterThan(0);
+  await page.goto('/dashboard');
+  await page.getByRole('combobox', { name: 'Select a broker' }).selectOption({
+    label: 'Upstox'
+  });
+  await expect(page.locator('.connection-status[data-status="connected"]'))
+    .toContainText('Upstox connected');
+  await expect(page.locator('.holdings-table tbody')).toContainText('E2E');
+  await expect.poll(() => syncRequests.length).toBe(syncCountBeforeReload);
   await expect(page.locator('.exchange-badge')).toHaveText('NSE');
   await expect(page.locator('.holdings-table thead tr:first-child th')).toHaveCount(17);
   const tickerLayout = await page.locator('.ticker-cell .ticker-content').first()
@@ -163,8 +183,22 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
     'font-family',
     /Source Sans Pro/
   );
-  await expect(page.locator('.holdings-table tbody td.financial-cell').first())
-    .toHaveCSS('text-align', 'right');
+  const tableAlignment = await page.locator('.holdings-table').evaluate(table => ({
+    heading: table.querySelector('thead th.financial-column')
+      ? getComputedStyle(table.querySelector('thead th.financial-column')!).textAlign
+      : null,
+    filter: table.querySelector('thead .column-filter-row th.financial-column')
+      ? getComputedStyle(table.querySelector('thead .column-filter-row th.financial-column')!).textAlign
+      : null,
+    value: table.querySelector('tbody td.financial-cell')
+      ? getComputedStyle(table.querySelector('tbody td.financial-cell')!).textAlign
+      : null
+  }));
+  expect(tableAlignment).toEqual({
+    heading: 'left',
+    filter: 'left',
+    value: 'left'
+  });
   await expect(page.locator('.holdings-table tbody td[data-action]').first())
     .toHaveCSS('text-align', 'left');
   const tableHeaderTypography = await page.locator('.holdings-table thead th')
@@ -172,7 +206,7 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
       size: Number.parseFloat(getComputedStyle(header).fontSize),
       weight: Number.parseInt(getComputedStyle(header).fontWeight, 10)
     }));
-  expect(tableHeaderTypography.size).toBeGreaterThanOrEqual(12);
+  expect(tableHeaderTypography.size).toBeGreaterThanOrEqual(11);
   expect(tableHeaderTypography.weight).toBeLessThanOrEqual(700);
   await expect(page.locator(
     '.holdings-table tbody td[data-financial-sign="positive"]'
@@ -190,14 +224,17 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
   await expect(selectedHoldingRow).toHaveCount(1);
   await expect(selectedHoldingRow.locator('td').first())
     .toHaveCSS('background-color', 'rgba(201, 162, 39, 0.18)');
+  await page.getByRole('button', { name: 'Add to cart' }).click();
+  await expect(page.locator('.connected-note[role="status"]'))
+    .toContainText('1 holding added to Cart as research-only rows.');
 
   await page.getByRole('button', { name: 'Add filters' }).click();
   await expect(page.getByRole('dialog', { name: 'Choose columns' })).toBeVisible();
   await page.getByRole('button', { name: 'Cancel' }).click();
   const weightFilterSummary = page.locator('summary[aria-label="Filter WEIGHT %"]');
   await weightFilterSummary.click();
-  await page.getByLabel('Comparison for WEIGHT %').selectOption('equal');
-  await page.getByLabel('Equal to WEIGHT %').fill('100');
+  await page.getByLabel('Comparison for WEIGHT %').selectOption('greaterThan');
+  await page.getByLabel('Greater than WEIGHT %').fill('14');
   await expect(page.locator('.holdings-table tbody')).toContainText('E2E');
   await page.getByRole('button', { name: 'Clear filters' }).click();
   const tickerFilterSummary = page.locator('summary[aria-label="Filter TICKER"]');
@@ -225,7 +262,7 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
     .toBeVisible();
   await page.getByRole('tab', { name: /F&O/ }).click();
   await expect(page.getByText(
-    'No F&O positions are available from the connected broker adapter.'
+    'Options and futures are not separately classified by the connected broker yet.'
   )).toBeVisible();
   await page.getByRole('tab', { name: /Equities/ }).click();
   await expect(page.locator('.holdings-table tbody')).toContainText('E2E');

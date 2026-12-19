@@ -744,6 +744,22 @@ describe('DashboardComponent', () => {
     expect(page.textContent).not.toContain('Synthetic broker status.');
     expect(page.querySelectorAll('app-metric-card')).toHaveLength(4);
     expect(page.querySelectorAll('.metric-card-icon')).toHaveLength(4);
+    expect(Array.from(page.querySelectorAll('.metric-card-help')).map(icon => ({
+      text: icon.textContent?.trim(),
+      title: icon.getAttribute('title'),
+      tabindex: icon.getAttribute('tabindex')
+    }))).toEqual([
+      {
+        text: 'i',
+        title: 'Total cost basis across supported asset classes.',
+        tabindex: '0'
+      },
+      {
+        text: 'i',
+        title: 'Current asset value plus available broker cash.',
+        tabindex: '0'
+      }
+    ]);
     expect(page.textContent.match(/Not synced/g)).toHaveLength(2);
     expect(page.textContent).toContain('No equity holdings were returned by the connected broker.');
     expect(page.querySelector('.oauth-guidance')).toBeNull();
@@ -1494,6 +1510,12 @@ describe('DashboardComponent', () => {
     fixture.detectChanges();
     expect(page.textContent).toContain('FUND-A');
     expect(page.textContent).not.toContain('ABC');
+    const fundRow = Array.from(
+      page.querySelectorAll<HTMLTableRowElement>('.holdings-table tbody tr'),
+    ).find(row => row.textContent?.includes('FUND-A'));
+    expect(fundRow?.textContent).toContain('Not rated');
+    expect(fundRow?.textContent).not.toContain('NOT RATED');
+    expect(fundRow?.getAttribute('data-return-tint')).toBe('strong-gain');
     expect(page.querySelector('main.dashboard')?.getAttribute('data-presentation-state')).toBe('connected-holdings');
     const thesisButton = Array.from(page.querySelectorAll('button'))
       .find(button => button.textContent?.includes('Portfolio AI Thesis')) as HTMLButtonElement;
@@ -1504,6 +1526,49 @@ describe('DashboardComponent', () => {
     fixture.detectChanges();
     expect(page.textContent).toContain('Gemini is not configured in User Settings.');
     expect(page.querySelector('[role="dialog"]')).not.toBeNull();
+  });
+
+  it('renders saved technical indicators and strength in the Trading tab', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    loadHoldings([{
+      ...holding('TRADE-A'),
+      assetType: 'Trading',
+      positiveChecks: 15,
+      relativeVolume: 1.45,
+      enrichment: {
+        relativeVolume: 1.45,
+        details: {
+          features: {
+            rsi_14: 63.256
+          }
+        }
+      }
+    }]);
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    const tradingTab = Array.from(page.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+      .find(tab => tab.textContent?.includes('Trading'))!;
+    tradingTab.click();
+    fixture.detectChanges();
+
+    const row = Array.from(page.querySelectorAll<HTMLTableRowElement>('.holdings-table tbody tr'))
+      .find(candidate => candidate.textContent?.includes('TRADE-A'));
+    expect(row?.textContent).toContain('63.26');
+    expect(row?.textContent).toContain('1.45x');
+    expect(row?.textContent).toContain('15/22');
+    expect(row?.querySelector('.technical-score-meter')).not.toBeNull();
+    expect(row?.cells.item(9)?.getAttribute('data-financial-sign')).toBe('positive');
+    const rsiHolding = (rsi: number): CalculatedHolding => ({
+      ...holding('RSI'),
+      assetType: 'Trading',
+      enrichment: { details: { features: { rsi_14: rsi } } }
+    });
+    expect(fixture.componentInstance.financialSign(rsiHolding(75), 'rsi')).toBe('warning');
+    expect(fixture.componentInstance.financialSign(rsiHolding(76), 'rsi')).toBe('negative');
+    fixture.destroy();
   });
 
   it('uses the saved Gemini profile and session-caches a normalized response', async () => {
@@ -2030,6 +2095,31 @@ describe('DashboardComponent', () => {
       .toEqual(['neutral', 'neutral']);
   });
 
+  it('uses the Python Home Equities ticker order when action priorities tie', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    loadHoldings([
+      {
+        ...holding('ALPHA'),
+        action: 'BUY',
+        positiveChecks: 20
+      },
+      {
+        ...holding('ZULU'),
+        action: 'BUY',
+        positiveChecks: 5
+      }
+    ]);
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    expect(Array.from(page.querySelectorAll('.holdings-table tbody tr'))
+      .map(row => row.querySelector('.ticker-cell')?.textContent?.trim()))
+      .toEqual(['ZULU', 'ALPHA']);
+    fixture.destroy();
+  });
+
   it('renders verified Turso-style enrichment and keeps missing fields unavailable', () => {
     const fixture = TestBed.createComponent(DashboardComponent);
     fixture.detectChanges();
@@ -2177,6 +2267,136 @@ describe('DashboardComponent', () => {
     collapse.click();
     fixture.detectChanges();
     expect(page.querySelector('[role="region"][aria-label="Details for ABC"]')).toBeNull();
+  });
+
+  it('renders saved scanner and Stage 3 details with Python-equivalent formatting', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    loadHoldings([{
+      ...holding('ABC', 5),
+      averageCost: 120,
+      profitLoss: -50,
+      allocationPercentage: 2.5,
+      dailyChangePercentage: 1.25,
+      oneMonthChangePercentage: -2.5,
+      threeMonthChangePercentage: 7.5,
+      fno: true,
+      researchStatus: 'VERIFIED',
+      enrichment: {
+        details: {
+          features: {
+            last_price: 110,
+            atr_14: 5,
+            sma_20: 100,
+            rsi_14: 60,
+            squeeze_alert: false
+          },
+          fundamentals: {
+            values: {
+              piotroski_f_score: 8,
+              altman_z_score: 3.2,
+              roe: 12.5,
+              roce: 18.75,
+              promoter_pledge_pct: 0
+            }
+          },
+          stage3Enrichment: {
+            derivatives: {
+              pcr: 0.9,
+              max_pain: 105,
+              atm_iv: 18.2
+            },
+            news_and_consensus: {
+              analyst_consensus: 'Buy',
+              recent_headlines: [{ title: 'Saved headline' }, 'Second saved headline']
+            }
+          }
+        }
+      }
+    }]);
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    page.querySelector<HTMLButtonElement>(
+      'button[aria-label="Expand details for ABC"]'
+    )!.click();
+    fixture.detectChanges();
+
+    const detailPanel = page.querySelector('.holding-detail-panel')!;
+    expect(detailPanel.textContent).toContain('₹600.00');
+    expect(detailPanel.textContent).toContain('₹550.00');
+    expect(detailPanel.textContent).toContain('+2.50%');
+    expect(detailPanel.textContent).toContain('₹-50.00');
+    expect(detailPanel.textContent).toContain('-2.50%');
+    expect(detailPanel.textContent).toContain('₹100.00');
+
+    const technicalsTab = Array.from(
+      page.querySelectorAll<HTMLButtonElement>('.holding-detail-tabs [role="tab"]')
+    ).find(button => button.textContent?.trim() === 'Technicals & Gate')!;
+    technicalsTab.click();
+    fixture.detectChanges();
+    const smaValue = Array.from(page.querySelectorAll('.holding-detail-panel dt'))
+      .find(label => label.textContent?.trim() === 'SMA 20')
+      ?.nextElementSibling;
+    expect(smaValue?.textContent?.trim()).toBe('100.00 · Positive');
+    expect(smaValue?.classList.contains('positive')).toBe(true);
+
+    const fundamentalsTab = Array.from(
+      page.querySelectorAll<HTMLButtonElement>('.holding-detail-tabs [role="tab"]')
+    ).find(button => button.textContent?.trim() === 'Fundamentals')!;
+    fundamentalsTab.click();
+    fixture.detectChanges();
+    expect(page.textContent).toContain('Piotroski F-Score8');
+    expect(page.textContent).toContain('ROE12.5%');
+
+    const optionsTab = Array.from(
+      page.querySelectorAll<HTMLButtonElement>('.holding-detail-tabs [role="tab"]')
+    ).find(button => button.textContent?.trim() === 'Options & News')!;
+    optionsTab.click();
+    fixture.detectChanges();
+    expect(page.textContent).toContain('PCR0.9');
+    expect(page.textContent).toContain('Max Pain105');
+    expect(page.textContent).toContain('ATM IV18.2%');
+    expect(page.textContent).toContain('Analyst consensusBuy');
+    expect(page.textContent).toContain('Saved headline');
+    expect(page.textContent).toContain('Second saved headline');
+    fixture.destroy();
+  });
+
+  it('preserves Python field-specific grouping and em-dash missing values', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    const largeHolding: CalculatedHolding = {
+      ...holding('LARGE'),
+      quantity: 1234,
+      averageCost: 100,
+      marketPrice: 100,
+      marketValue: 123400,
+      profitLoss: 0,
+      returnPercentage: 0,
+      allocationPercentage: 0
+    };
+    const investedField = component
+      .holdingDetailFields('Position & Risk', largeHolding)
+      .find(field => field.label === 'Invested Value')!;
+    const quantityField = component
+      .holdingDetailFields('Position & Risk', largeHolding)
+      .find(field => field.label === 'Qty')!;
+
+    expect(component.formatHoldingDetailValue(largeHolding, investedField))
+      .toBe('₹123,400.00');
+    expect(component.formatHoldingDetailValue(largeHolding, quantityField)).toBe('1234');
+    expect(component.formatPortfolioValue(
+      { ...largeHolding, marketPrice: 123456.78 },
+      { key: 'marketPrice', label: 'Price', kind: 'currency' }
+    )).toBe('₹1,23,456.78');
+    expect(component.formatPortfolioValue(
+      { ...holding('MISSING'), dailyChangePercentage: null },
+      { key: 'dailyChange', label: 'Day change', kind: 'percent', signed: true }
+    )).toBe('—');
+    fixture.destroy();
   });
 
   it('displays verified research batch and update timestamp in holding details', () => {

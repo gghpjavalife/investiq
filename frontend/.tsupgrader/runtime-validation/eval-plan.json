@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-13T12:20:57+05:30",
+  "generatedAt": "2026-12-19T21:06:04+05:30",
   "generatedOnPlatform": "win32",
   "projectType": "webapp",
   "setup": [],
@@ -23,11 +23,31 @@
       "args": [
         "test",
         "--",
-        "--watch=false"
+        "--watch=false",
+        "--include=app/features/equities/view/equities.component.spec.ts",
+        "--include=app/features/dashboard/view/dashboard.component.spec.ts",
+        "--include=app/shared/gghp-data-table/gghp-data-table.component.spec.ts",
+        "--filter=(waits for a universe selection before loading published scanner rows|completes loading with an accurate empty state after an empty successful response|recalculates the same published universe after a valid JEV settings edit|filters published listings whose sector is missing without throwing|renders the five source-derived stages without automatically running AI|shows published Stage 3 records when selected without starting an enrichment or AI run|reloads saved Stage 3 data on selection and does not repeat completed lookups|counts mixed found, missing, and unavailable Stage 3 lookup outcomes|distinguishes an empty Stage 3 result from an unavailable lookup or request error|retries unavailable published Stage 3 rows through the existing snapshot action|counts cached Stage 3 data and displays its stale state and source timestamp|uses the Python Explore control and table labels and formats the snapshot time in IST|renders the five pipeline icons and Python-default editable JEV controls|rejects invalid history bars and recalculates the selected universe|updates each JEV rule toggle independently|routes the shared-table Refresh action to the published catalog loader|applies the source-equivalent quick-filter predicates|renders source-ordered columns and delegates sorting and filtering to the shared table|uses published feature values and GGHP-formatted non-AI scanner details|reflects edited JEV thresholds and enabled states in expanded screening details|formats available fundamental values and long details like Python GGHP|keeps selection while applying a searched optional scanner column|renders saved technical indicators and strength in the Trading tab|renders GGHP equity columns and filters, sorts, and paginates saved holdings|keeps every Home Equities column sortable and sorts financial values as numbers|uses the source-defined Home Equities filter choices and predicates|orders holdings by GGHP action priority and colors numeric P&L and returns by sign|uses the Python Home Equities ticker order when action priorities tie|renders verified Turso-style enrichment and keeps missing fields unavailable|renders GGHP action colors, exchange badges, F&O badges, and technical score meters|formats equity weights and signed P&L like the Python Home Equities table|renders exchange badges only when the holding contract provides an exchange|expands a holding into source-matched detail tabs without changing row selection|renders saved scanner and Stage 3 details with Python-equivalent formatting|preserves Python field-specific grouping and em-dash missing values|displays verified research batch and update timestamp in holding details|sorts raw numeric values and changes direction when a sortable header is clicked|uses direction-aware null placement and deterministic identity tie-breaking|uses shared widths and left-aligns headers, filters, and values|keeps missing values last in either direction when configured|applies text, numeric, and select filters and clears an individual filter|combines exact-value and text search for optional text fields|supports equal, greater-than, less-than, and inclusive numeric-range filters|expands from a row click without treating selection as an expansion click|shows loading, empty, and error states without inventing rows)"
       ],
       "verificationMethod": "test-results",
       "expected": "0",
       "timeoutSeconds": 300
+    },
+    {
+      "name": "explore-empty-error-e2e",
+      "kind": "process",
+      "command": "npm",
+      "args": [
+        "run",
+        "test:e2e",
+        "--",
+        "e2e/explore-scanner.spec.ts",
+        "--grep",
+        "Explore distinguishes a valid empty result from a failed published-row request"
+      ],
+      "verificationMethod": "test-results",
+      "expected": "0",
+      "timeoutSeconds": 60
     },
     {
       "name": "frontend-home-200",

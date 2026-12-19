@@ -576,14 +576,30 @@ class InvestiqBackendApplicationTests {
                 .contentType("application/json")
                 .content("""
                     {"holdings":[
-                      {"symbol":"AAA","quantity":10,"averageCost":100,"marketPrice":120}
+                      {
+                        "symbol":"AAA","quantity":10,"averageCost":100,"marketPrice":120,
+                        "enrichment":{
+                          "instrumentKey":"NSE_EQ|AAA",
+                          "researchStatus":"VERIFIED",
+                          "enrichmentJson":"{\\"derivatives\\":{\\"pcr\\":0.9}}",
+                          "details":{
+                            "features":{"atr_14":2.5},
+                            "fundamentals":{"values":{"roe":15.5}},
+                            "stage3Enrichment":{"derivatives":{"pcr":0.9}}
+                          }
+                        }
+                      }
                     ]}
                     """))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.success").value(true))
             .andExpect(jsonPath("$.data.grossExposure").value(1200))
             .andExpect(jsonPath("$.data.investedValue").value(1000))
-            .andExpect(jsonPath("$.data.holdings[0].symbol").value("AAA"));
+            .andExpect(jsonPath("$.data.holdings[0].symbol").value("AAA"))
+            .andExpect(jsonPath("$.data.holdings[0].enrichment.details.features.atr_14").value(2.5))
+            .andExpect(jsonPath("$.data.holdings[0].enrichment.details.fundamentals.values.roe").value(15.5))
+            .andExpect(jsonPath("$.data.holdings[0].enrichment.details.stage3Enrichment.derivatives.pcr")
+                .value(0.9));
     }
 
     @Test
