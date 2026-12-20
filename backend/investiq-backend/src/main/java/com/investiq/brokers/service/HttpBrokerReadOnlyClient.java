@@ -92,7 +92,7 @@ public class HttpBrokerReadOnlyClient implements BrokerReadOnlyClient {
                 case UPSTOX -> fetchUpstox(owner, accessToken);
                 case ZERODHA -> fetchZerodha(owner, accessToken);
                 case DHAN -> fetchDhan(owner, accessToken);
-                case ANGEL_ONE, CUSTOM -> throw new BrokerIntegrationUnavailableException();
+                case ANGEL_ONE -> throw new BrokerIntegrationUnavailableException();
             };
         } finally {
             java.util.Arrays.fill(token, '\0');

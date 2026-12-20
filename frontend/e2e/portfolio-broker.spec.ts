@@ -32,13 +32,14 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
     .locator('details.broker-expander')
     .filter({ hasText: 'Upstox credentials' });
   await upstoxConfiguration.locator('summary').click();
+  await upstoxConfiguration.getByRole('button', { name: 'Add credentials' }).click();
   await upstoxConfiguration.getByRole('textbox', { name: /API key/ })
     .fill('e2e-synthetic-client');
   await upstoxConfiguration.getByRole('textbox', { name: /API secret/ })
     .fill('e2e-synthetic-secret');
-  await upstoxConfiguration.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(upstoxConfiguration.locator('.summary-status'))
-    .toContainText('Configuration saved');
+  await upstoxConfiguration.getByRole('button', { name: 'Save configuration' }).click();
+  await expect(upstoxConfiguration.locator('.configuration-badge'))
+    .toContainText('Configured · Saved securely');
 
   await page.getByRole('button', { name: 'Save user settings' }).click();
   await page.getByRole('button', { name: 'OK' }).click();
@@ -49,7 +50,7 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
 
   const connectButton = page.getByRole('button', { name: /Connect with Upstox/ });
   await expect(connectButton).toBeEnabled();
-  await expect(page.getByText('Connect securely with Upstox.')).toBeVisible();
+  await expect(page.getByText('Connect securely with Upstox.')).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Connect with Upstox' }).click();
   await expect(page).toHaveURL(/127\.0\.0\.1:\d+\/authorize\?/);
@@ -62,13 +63,14 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
 
   await expect(page).toHaveURL(/\/dashboard\?broker=UPSTOX&brokerConnection=connected/);
   await expect(page.locator('.connection-status[data-status="connected"]'))
-    .toContainText('Upstox connected');
+    .toHaveText('Connected');
+  await expect(page.locator('.connected-broker-name')).toHaveText('Upstox');
   await expect(page.locator('.broker-connection-message')).toHaveCount(0);
   await expect(page.getByText('Broker authorization completed.', { exact: false }))
     .toHaveCount(0);
   await expect(page.getByRole('switch', { name: 'Auto' })).toBeChecked();
   await expect(page.locator('.metric-grid app-metric-card')).toHaveCount(4);
-  await expect(page.getByRole('tab')).toHaveCount(4);
+  await expect(page.getByRole('tab')).toHaveCount(5);
   await expect(page.getByRole('button', { name: 'Refresh' })).toBeEnabled();
   await page.getByRole('switch', { name: 'Auto' }).uncheck();
   await expect(page.getByRole('switch', { name: 'Auto' })).not.toBeChecked();
@@ -78,14 +80,25 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
     .toContainText('Synthetic E2E Account');
   await expect(page.locator('.broker-account-label'))
     .toContainText('Account ****ount');
-  await expect(page.locator('.sync-status')).toContainText('Last synced');
+  await expect(page.locator('.sync-status').filter({ hasText: 'Last synced' }))
+    .toContainText('Last synced');
+  const technicalDetails = page.locator('.refresh-diagnostics');
+  await expect(technicalDetails).toHaveCount(1);
+  await expect(technicalDetails.locator('summary')).toHaveText('Technical details');
+  await expect(technicalDetails).not.toHaveAttribute('open');
+  await technicalDetails.locator('summary').focus();
+  await page.keyboard.press('Enter');
+  await expect(technicalDetails).toHaveAttribute('open', '');
+  await page.keyboard.press('Enter');
+  await expect(technicalDetails).not.toHaveAttribute('open');
   await expect(page.locator('.stale')).toHaveCount(0);
   await expect(page.locator('.holdings-table tbody')).toContainText('E2E');
   const syncCountBeforeReload = syncRequests.length;
   expect(syncCountBeforeReload).toBeGreaterThan(0);
   await page.goto('/dashboard');
   await expect(page.locator('.connection-status[data-status="connected"]'))
-    .toContainText('Upstox connected');
+    .toHaveText('Connected');
+  await expect(page.locator('.connected-broker-name')).toHaveText('Upstox');
   await expect(page.locator('.holdings-table tbody')).toContainText('E2E');
   await expect.poll(() => syncRequests.length).toBe(syncCountBeforeReload);
   const navLayout = await page.locator('.primary-navigation a').first()
@@ -102,7 +115,7 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
   expect(navLayout.display).toMatch(/flex/);
   expect(navLayout.inline).toBe(true);
   expect(navLayout.aligned).toBe(true);
-  const settingsLayout = await page.getByRole('link', { name: 'User settings' })
+  const settingsLayout = await page.getByRole('link', { name: 'User Settings' })
     .evaluate(anchor => {
       const icon = anchor.querySelector('svg')?.getBoundingClientRect();
       const label = anchor.querySelector('.mdc-button__label > span')?.getBoundingClientRect();
@@ -133,36 +146,43 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
     '.holdings-table tbody tr:not(.holding-details-row)'
   ).first().evaluate(row => row.getBoundingClientRect().height);
   expect(equityRowHeight).toBeLessThanOrEqual(48);
-  await expect(page.getByRole('button', { name: 'Portfolio AI Thesis' })).toBeEnabled();
-  const thesisButton = page.getByRole('button', { name: 'Portfolio AI Thesis' });
-  await expect(thesisButton.locator('.mdc-button__label'))
+  await expect(page.getByRole('tab', { name: 'AI Thesis' })).toBeEnabled();
+  const thesisTab = page.getByRole('tab', { name: 'AI Thesis' });
+  await expect(thesisTab.locator('.mdc-button__label'))
     .toHaveCSS('font-family', /Source Sans Pro/);
-  const expectThesisButtonAlignment = async () => {
-    const placement = await thesisButton.evaluate(button => {
-      const section = button.closest('.portfolio-thesis');
-      if (!(section instanceof HTMLElement)) {
-        throw new Error('Portfolio AI Thesis section was not found.');
+  const expectThesisTabAlignment = async () => {
+    const placement = await thesisTab.evaluate(button => {
+      const tabs = button.closest('.holdings-tabs');
+      const firstTab = tabs?.querySelector('.holdings-tab-list button');
+      if (!(tabs instanceof HTMLElement) || !(firstTab instanceof HTMLElement)) {
+        throw new Error('Portfolio tabs were not found.');
       }
       const buttonBounds = button.getBoundingClientRect();
-      const sectionBounds = section.getBoundingClientRect();
+      const tabsBounds = tabs.getBoundingClientRect();
+      const firstTabBounds = firstTab.getBoundingClientRect();
       return {
         buttonWidth: buttonBounds.width,
-        sectionWidth: sectionBounds.width,
-        rightGap: Math.abs(sectionBounds.right - buttonBounds.right)
+        firstTabWidth: firstTabBounds.width,
+        tabsWidth: tabsBounds.width,
+        viewportWidth: window.innerWidth
       };
     });
-    expect(placement.buttonWidth).toBe(placement.sectionWidth);
-    expect(placement.rightGap).toBeLessThanOrEqual(1);
+    expect(placement.buttonWidth).toBeGreaterThan(0);
+    expect(placement.buttonWidth).toBeLessThanOrEqual(placement.tabsWidth);
+    if (placement.viewportWidth > 640) {
+      expect(Math.abs(placement.buttonWidth - placement.firstTabWidth))
+        .toBeLessThanOrEqual(1);
+    }
   };
   await page.setViewportSize({ width: 1440, height: 900 });
-  await expectThesisButtonAlignment();
+  await expectThesisTabAlignment();
   const desktopPageWidth = await page.evaluate(() => ({
     documentWidth: document.documentElement.scrollWidth,
     viewportWidth: window.innerWidth
   }));
   expect(desktopPageWidth.documentWidth).toBeLessThanOrEqual(desktopPageWidth.viewportWidth);
   await page.setViewportSize({ width: 390, height: 844 });
-  await expectThesisButtonAlignment();
+  await expectThesisTabAlignment();
   const brokerControls = await page.locator('.broker-status-grid').evaluate(element => ({
     display: getComputedStyle(element).display,
     flexWrap: getComputedStyle(element).flexWrap,
@@ -182,16 +202,48 @@ test('configures a consented broker, completes mocked OAuth, then refreshes read
   });
   expect(mobileTableLayout.documentWidth).toBeLessThanOrEqual(mobileTableLayout.viewportWidth);
   expect(mobileTableLayout.tableScrollWidth).toBeGreaterThan(mobileTableLayout.tableWidth);
-  if (process.env.INVESTIQ_CAPTURE_PORTFOLIO_SCREENSHOT === '1') {
+  const screenshotPhase = process.env.INVESTIQ_CAPTURE_PORTFOLIO_SCREENSHOT;
+  if (screenshotPhase) {
+    const logViewportMeasurements = async (viewport: 'desktop' | 'mobile') => {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      const measurements = await page.evaluate(() => {
+        const height = (selector: string) => {
+          const element = document.querySelector(selector);
+          return element ? Math.round(element.getBoundingClientRect().height) : null;
+        };
+        const top = (selector: string) => {
+          const element = document.querySelector(selector);
+          return element
+            ? Math.round(element.getBoundingClientRect().top + window.scrollY)
+            : null;
+        };
+        return {
+          headerHeight: height('.app-header'),
+          navigationHeight: height('.primary-navigation'),
+          tableTop: top('.holdings-table'),
+          viewportWidth: window.innerWidth,
+          documentWidth: document.documentElement.scrollWidth
+        };
+      });
+      console.log(
+        `PORTFOLIO_UI_MEASUREMENT ${screenshotPhase} ${viewport}: ${JSON.stringify(measurements)}`
+      );
+      return measurements;
+    };
+
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.locator('app-gghp-data-table').scrollIntoViewIfNeeded();
+    const desktopMeasurements = await logViewportMeasurements('desktop');
+    expect(desktopMeasurements.headerHeight).toBeLessThanOrEqual(100);
+    expect(desktopMeasurements.tableTop).toBeLessThanOrEqual(536);
     await page.screenshot({
-      path: 'test-results/playwright/portfolio-connected-1440x900.png'
+      path: `test-results/playwright/portfolio-${screenshotPhase}-1440x900.png`,
+      fullPage: true
     });
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.locator('app-gghp-data-table').scrollIntoViewIfNeeded();
+    await logViewportMeasurements('mobile');
     await page.screenshot({
-      path: 'test-results/playwright/portfolio-connected-390x844.png'
+      path: `test-results/playwright/portfolio-${screenshotPhase}-390x844.png`,
+      fullPage: true
     });
   }
   await expect(page.getByRole('button', {
@@ -338,17 +390,19 @@ test('shows missing broker fields inline without exposing values to persistent b
     label: 'Zerodha'
   });
   const settingsLink = page.getByRole('link', {
-    name: 'User settings',
+    name: 'User Settings',
     exact: true
   });
-  await expect(settingsLink).toHaveCSS('color', 'rgb(242, 201, 76)');
-  await expect(settingsLink).toHaveCSS(
-    'border-top-color',
-    'rgba(192, 148, 62, 0.72)'
-  );
+  await expect(settingsLink).toHaveCSS('display', /flex/);
+  await expect(settingsLink).toHaveAttribute('href', '/settings');
   const setup = page.locator('.broker-credential-setup');
   await expect(setup).toBeVisible();
   await expect(setup.locator('input')).toHaveCount(2);
+  await expect(setup.locator('.credential-security-help')).not.toHaveAttribute('open');
+  const credentialColumns = await setup.locator('form').evaluate(form =>
+    getComputedStyle(form).gridTemplateColumns.split(' ').length
+  );
+  expect(credentialColumns).toBe(2);
   const apiKeyInput = setup.locator('#portfolio-zerodha-api_key');
   const apiSecretInput = setup.locator('#portfolio-zerodha-api_secret');
   await expect(apiKeyInput).toHaveAttribute('type', 'password');
@@ -356,7 +410,7 @@ test('shows missing broker fields inline without exposing values to persistent b
   await expect(page.getByRole('button', { name: 'Save in encrypted vault' }))
     .toBeDisabled();
   await expect(page.getByRole('button', { name: 'Connect with Zerodha' }))
-    .toBeDisabled();
+    .toHaveCount(0);
 
   await apiKeyInput.fill('SYNTHETIC-E2E-ZERODHA-KEY');
   await apiSecretInput.fill('SYNTHETIC-E2E-ZERODHA-SECRET');

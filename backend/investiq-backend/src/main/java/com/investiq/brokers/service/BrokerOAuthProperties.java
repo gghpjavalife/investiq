@@ -46,7 +46,7 @@ public class BrokerOAuthProperties {
             case UPSTOX -> upstox.getRedirectUri();
             case ZERODHA -> zerodha.getRedirectUri();
             case DHAN -> dhan.getRedirectUri();
-            case ANGEL_ONE, CUSTOM -> throw new IllegalStateException(
+            case ANGEL_ONE -> throw new IllegalStateException(
                 "Non-callback broker passed callback applicability check."
             );
         };

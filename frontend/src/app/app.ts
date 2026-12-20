@@ -45,7 +45,8 @@ export class App {
     { label: 'Portfolio', path: '/dashboard', icon: 'home' },
     { label: 'Positions', path: '/positions', icon: 'swap' },
     { label: 'Explore', path: '/equities', icon: 'explore' },
-    { label: 'Cart', path: '/watchlists-cart', icon: 'cart' }
+    { label: 'Cart', path: '/watchlists-cart', icon: 'cart' },
+    { label: 'User Settings', path: '/settings', icon: 'settings' }
   ];
   protected readonly exploreNavigationLinks = [
     { label: 'Equities', path: '/equities', icon: 'chart' },

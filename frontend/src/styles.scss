@@ -58,8 +58,8 @@ app-dashboard .mat-mdc-button-base {
 }
 
 app-dashboard .portfolio-metric mat-card {
-  min-height: 6rem;
-  padding: 1rem;
+  min-height: 5rem;
+  padding: 0.55rem 0.75rem;
   border: 2px solid var(--gghp-gold);
   border-top-width: 3px;
   background: linear-gradient(180deg, var(--gghp-gold-soft), transparent 60%);
@@ -69,10 +69,10 @@ app-dashboard .portfolio-metric mat-card {
 app-dashboard .portfolio-metric mat-card-title {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  margin-bottom: 0.35rem;
+  gap: 0.4rem;
+  margin-bottom: 0.2rem;
   color: #b5bfce;
-  font-size: 0.875rem;
+  font-size: 0.8rem;
   font-family: inherit;
   line-height: 1.35;
 }
@@ -85,10 +85,14 @@ app-dashboard .metric-card-icon {
 }
 
 app-dashboard .portfolio-metric mat-card-content {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem;
   color: #f2c94c;
-  font-size: 1.5rem;
+  font-size: 1.3rem;
   font-weight: 650;
-  line-height: 1.25;
+  line-height: 1.2;
   white-space: nowrap;
 }
 
@@ -99,10 +103,29 @@ app-dashboard .portfolio-metric mat-card-content {
 }
 
 app-dashboard .portfolio-thesis > button {
-  width: 100%;
+  width: auto;
+  min-height: 2.25rem;
+  padding: 0 0.8rem;
+  border-radius: 0.55rem;
   font-family: inherit;
-  font-size: 0.875rem;
+  font-size: 0.82rem;
   font-weight: 600;
+}
+
+@media (max-width: 640px) {
+  app-dashboard .portfolio-metric mat-card {
+    min-height: 4.65rem;
+    padding: 0.5rem 0.6rem;
+  }
+
+  app-dashboard .portfolio-metric mat-card-title {
+    gap: 0.3rem;
+    font-size: 0.74rem;
+  }
+
+  app-dashboard .portfolio-metric mat-card-content {
+    font-size: 1.12rem;
+  }
 }
 
 app-dashboard .mat-mdc-button-base .mdc-button__label {
@@ -137,6 +160,58 @@ app-dashboard .broker-status-grid > button:disabled {
   opacity: 0.45;
 }
 
+app-dashboard .broker-state {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 34rem;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.55rem;
+}
+
+app-dashboard .broker-status-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 0.45rem;
+}
+
+app-dashboard .broker-status-grid > label,
+app-dashboard .broker-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: #b5bfce;
+  font-size: 0.8rem;
+}
+
+app-dashboard .broker-status-line {
+  flex: 1 1 23rem;
+}
+
+app-dashboard .connected-broker-name {
+  color: #e6eaf2;
+  font-size: 0.82rem;
+}
+
+app-dashboard .broker-account-label {
+  color: #cbd5e1;
+  font-size: 0.78rem;
+}
+
+app-dashboard .sync-status {
+  margin: 0;
+  font-size: 0.7rem;
+}
+
+app-dashboard .broker-status-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.2rem 0.75rem;
+  margin-top: 0.15rem;
+}
+
 app-dashboard .broker-control-icon {
   width: 1rem;
   height: 1rem;
@@ -144,7 +219,8 @@ app-dashboard .broker-control-icon {
   fill: currentColor;
 }
 
-app-dashboard .broker-refresh-button .mdc-button__label {
+app-dashboard .broker-refresh-button .mdc-button__label,
+app-dashboard .broker-disconnect-button .mdc-button__label {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
@@ -152,13 +228,178 @@ app-dashboard .broker-refresh-button .mdc-button__label {
 }
 
 app-dashboard .broker-status-grid > .broker-disconnect-button {
-  width: 2.5rem;
-  padding: 0.35rem;
+  width: auto;
+  padding: 0.35rem 0.55rem;
 }
 
 app-dashboard .broker-status-grid > .broker-disconnect-button .broker-control-icon {
-  width: 1.2rem;
-  height: 1.2rem;
+  width: 1rem;
+  height: 1rem;
+}
+
+app-dashboard .credential-visibility-toggle {
+  min-width: 3.2rem;
+  border: 1px solid rgb(201 162 39 / 38%);
+  border-radius: 0.45rem;
+  background: #141c2b;
+  color: #f2c94c;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.78rem;
+}
+
+app-dashboard .credential-visibility-toggle:focus-visible,
+app-dashboard .credential-security-help summary:focus-visible,
+app-dashboard .refresh-diagnostics summary:focus-visible {
+  outline: 2px solid #e6b800;
+  outline-offset: 2px;
+}
+
+app-dashboard .broker-credential-setup {
+  display: grid;
+  width: min(100%, 42rem);
+  flex: 1 0 100%;
+  gap: 0.45rem;
+  padding: 0.65rem;
+  border: 1px solid rgb(201 162 39 / 30%);
+  border-radius: 0.6rem;
+  background: rgb(255 255 255 / 2%);
+}
+
+app-dashboard .broker-credential-setup h2 {
+  margin: 0;
+  color: #f2c94c;
+  font-size: 0.88rem;
+}
+
+app-dashboard .broker-credential-setup > a {
+  width: fit-content;
+  color: #f2c94c;
+  font-size: 0.76rem;
+}
+
+app-dashboard .broker-credential-setup form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 0.55rem;
+}
+
+app-dashboard .broker-credential-setup form > button {
+  grid-column: 1 / -1;
+  justify-self: start;
+  min-height: 2.2rem;
+}
+
+app-dashboard .credential-security-help {
+  color: #b5bfce;
+  font-size: 0.74rem;
+}
+
+app-dashboard .credential-security-help summary,
+app-dashboard .refresh-diagnostics summary {
+  width: fit-content;
+  color: #cbd5e1;
+  cursor: pointer;
+}
+
+app-dashboard .credential-security-help p {
+  margin: 0.3rem 0 0;
+  line-height: 1.4;
+}
+
+app-dashboard .credential-vault-status {
+  margin: 0;
+  color: #b5bfce;
+  font-size: 0.72rem;
+}
+
+app-dashboard .connection-status[data-status="not_configured"],
+app-dashboard .connection-status[data-status-label="not-configured"] {
+  border-color: rgb(245 158 11 / 65%);
+  background: rgb(245 158 11 / 10%);
+  color: #fcd34d;
+}
+
+app-dashboard .connection-status[data-status-label="authorization-required"] {
+  border-color: rgb(96 165 250 / 65%);
+  background: rgb(96 165 250 / 10%);
+  color: #bfdbfe;
+}
+
+app-dashboard .connection-status[data-status-label="sign-in-unavailable"] {
+  border-color: rgb(148 163 184 / 65%);
+  background: rgb(148 163 184 / 10%);
+  color: #cbd5e1;
+}
+
+app-dashboard .credential-status[data-status="not_configured"] {
+  border-color: rgb(245 158 11 / 65%);
+  background: rgb(245 158 11 / 9%);
+  color: #fcd34d;
+}
+
+app-dashboard .credential-status[data-status-label="authorization-required"] {
+  border-color: rgb(96 165 250 / 65%);
+  background: rgb(96 165 250 / 8%);
+  color: #bfdbfe;
+}
+
+app-dashboard .credential-status[data-status-label="sign-in-unavailable"] {
+  border-color: rgb(148 163 184 / 65%);
+  background: rgb(148 163 184 / 8%);
+  color: #cbd5e1;
+}
+
+app-dashboard .refresh-diagnostics summary {
+  font-size: inherit;
+}
+
+app-dashboard .refresh-diagnostics > p {
+  margin: 0.2rem 0;
+  line-height: 1.4;
+}
+
+app-dashboard .feed-diagnostic[data-status="success"] {
+  color: #86efac;
+}
+
+app-dashboard .feed-diagnostic[data-status="unsupported"],
+app-dashboard .refresh-diagnostics [data-status="unavailable"] {
+  color: #cbd5e1;
+}
+
+app-dashboard .refresh-diagnostics [data-status="error"] {
+  color: #fca5a5;
+}
+
+app-dashboard .refresh-status {
+  margin: 0.25rem 0 0;
+  padding: 0.38rem 0.6rem;
+  border: 1px solid rgb(96 165 250 / 48%);
+  border-radius: 0.45rem;
+  background: rgb(96 165 250 / 8%);
+  color: #bfdbfe;
+  font-size: 0.76rem;
+  line-height: 1.4;
+}
+
+app-dashboard .refresh-status[data-status="error"] {
+  border-color: rgb(248 113 113 / 62%);
+  background: rgb(248 113 113 / 9%);
+  color: #fecaca;
+}
+
+app-dashboard .refresh-status[data-status="stale"] {
+  border-color: rgb(245 158 11 / 62%);
+  background: rgb(245 158 11 / 9%);
+  color: #fed7aa;
+}
+
+app-dashboard .refresh-status[data-status="unavailable"] {
+  border-color: rgb(148 163 184 / 62%);
+  background: rgb(148 163 184 / 8%);
+  color: #cbd5e1;
 }
 
 app-dashboard .holdings-table-card {
@@ -834,7 +1075,7 @@ app-dashboard .credential-visibility-toggle:focus-visible {
   gap: 0.6rem 0.9rem;
   padding: 0.7rem 0.9rem;
   border-bottom: 1px solid rgb(201 162 39 / 32%);
-  background: rgb(201 162 39 / 10%);
+  background: #0b1220;
 }
 
 .gghp-data-table .table-toolbar-actions {
@@ -850,6 +1091,7 @@ app-dashboard .credential-visibility-toggle:focus-visible {
   table-layout: auto;
   border-collapse: separate;
   border-spacing: 0;
+  background: #0b1220;
   font-family: inherit;
   font-size: 0.875rem;
   line-height: 1.45;
@@ -868,8 +1110,8 @@ app-dashboard .credential-visibility-toggle:focus-visible {
 
 .gghp-data-table .holdings-table th,
 .gghp-data-table .holdings-table td {
-  padding: 0.55rem 0.8rem;
-  border-bottom: 1px solid rgb(201 162 39 / 18%);
+  padding: 0.4rem 0.65rem;
+  border-bottom: 1px solid rgb(181 191 206 / 14%);
   vertical-align: middle;
 }
 
@@ -888,32 +1130,93 @@ app-dashboard .credential-visibility-toggle:focus-visible {
   text-transform: uppercase;
 }
 
+.gghp-data-table .holdings-table thead tr:first-child th:first-child {
+  border-top-left-radius: 10px;
+}
+
+.gghp-data-table .holdings-table thead tr:first-child th:last-child {
+  border-top-right-radius: 10px;
+}
+
 .gghp-data-table .column-filter-row th {
-  padding: 0.4rem 0.8rem;
+  box-sizing: border-box;
+  height: 48px;
+  padding: 0 0.65rem;
   border-bottom: 2px solid var(--gghp-gold, #c9a227);
-  background: rgb(201 162 39 / 8%);
-}
-
-.gghp-data-table .column-filter-details {
-  display: block;
-  width: 100%;
-  min-width: 0;
-}
-
-.gghp-data-table .column-filter-details > summary {
-  width: 100%;
-  text-align: left;
-}
-
-.gghp-data-table .column-filter {
-  width: 100%;
-  min-width: 0;
-  justify-content: flex-start;
+  background: #0b1220;
 }
 
 .gghp-data-table .column-filter input,
 .gghp-data-table .column-filter select {
   text-align: left;
+}
+
+.gghp-data-table .column-filter-popover {
+  position: fixed;
+  z-index: 1000;
+  box-sizing: border-box;
+  width: min(20rem, calc(100vw - 1rem));
+  max-height: min(18rem, calc(100vh - 1rem));
+  padding: 0.65rem;
+  overflow: auto;
+  border: 1px solid var(--gghp-gold, #c9a227);
+  border-radius: 8px;
+  background: #0b1220;
+  box-shadow: 0 10px 24px rgb(0 0 0 / 42%);
+}
+
+.gghp-data-table .column-filter-popover-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.55rem;
+  color: #b5bfce;
+  font-size: 0.82rem;
+}
+
+.gghp-data-table .filter-popover-close {
+  min-width: 1.8rem;
+  min-height: 1.8rem;
+  padding: 0;
+  border: 1px solid rgb(201 162 39 / 38%);
+  border-radius: 5px;
+  background: transparent;
+  color: #b5bfce;
+  cursor: pointer;
+  font: inherit;
+}
+
+.gghp-data-table .column-filter {
+  display: grid;
+  min-width: 0;
+  gap: 0.45rem;
+}
+
+.gghp-data-table .column-filter input,
+.gghp-data-table .column-filter select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 2rem;
+  padding: 0.3rem 0.45rem;
+  border: 1px solid rgb(201 162 39 / 38%);
+  border-radius: 6px;
+  background: #101827;
+  color: #e5e7eb;
+  font: inherit;
+  font-size: 0.82rem;
+}
+
+.gghp-data-table .numeric-filter-range {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.45rem;
+}
+
+.gghp-data-table .column-filter select option {
+  background: #101827;
+  color: #e5e7eb;
 }
 
 .gghp-data-table .selection-cell {
@@ -943,7 +1246,7 @@ app-dashboard .credential-visibility-toggle:focus-visible {
   white-space: nowrap;
 }
 
-.gghp-data-table .holdings-table th button {
+.gghp-data-table .holdings-table th button.sort-button {
   display: inline-flex;
   width: 100%;
   min-height: 1.75rem;
@@ -951,6 +1254,7 @@ app-dashboard .credential-visibility-toggle:focus-visible {
   justify-content: flex-start;
   padding: 0;
   color: var(--gghp-gold-bright, #f2c94c);
+  cursor: pointer;
   font: inherit;
   font-size: 0.75rem;
   letter-spacing: 0.08em;
@@ -958,29 +1262,36 @@ app-dashboard .credential-visibility-toggle:focus-visible {
   white-space: nowrap;
 }
 
-.gghp-data-table .column-filter-details > summary {
-  width: fit-content;
-  color: var(--gghp-neutral, #b5bfce);
+.gghp-data-table .holdings-table th button.column-filter-trigger {
+  display: inline-flex;
+  width: auto;
+  min-height: 2rem;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #929cad;
   cursor: pointer;
+  font: inherit;
   font-size: 0.78rem;
-  list-style: none;
+  font-weight: 600;
+  letter-spacing: normal;
+  text-align: left;
+  text-transform: none;
+  white-space: nowrap;
 }
 
-.gghp-data-table .column-filter-details > summary::-webkit-details-marker {
-  display: none;
+.gghp-data-table .holdings-table th button.column-filter-trigger:hover {
+  color: #cbd5e1;
 }
 
-.gghp-data-table .column-filter-details > summary::after {
-  content: ' ▾';
-  color: var(--gghp-gold-bright, #f2c94c);
-}
-
-.gghp-data-table .column-filter-details[open] > summary::after {
-  content: ' ▴';
+.gghp-data-table .holdings-table th button.column-filter-trigger:focus-visible {
+  outline: 2px solid var(--gghp-gold-bright, #e6b800);
+  outline-offset: 2px;
 }
 
 .gghp-data-table .holdings-table tbody tr:not(.holding-details-row):hover > td {
-  background: rgb(201 162 39 / 12%);
+  background: rgb(201 162 39 / 4%);
 }
 
 .gghp-data-table .holdings-table tbody tr[data-selected='true'] > td,

@@ -3,41 +3,50 @@
   display: flex;
   align-items: center;
   gap: 0.3rem;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  scrollbar-width: thin;
-  touch-action: pan-x;
 }
 
 .primary-navigation {
-  flex-wrap: nowrap;
-  margin-bottom: 0.55rem;
-  padding: 5px;
+  flex-wrap: wrap;
+  overflow: visible;
+  min-height: 44px;
+  margin-bottom: 0.45rem;
+  padding: 3px;
   border: 1px solid rgb(192 148 62 / 52%);
-  border-radius: 14px;
+  border-radius: 10px;
   background: linear-gradient(180deg, rgb(27 35 49 / 96%), rgb(13 19 29 / 96%));
   box-shadow: 0 8px 24px rgb(0 0 0 / 22%);
+}
+
+.explore-navigation {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  overflow: visible;
 }
 
 .primary-navigation a.mat-mdc-button-base,
 .explore-navigation a.mat-mdc-button-base {
   display: inline-flex;
   flex-direction: row;
-  min-height: 40px;
-  flex: 0 0 auto;
+  min-height: 36px;
+  flex: 1 1 8rem;
   align-items: center;
   justify-content: center;
-  gap: 0.4rem;
+  gap: 0.35rem;
   margin: 0;
-  padding: 0 0.75rem;
+  padding: 0 0.6rem;
   border: 1px solid rgb(255 255 255 / 3.5%);
   border-radius: 9px;
   color: #e6eaf2;
   font-family: inherit;
-  font-size: 0.96rem;
+  font-size: 0.9rem;
   font-weight: 600;
   text-decoration: none;
   transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.explore-navigation a.mat-mdc-button-base {
+  width: 100%;
+  min-width: 0;
 }
 
 .primary-navigation a svg,
@@ -69,16 +78,15 @@
 }
 
 .explore-navigation {
-  flex-wrap: nowrap;
-  margin-bottom: 0.65rem;
-  padding: 5px;
+  margin-bottom: 0.5rem;
+  padding: 3px;
   border: 1px solid rgb(192 148 62 / 28%);
   border-radius: 12px;
   background: rgb(15 21 32 / 72%);
 }
 
 .explore-navigation a {
-  min-height: 38px;
+  min-height: 34px;
   border-color: transparent;
   border-radius: 8px;
   font-size: 0.92rem;
@@ -93,7 +101,7 @@
 
 .workspace-panel {
   min-width: 0;
-  padding: 1.2rem;
+  padding: 0.85rem;
   border: 1.5px solid #c9a227;
   border-radius: 14px;
   background: linear-gradient(180deg, rgb(16 24 39 / 96%), rgb(11 18 32 / 98%));
@@ -120,8 +128,8 @@
   flex-wrap: wrap;
   justify-content: space-between;
   gap: 0.6rem 1rem;
-  margin-top: 1.4rem;
-  padding-top: 0.75rem;
+  margin-top: 0.8rem;
+  padding-top: 0.55rem;
   border-top: 1px solid rgb(201 162 39 / 32%);
   color: #b5bfce;
   font-size: 0.78rem;
@@ -136,46 +144,7 @@
 
 @media (max-width: 640px) {
   .app-shell {
-    padding: 3.5rem 0.75rem 1.5rem;
-  }
-
-  .app-header {
-    padding: 0.9rem;
-  }
-
-  .header-top {
-    align-items: flex-start;
-  }
-
-  .brand-lockup {
-    gap: 0.65rem;
-  }
-
-  .brand-badge {
-    width: 2.7rem;
-    height: 2.7rem;
-    border-radius: 12px;
-  }
-
-  .brand-copy h1 {
-    font-size: 1.55rem;
-  }
-
-  .brand-expansion {
-    font-size: 0.8rem;
-  }
-
-  .brand-tagline {
-    font-size: 0.72rem;
-  }
-
-  .live-badge {
-    padding: 0.28rem 0.45rem;
-    font-size: 0.6rem;
-  }
-
-  .header-actions {
-    justify-content: flex-start;
+    padding: 0.85rem 0.65rem 1.25rem;
   }
 
   .primary-navigation,
@@ -183,8 +152,24 @@
     justify-content: flex-start;
   }
 
+  .primary-navigation a.mat-mdc-button-base {
+    font-size: 0.78rem;
+    gap: 0.25rem;
+    padding: 0 0.4rem;
+  }
+
+  .explore-navigation {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .explore-navigation a.mat-mdc-button-base {
+    font-size: 0.78rem;
+    gap: 0.25rem;
+    padding: 0 0.35rem;
+  }
+
   .workspace-panel {
-    padding: 0.8rem;
+    padding: 0.65rem;
   }
 
   .app-footer {

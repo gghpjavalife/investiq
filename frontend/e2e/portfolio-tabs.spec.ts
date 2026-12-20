@@ -281,7 +281,8 @@ async function installApiFixtures(
 
 async function seedPortfolioSnapshot(
   page: import('@playwright/test').Page,
-  holdings: FixtureHolding[]
+  holdings: FixtureHolding[],
+  broker: 'UPSTOX' | 'ZERODHA' = 'UPSTOX'
 ) {
   const calculatedHoldings = portfolio(holdings).holdings;
   await page.evaluate(async items => {
@@ -308,13 +309,13 @@ async function seedPortfolioSnapshot(
     const fetchedAt = new Date().toISOString();
     const nextAutoRefreshAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
     const accountIdentity = {
-      displayName: 'Synthetic portfolio tabs fixture',
-      identifier: 'portfolio-tabs-fixture'
+      displayName: `Synthetic ${broker} portfolio fixture`,
+      identifier: `${broker.toLowerCase()}-portfolio-tabs-fixture`
     };
     const feedDiagnostics = {};
-    const snapshotKey = 'broker-sync:UPSTOX:portfolio-tabs-fixture';
+    const snapshotKey = `broker-sync:${broker}:${encodeURIComponent(accountIdentity.identifier)}`;
     const snapshot = {
-      broker: 'UPSTOX',
+      broker,
       availableCash: 0,
       holdings: snapshotPortfolio,
       positions: { ...snapshotPortfolio, holdings: [] },
@@ -331,7 +332,7 @@ async function seedPortfolioSnapshot(
     transaction.objectStore('portfolio').put(snapshot, snapshotKey);
     transaction.objectStore('portfolio').put({
       metadata: {
-        broker: 'UPSTOX',
+        broker,
         accountIdentity,
         fetchedAt,
         attemptedAt: fetchedAt,
@@ -340,7 +341,7 @@ async function seedPortfolioSnapshot(
         feedDiagnostics
       },
       snapshotKey
-    }, 'broker-sync-metadata:UPSTOX');
+    }, `broker-sync-metadata:${broker}`);
     await new Promise<void>((resolve, reject) => {
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error);
@@ -364,6 +365,203 @@ async function openSavedPortfolio(
   await expect(page.locator('.connection-status[data-status="connected"]')).toBeVisible();
   return api.syncRequests;
 }
+
+async function installDisconnectFixtures(page: import('@playwright/test').Page) {
+  const syncRequests: string[] = [];
+  let brokersVisible = false;
+  let upstoxConnected = true;
+  const disconnectRequests: string[] = [];
+  await page.route('**/api/v1/**', async route => {
+    const request = route.request();
+    const { pathname } = new URL(request.url());
+    if (pathname === '/api/v1/auth/session') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            authenticated: true,
+            mode: 'local',
+            storageScope: 'local',
+            displayName: 'Disconnect fixture'
+          }
+        })
+      });
+      return;
+    }
+    if (pathname === '/api/v1/brokers' && request.method() === 'GET') {
+      const descriptors = [
+        {
+          id: 'UPSTOX',
+          displayName: 'Upstox',
+          authMethod: 'UPSTOX_OAUTH2',
+          capabilities: ['ACCOUNT', 'HOLDINGS', 'POSITIONS'],
+          connectionStatus: upstoxConnected ? 'CONNECTED' : 'DISCONNECTED',
+          connectionMessage: upstoxConnected ? 'Connected.' : 'Disconnected.',
+          configurationSaved: true,
+          credentialStorageAvailable: true,
+          authorizationAvailable: true
+        },
+        {
+          id: 'ZERODHA',
+          displayName: 'Zerodha',
+          authMethod: 'ZERODHA_REQUEST_TOKEN',
+          capabilities: ['ACCOUNT', 'HOLDINGS', 'POSITIONS'],
+          connectionStatus: 'CONNECTED',
+          connectionMessage: 'Connected.',
+          configurationSaved: true,
+          credentialStorageAvailable: true,
+          authorizationAvailable: true
+        }
+      ];
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: brokersVisible
+            ? descriptors.filter(broker => broker.id !== 'UPSTOX' || upstoxConnected)
+            : []
+        })
+      });
+      return;
+    }
+    if (pathname === '/api/v1/brokers/UPSTOX' && request.method() === 'DELETE') {
+      disconnectRequests.push(pathname);
+      await new Promise(resolve => setTimeout(resolve, 200));
+      upstoxConnected = false;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            broker: 'UPSTOX',
+            status: 'DISCONNECTED',
+            message: 'Disconnected.'
+          }
+        })
+      });
+      return;
+    }
+    if (pathname.endsWith('/sync') && request.method() === 'POST') {
+      syncRequests.push(pathname);
+      await route.fulfill({
+        status: 409,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: false,
+          message: 'Broker sync is disabled in this fixture.'
+        })
+      });
+      return;
+    }
+    if (pathname === '/api/v1/portfolio/calculate' && request.method() === 'POST') {
+      const body = request.postDataJSON() as { holdings?: FixtureHolding[] };
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: portfolio(body.holdings ?? [])
+        })
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ success: true, data: {} })
+    });
+  });
+  return {
+    syncRequests,
+    disconnectRequests,
+    enableBrokers: () => { brokersVisible = true; },
+    reconnectUpstox: () => { upstoxConnected = true; }
+  };
+}
+
+test('disconnects one broker, preserves both snapshots, and restores on reconnect', async ({ page }) => {
+  const api = await installDisconnectFixtures(page);
+  const upstoxHolding: FixtureHolding = {
+    symbol: 'UPSTOX-SNAP',
+    assetType: 'Equity',
+    quantity: 1,
+    averageCost: 50,
+    marketPrice: 60,
+    marketValue: 60,
+    profitLoss: 10,
+    returnPercentage: 20,
+    allocationPercentage: 100
+  };
+  const zerodhaHolding: FixtureHolding = {
+    ...upstoxHolding,
+    symbol: 'ZERODHA-SNAP'
+  };
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/dashboard');
+  await page.locator('app-dashboard').waitFor();
+  await seedPortfolioSnapshot(page, [upstoxHolding], 'UPSTOX');
+  await seedPortfolioSnapshot(page, [zerodhaHolding], 'ZERODHA');
+  api.enableBrokers();
+  await page.reload();
+
+  await expect(page.locator('.connected-broker-name')).toHaveText('Upstox');
+  await expect(page.locator('.holdings-table tbody')).toContainText('UPSTOX-SNAP');
+  await expect(page.getByRole('button', { name: /Disconnect this broker/ }))
+    .toBeEnabled();
+  await page.getByRole('button', { name: /Disconnect this broker/ }).click();
+  await expect(page.locator('.connection-status[data-status="disconnecting"]'))
+    .toHaveText('Disconnecting');
+  await expect(page.locator('.connected-broker-name')).toHaveText('Zerodha');
+  await expect(page.locator('.holdings-table tbody')).toContainText('ZERODHA-SNAP');
+  expect(api.disconnectRequests).toEqual(['/api/v1/brokers/UPSTOX']);
+  expect(api.syncRequests).toEqual([]);
+
+  api.reconnectUpstox();
+  await page.reload();
+  await expect(page.locator('.connected-broker-name')).toHaveText('Zerodha');
+  await page.getByRole('combobox', { name: 'Select connected broker' })
+    .selectOption('UPSTOX');
+  await expect(page.locator('.holdings-table tbody')).toContainText('UPSTOX-SNAP');
+  expect(api.syncRequests).toEqual([]);
+
+  const desktopNavWidths = await page.locator('.primary-navigation > a')
+    .evaluateAll(anchors => anchors.map(anchor =>
+      Math.round(anchor.getBoundingClientRect().width)
+    ));
+  expect(desktopNavWidths).toHaveLength(5);
+  expect(Math.max(...desktopNavWidths) - Math.min(...desktopNavWidths))
+    .toBeLessThanOrEqual(1);
+  const desktopSegmentWidths = await page.locator(
+    '.holdings-tab-list button'
+  ).evaluateAll(buttons => buttons.map(button =>
+    Math.round(button.getBoundingClientRect().width)
+  ));
+  expect(desktopSegmentWidths).toHaveLength(5);
+  expect(Math.max(...desktopSegmentWidths) - Math.min(...desktopSegmentWidths))
+    .toBeLessThanOrEqual(1);
+  await page.screenshot({
+    path: 'test-results/playwright/navigation-broker-desktop.png',
+    fullPage: true
+  });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const mobileWidth = await page.evaluate(() => ({
+    viewport: window.innerWidth,
+    document: document.documentElement.scrollWidth,
+    navigationOverflow: document.querySelector('.primary-navigation')!.scrollWidth
+      > document.querySelector('.primary-navigation')!.clientWidth
+  }));
+  expect(mobileWidth.document).toBeLessThanOrEqual(mobileWidth.viewport);
+  expect(mobileWidth.navigationOverflow).toBe(false);
+  await page.screenshot({
+    path: 'test-results/playwright/navigation-broker-mobile.png',
+    fullPage: true
+  });
+});
 
 test('Portfolio Trading, Mutual Funds, and F&O tabs match saved GGHP behavior', async ({
   page

@@ -14,7 +14,12 @@
     }
 
     <section class="holdings-table-card">
-      @if (toolbarActions().length > 0 || selectionSummary() || showColumnControls()) {
+      @if (
+        toolbarActions().length > 0 ||
+        (selectionSummary() && hasSelectedRecords()) ||
+        showColumnControls() ||
+        showFilterRow()
+      ) {
         <div class="table-toolbar">
           <div class="table-toolbar-actions">
             @for (item of toolbarActions(); track item.id) {
@@ -28,25 +33,33 @@
                 {{ item.label }}
               </button>
             }
-            @if (selectionSummary()) {
+            @if (selectionSummary() && hasSelectedRecords()) {
               <span class="selection-count" aria-live="polite">{{ selectionSummary() }}</span>
             }
           </div>
 
-          @if (showColumnControls()) {
+          @if (showColumnControls() || showFilterRow()) {
             <div class="table-toolbar-actions table-toolbar-secondary">
-              <button
-                type="button"
-                [attr.aria-expanded]="chooserOpen()"
-                [attr.aria-controls]="chooserId()"
-                [attr.aria-label]="chooserOpen() ? 'Close column chooser' : 'Add filters'"
-                (click)="chooserOpen() ? closeColumnChooser() : openColumnChooser()"
-              >
-                Add filters
-              </button>
-              <button type="button" aria-label="Clear filters" (click)="clearFilters()">
-                Clear filters
-              </button>
+              @if (showColumnControls()) {
+                <button
+                  type="button"
+                  [attr.aria-expanded]="chooserOpen()"
+                  [attr.aria-controls]="chooserId()"
+                  [attr.aria-label]="chooserOpen() ? 'Close column chooser' : 'Add filters'"
+                  (click)="chooserOpen() ? closeColumnChooser() : openColumnChooser()"
+                >
+                  Add filters
+                </button>
+              }
+              @if (showFilterRow()) {
+                <button
+                  type="button"
+                  aria-label="Clear filters"
+                  (click)="clearFilters()"
+                >
+                  Clear filters
+                </button>
+              }
             </div>
           }
         </div>
@@ -102,7 +115,7 @@
         </section>
       }
 
-      <div class="table-container">
+      <div class="table-container" (scroll)="closeFilterPopover()">
         <table class="holdings-table" [attr.aria-label]="ariaLabel()">
           <colgroup>
             @if (expandableConfig()) {
@@ -147,6 +160,7 @@
                 >
                   @if (column.sortable !== false) {
                     <button
+                      class="sort-button"
                       type="button"
                       [attr.aria-label]="'Sort by ' + column.label"
                       (click)="sortByEvent(column)"
@@ -179,14 +193,55 @@
                       ['currency', 'percent', 'number'].includes(column.kind ?? '')
                     "
                   >
-                    @if (column.filter; as filter) {
-                      <details class="column-filter-details column-align-left">
-                        <summary [attr.aria-label]="'Filter ' + column.label">Filter</summary>
-                        <div class="column-filter">
-                          @if (filter.type === 'text') {
-                            @if (filter.options?.length) {
+                    @if (filterFor(column); as filter) {
+                      <button
+                        class="column-filter-trigger"
+                        type="button"
+                        [attr.aria-expanded]="activeFilterKey() === column.key"
+                        [attr.aria-controls]="filterPopoverId()"
+                        [attr.aria-label]="'Filter ' + column.label"
+                        (click)="toggleFilterPopover(column, $event)"
+                      >
+                        ▶ Filter
+                      </button>
+                      @if (activeFilterKey() === column.key) {
+                        <section
+                          class="column-filter-popover"
+                          [id]="filterPopoverId()"
+                          role="dialog"
+                          [attr.aria-label]="'Filter ' + column.label"
+                          [style.left.px]="filterPopoverPosition().left"
+                          [style.top.px]="filterPopoverPosition().top"
+                          [style.max-height.px]="filterPopoverPosition().maxHeight"
+                        >
+                          <div class="column-filter-popover-heading">
+                            <strong>{{ column.label }}</strong>
+                          </div>
+                          <div class="column-filter">
+                            @if (filter.type === 'text') {
+                              @if (filter.options?.length) {
+                                <select
+                                  [attr.aria-label]="'Exact value ' + column.label"
+                                  [value]="filterState(column.key).selected"
+                                  (change)="setSelectFilter(column, $event)"
+                                >
+                                  <option value="">All values</option>
+                                  @for (option of filter.options; track option.value) {
+                                    <option [value]="option.value">{{ option.label }}</option>
+                                  }
+                                </select>
+                              }
+                              <input
+                                type="text"
+                                [attr.aria-label]="'Filter ' + column.label"
+                                [placeholder]="filter.placeholder ?? ''"
+                                [value]="filterState(column.key).text"
+                                (input)="setTextFilter(column, $event)"
+                              />
+                            }
+                            @if (filter.type === 'select') {
                               <select
-                                [attr.aria-label]="'Exact value ' + column.label"
+                                [attr.aria-label]="'Filter ' + column.label"
                                 [value]="filterState(column.key).selected"
                                 (change)="setSelectFilter(column, $event)"
                               >
@@ -196,80 +251,55 @@
                                 }
                               </select>
                             }
-                            <input
-                              type="search"
-                              [attr.aria-label]="'Filter ' + column.label"
-                              [placeholder]="filter.placeholder ?? ''"
-                              [value]="filterState(column.key).text"
-                              (input)="setTextFilter(column, $event)"
-                            />
-                          } @else if (filter.type === 'number') {
-                            @if (filter.operators && filter.operators.length > 1) {
-                              <select
-                                [attr.aria-label]="'Comparison for ' + column.label"
-                                [value]="numericOperator(column)"
-                                (change)="setNumericOperator(column, $event)"
-                              >
-                                @for (operator of filter.operators; track operator) {
-                                  <option [value]="operator">
-                                    {{ numericOperatorLabel(operator) }}
-                                  </option>
-                                }
-                              </select>
-                            }
-                            @if (numericOperator(column) === 'range') {
-                              <input
-                                type="number"
-                                inputmode="decimal"
-                                placeholder="Min"
-                                [attr.aria-label]="'Minimum ' + column.label"
-                                [value]="filterState(column.key).min"
-                                (input)="setNumericFilter(column, 'min', $event)"
-                              />
-                              <input
-                                type="number"
-                                inputmode="decimal"
-                                placeholder="Max"
-                                [attr.aria-label]="'Maximum ' + column.label"
-                                [value]="filterState(column.key).max"
-                                (input)="setNumericFilter(column, 'max', $event)"
-                              />
-                            } @else {
-                              <input
-                                type="number"
-                                inputmode="decimal"
-                                [attr.aria-label]="
-                                  numericOperatorLabel(numericOperator(column)) + ' ' + column.label
-                                "
-                                [placeholder]="numericOperatorLabel(numericOperator(column))"
-                                [value]="filterState(column.key).value"
-                                (input)="setNumericFilter(column, 'value', $event)"
-                              />
-                            }
-                          } @else {
-                            <select
-                              [attr.aria-label]="'Filter ' + column.label"
-                              [value]="filterState(column.key).selected"
-                              (change)="setSelectFilter(column, $event)"
-                            >
-                              <option value="">All</option>
-                              @for (option of filter.options; track option.value) {
-                                <option [value]="option.value">{{ option.label }}</option>
+                            @if (numericFilterFor(column); as numericFilter) {
+                              @if (numericFilter.operators && numericFilter.operators.length > 1) {
+                                <select
+                                  [attr.aria-label]="'Comparison for ' + column.label"
+                                  [value]="numericOperator(column)"
+                                  (change)="setNumericOperator(column, $event)"
+                                >
+                                  @for (operator of numericFilter.operators; track operator) {
+                                    <option [value]="operator">
+                                      {{ numericOperatorLabel(operator) }}
+                                    </option>
+                                  }
+                                </select>
                               }
-                            </select>
-                          }
-                          @if (isColumnFiltered(column.key)) {
-                            <button
-                              class="clear-column-filter"
-                              type="button"
-                              [attr.aria-label]="'Clear ' + column.label + ' filter'"
-                              (click)="clearColumnFilter(column.key)"
-                            >
-                              Clear
-                            </button>
-                          }
-                        </div>
-                      </details>
+                              @if (numericOperator(column) === 'range') {
+                                <div class="numeric-filter-range">
+                                  <input
+                                    type="number"
+                                    inputmode="decimal"
+                                    placeholder="Min"
+                                    [attr.aria-label]="'Minimum ' + column.label"
+                                    [value]="filterState(column.key).min"
+                                    (input)="setNumericFilter(column, 'min', $event)"
+                                  />
+                                  <input
+                                    type="number"
+                                    inputmode="decimal"
+                                    placeholder="Max"
+                                    [attr.aria-label]="'Maximum ' + column.label"
+                                    [value]="filterState(column.key).max"
+                                    (input)="setNumericFilter(column, 'max', $event)"
+                                  />
+                                </div>
+                              } @else {
+                                <input
+                                  type="number"
+                                  inputmode="decimal"
+                                  [attr.aria-label]="
+                                    numericOperatorLabel(numericOperator(column)) + ' ' + column.label
+                                  "
+                                  [placeholder]="numericOperatorLabel(numericOperator(column))"
+                                  [value]="filterState(column.key).value"
+                                  (input)="setNumericFilter(column, 'value', $event)"
+                                />
+                              }
+                            }
+                          </div>
+                        </section>
+                      }
                     }
                   </th>
                 }

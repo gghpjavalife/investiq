@@ -81,7 +81,7 @@ import {
 } from '../../intelligence/model/intelligence.models';
 import { type PortfolioThesisCartSuggestion } from '../../watchlists-cart/model/research-workspace.models';
 
-type HoldingsTab = 'Equities' | 'Trading' | 'Mutual Funds' | 'F&O';
+type HoldingsTab = 'Equities' | 'Trading' | 'Mutual Funds' | 'F&O' | 'AI Thesis';
 type ReturnTint =
   | 'strong-gain'
   | 'gain'
@@ -421,11 +421,15 @@ export class DashboardComponent implements OnInit {
     'Equities',
     'Trading',
     'Mutual Funds',
-    'F&O'
+    'F&O',
+    'AI Thesis'
   ];
   readonly selectedBroker = computed(() => {
     const brokers = this.brokers();
     const selected = brokers.find(broker => broker.id === this.selectedBrokerId());
+    if (selected?.connectionStatus === 'DISCONNECTING') {
+      return selected;
+    }
     return (selected?.connectionStatus === 'CONNECTED' ? selected : null)
       ?? brokers.find(broker => broker.connectionStatus === 'CONNECTED')
       ?? selected
@@ -488,6 +492,8 @@ export class DashboardComponent implements OnInit {
         return 'No mutual-fund holdings were returned by the connected broker. Check the Mutual Funds tab to import a statement.';
       case 'F&O':
         return 'Options and futures are not separately classified by the connected broker yet.';
+      case 'AI Thesis':
+        return 'AI Thesis is paused.';
     }
   });
   readonly tableColumns = computed(() =>
@@ -795,7 +801,7 @@ export class DashboardComponent implements OnInit {
     const callbackBroker = this.route.snapshot.queryParamMap.get('broker');
     if (
       callbackBroker
-      && ['UPSTOX', 'ZERODHA', 'ANGEL_ONE', 'DHAN', 'CUSTOM'].includes(callbackBroker)
+      && ['UPSTOX', 'ZERODHA', 'ANGEL_ONE', 'DHAN'].includes(callbackBroker)
     ) {
       this.store.dispatch(setSelectedBroker({ broker: callbackBroker as BrokerId }));
     }
@@ -833,7 +839,7 @@ export class DashboardComponent implements OnInit {
   }
 
   async saveSelectedBrokerConfiguration(broker: BrokerDescriptor): Promise<void> {
-    if (broker.id === 'CUSTOM' || broker.configurationSaved) {
+    if (broker.configurationSaved) {
       return;
     }
 
@@ -1009,7 +1015,10 @@ export class DashboardComponent implements OnInit {
       && ['CONNECTED', 'EXPIRED'].includes(broker.connectionStatus)
       && !this.brokersLoading()
     ) {
-      this.store.dispatch(disconnectBroker({ broker: broker.id }));
+      this.store.dispatch(disconnectBroker({
+        broker: broker.id,
+        previousStatus: broker.connectionStatus
+      }));
     }
   }
 
@@ -1826,58 +1835,8 @@ export class DashboardComponent implements OnInit {
     }));
   }
 
-  async requestPortfolioThesis(): Promise<void> {
-    if (!this.canRequestPortfolioThesis()) {
-      this.portfolioThesisError.set(
-        'Sync at least one supported holding or a cash balance before requesting a Portfolio AI Thesis.'
-      );
-      return;
-    }
-    if (this.localStorageScopeKey() !== 'local') {
-      this.portfolioThesisError.set(
-        'Portfolio AI Thesis is available only in the local application mode.'
-      );
-      return;
-    }
-    this.portfolioThesisError.set(null);
-    this.portfolioThesisFeedback.set(null);
-    this.portfolioThesisLoading.set(true);
-    try {
-      const preferences = await this.settingsStorage.getPreferences();
-      const geminiProfile = (preferences.aiProviderProfiles ?? [])
-        .find(profile => profile.providerId === 'GEMINI');
-      if (!geminiProfile) {
-        this.openPortfolioThesisDialog(
-          'Gemini is not configured in User Settings. Enter a key for this request only, '
-          + 'or explicitly consent to encrypted local storage for future sessions.'
-        );
-        return;
-      }
-      const status = await firstValueFrom(
-        this.intelligenceApi.credentialStatus(geminiProfile.id, 'GEMINI')
-      );
-      if (!status.configured) {
-        this.openPortfolioThesisDialog(
-          status.expired
-            ? 'The saved Gemini key has expired. Enter a replacement key.'
-            : 'No saved Gemini key is available. Enter a key for this request only, '
-              + 'or explicitly consent to encrypted local storage for future sessions.',
-          geminiProfile
-        );
-        return;
-      }
-      await this.runPortfolioThesis(
-        this.buildPortfolioThesisContext(),
-        geminiProfile.model,
-        geminiProfile.id
-      );
-    } catch {
-      this.portfolioThesisError.set(
-        'Could not verify Gemini settings or run the Portfolio AI Thesis.'
-      );
-    } finally {
-      this.portfolioThesisLoading.set(false);
-    }
+  requestPortfolioThesis(): void {
+    this.selectHoldingsTab('AI Thesis');
   }
 
   useGeminiOnce(): void {
@@ -2378,9 +2337,7 @@ export class DashboardComponent implements OnInit {
     if (cash === null || cash === undefined) {
       return 'Not synced';
     }
-    return sync?.cashState === 'STALE'
-      ? `Stale ${this.formatInr(cash)}`
-      : this.formatInr(cash);
+    return this.formatInr(cash);
   }
 
   portfolioValueLabel(): string {
@@ -2388,10 +2345,20 @@ export class DashboardComponent implements OnInit {
     if (value === null) {
       return 'Not synced';
     }
+    return this.formatInr(value);
+  }
+
+  portfolioMetricStatus(): string | null {
     const sync = this.selectedBrokerSync();
-    return sync?.cashState === 'STALE'
-      ? `${this.formatInr(value)} (stale)`
-      : this.formatInr(value);
+    if (!sync) {
+      return null;
+    }
+    if (sync.cashState === 'STALE') {
+      return 'Stale';
+    }
+    return sync.cashState === 'UNAVAILABLE' || sync.availableCash == null
+      ? 'Unavailable'
+      : null;
   }
 
   portfolioInvestedLabel(): string {
@@ -2410,7 +2377,7 @@ export class DashboardComponent implements OnInit {
     definition: BrokerConfigurationDefinition;
     form: FormRecord<FormControl<string>>;
   } | null {
-    if (broker.id === 'CUSTOM' || broker.configurationSaved) {
+    if (broker.configurationSaved) {
       return null;
     }
 
@@ -2421,7 +2388,7 @@ export class DashboardComponent implements OnInit {
   }
 
   canSaveBrokerCredentials(broker: BrokerDescriptor): boolean {
-    if (broker.id === 'CUSTOM' || broker.configurationSaved) {
+    if (broker.configurationSaved) {
       return false;
     }
     return this.authenticatedStorageScopeKey() === 'local'
@@ -2484,6 +2451,9 @@ export class DashboardComponent implements OnInit {
   }
 
   holdingsTabLabel(tab: HoldingsTab): string {
+    if (tab === 'AI Thesis') {
+      return tab;
+    }
     const assetType = this.assetTypeForTab(tab);
     if (assetType === null) {
       return `${tab} · 0.0%`;
@@ -2500,6 +2470,8 @@ export class DashboardComponent implements OnInit {
         return 'Connected';
       case 'CONNECTING':
         return 'Connecting';
+      case 'DISCONNECTING':
+        return 'Disconnecting';
       case 'EXPIRED':
         return 'Expired';
       case 'ERROR':
@@ -2519,10 +2491,7 @@ export class DashboardComponent implements OnInit {
     if (this.requiresOAuthCallback(broker) && !broker.authorizationAvailable) {
       return 'Callback unavailable';
     }
-    if (
-      broker.authMethod === 'ANGEL_ONE_CREDENTIAL_TOTP'
-      || broker.authMethod === 'CUSTOM_OPERATOR_CONFIG'
-    ) {
+    if (broker.authMethod === 'ANGEL_ONE_CREDENTIAL_TOTP') {
       return 'Sign-in unavailable';
     }
     if (broker.authorizationAvailable) {
@@ -2532,10 +2501,11 @@ export class DashboardComponent implements OnInit {
   }
 
   brokerStatusMessage(broker: BrokerDescriptor): string {
+    if (broker.connectionStatus === 'DISCONNECTING') {
+      return 'Disconnecting.';
+    }
     if (!this.brokerSignInSupported(broker)) {
-      return broker.id === 'ANGEL_ONE'
-        ? 'Angel One sign-in is not supported.'
-        : 'Custom broker sign-in is unavailable.';
+      return 'Angel One sign-in is not supported.';
     }
     if (broker.connectionStatus === 'EXPIRED') {
       return 'Session expired. Reconnect to continue.';
@@ -2550,12 +2520,12 @@ export class DashboardComponent implements OnInit {
       return 'Broker setup is unavailable. Check User Settings.';
     }
     if (!broker.configurationSaved) {
-      return 'Configure broker credentials in User Settings to connect.';
+      return 'Configure broker credentials to connect.';
     }
     if (this.requiresOAuthCallback(broker) && !broker.authorizationAvailable) {
       return 'Broker sign-in is unavailable. Check User Settings.';
     }
-    return 'Connect this broker to view your portfolio.';
+    return 'Authorization required. Connect to continue.';
   }
 
   brokerConnectionGuidance(broker: BrokerDescriptor): string {
@@ -2591,8 +2561,7 @@ export class DashboardComponent implements OnInit {
   }
 
   brokerSignInSupported(broker: BrokerDescriptor): boolean {
-    return broker.authMethod !== 'ANGEL_ONE_CREDENTIAL_TOTP'
-      && broker.authMethod !== 'CUSTOM_OPERATOR_CONFIG';
+    return broker.authMethod !== 'ANGEL_ONE_CREDENTIAL_TOTP';
   }
 
   private requiresOAuthCallback(broker: BrokerDescriptor): boolean {
@@ -2666,6 +2635,7 @@ export class DashboardComponent implements OnInit {
       case 'Mutual Funds':
         return MUTUAL_FUND_COLUMNS;
       case 'F&O':
+      case 'AI Thesis':
         return [];
     }
   }
@@ -3129,6 +3099,7 @@ export class DashboardComponent implements OnInit {
       case 'Mutual Funds':
         return 'Mutual fund';
       case 'F&O':
+      case 'AI Thesis':
         return null;
     }
   }

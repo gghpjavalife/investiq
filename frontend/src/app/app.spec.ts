@@ -207,12 +207,15 @@ describe('App', () => {
       '/dashboard',
       '/positions',
       '/equities',
-      '/watchlists-cart'
+      '/watchlists-cart',
+      '/settings'
     ]);
 
     expect(compiled.querySelector('.additional-navigation')).toBeNull();
     expect(compiled.querySelector('.auth-status')).toBeNull();
-    expect(compiled.querySelector('a.settings-link')).not.toBeNull();
+    expect(compiled.querySelector(
+      'nav[aria-label="Primary navigation"] a[href="/settings"]'
+    )?.textContent).toContain('User Settings');
     expect(compiled.querySelector('button')?.textContent).toContain('Sign in');
   });
 

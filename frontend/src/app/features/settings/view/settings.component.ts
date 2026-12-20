@@ -279,6 +279,9 @@ export class SettingsComponent {
   readonly aiModelIsCustom = signal(false);
   readonly aiApiKeyVisible = signal(false);
   readonly visibleBrokerCredentialFields = signal<Record<string, boolean>>({});
+  readonly editingBrokerConfigurations = signal<
+    Partial<Record<ConfigurableBrokerId, boolean>>
+  >({});
   readonly copiedCallbackFor = signal<ConfigurableBrokerId | null>(null);
   readonly callbackCopyErrorFor = signal<ConfigurableBrokerId | null>(null);
   readonly brokerConfigurationError = signal<string | null>(null);
@@ -412,23 +415,9 @@ export class SettingsComponent {
         return;
       }
       this.profileStorageStatus.set(profileStatus);
-      const transientProfile = this.storage.getSessionOnlyProfile(scopeKey);
-      this.profileForm.setValue(profileStatus.stored
-        ? {
-          name: profileStatus.name,
-          email: profileStatus.email,
-          phoneCountry: profileStatus.phoneCountry,
-          phoneNationalNumber: profileStatus.phoneNationalNumber
-        }
-        : transientProfile ?? DEFAULT_USER_PROFILE_SETTINGS);
+      this.profileForm.setValue(this.profileValues(profileStatus, scopeKey));
       this.preferences.set(preferences);
-      this.form.setValue({
-        inAppMarketExitAlertsEnabled: preferences.inAppMarketExitAlertsEnabled,
-        emailAlertsEnabled: preferences.emailAlertsEnabled,
-        whatsappAlertsEnabled: preferences.whatsappAlertsEnabled,
-        brokerCredentialStorageConsent:
-          preferences.brokerCredentialStorageConsent
-      });
+      this.setPreferenceFormValues(preferences);
       this.ready.set(true);
       void this.loadBrokerConfigurations(scopeKey, generation);
       void this.loadAiCredentialStatuses(
@@ -694,6 +683,7 @@ export class SettingsComponent {
       }
       this.updateBrokerConfiguration(saved);
       form.reset();
+      this.closeBrokerConfigurationEditor(broker.id);
       this.store.dispatch(loadBrokers());
       this.brokerConfigurationMessage.set(
         `${broker.name} configuration was saved in the encrypted local vault.`
@@ -734,6 +724,7 @@ export class SettingsComponent {
       }
       this.updateBrokerConfiguration(removed);
       this.credentialForms[broker.id].reset();
+      this.closeBrokerConfigurationEditor(broker.id);
       this.store.dispatch(loadBrokers());
       this.brokerConfigurationMessage.set(
         `${broker.name} configuration and local authorization tokens were removed.`
@@ -755,6 +746,53 @@ export class SettingsComponent {
     return this.brokerConfigurations().find(status => status.broker === broker);
   }
 
+  brokerConfigurationDetailMessage(
+    status: BrokerConfigurationStatus
+  ): string | null {
+    const message = status.message.trim();
+    return ['not configured', 'configuration saved', 'saved']
+      .includes(message.toLocaleLowerCase())
+      ? null
+      : message || null;
+  }
+
+  isBrokerConfigurationEditing(broker: ConfigurableBrokerId): boolean {
+    return this.editingBrokerConfigurations()[broker] ?? false;
+  }
+
+  openBrokerConfigurationEditor(broker: BrokerConfigurationDefinition): void {
+    this.credentialForms[broker.id].reset();
+    this.clearBrokerCredentialVisibility(broker.id);
+    this.editingBrokerConfigurations.update(current => ({
+      ...current,
+      [broker.id]: true
+    }));
+    this.brokerConfigurationError.set(null);
+    this.brokerConfigurationMessage.set(null);
+  }
+
+  cancelBrokerConfigurationEdit(broker: BrokerConfigurationDefinition): void {
+    this.credentialForms[broker.id].reset();
+    this.closeBrokerConfigurationEditor(broker.id);
+  }
+
+  private closeBrokerConfigurationEditor(broker: ConfigurableBrokerId): void {
+    this.editingBrokerConfigurations.update(current => ({
+      ...current,
+      [broker]: false
+    }));
+    this.clearBrokerCredentialVisibility(broker);
+  }
+
+  private clearBrokerCredentialVisibility(broker: ConfigurableBrokerId): void {
+    const prefix = `${broker}.`;
+    this.visibleBrokerCredentialFields.update(current =>
+      Object.fromEntries(
+        Object.entries(current).filter(([field]) => !field.startsWith(prefix))
+      )
+    );
+  }
+
   callbackStatusLabel(status: BrokerCallbackStatus): string {
     return {
       AVAILABLE: 'Available',
@@ -773,7 +811,6 @@ export class SettingsComponent {
       case 'DHAN':
         return 'Dhan developer app';
       case 'ANGEL_ONE':
-      case 'CUSTOM':
         return 'broker app';
     }
   }
@@ -800,6 +837,23 @@ export class SettingsComponent {
 
   aiCredentialStatus(profile: AiProviderProfilePreference): AiCredentialStatus | undefined {
     return this.aiCredentialStatuses()[profile.id];
+  }
+
+  aiCredentialStatusLabel(profile: AiProviderProfilePreference): string {
+    const status = this.aiCredentialStatus(profile);
+    if (status?.expired) {
+      return 'Saved API key expired';
+    }
+    if (status?.configured) {
+      return status.credentialStorageAvailable
+        ? 'Configured · Saved securely'
+        : 'Configured · Secure storage unavailable';
+    }
+    return status
+      ? 'Not configured'
+      : this.isLocalCredentialScope()
+        ? 'Credential status has not been verified.'
+        : 'Encrypted credentials are disabled for this account mode.';
   }
 
   aiProviderName(providerId: AiProviderId): string {
@@ -917,7 +971,7 @@ export class SettingsComponent {
     if (apiKey && !this.form.controls.brokerCredentialStorageConsent.value) {
       this.aiConfigurationError.set(
         'Explicit encrypted-storage consent is required to save this API key. '
-        + 'Use the Portfolio AI Thesis dialog for one-request-only use.'
+        + 'Portfolio AI Thesis is currently paused.'
       );
       return;
     }
@@ -1095,10 +1149,51 @@ export class SettingsComponent {
     void this.router.navigateByUrl(destination);
   }
 
-  handleDialogBackdropClick(event: MouseEvent): void {
-    if (event.target === event.currentTarget && !this.saving()) {
-      this.closeSettings();
+  discardChanges(): void {
+    const scopeKey = this.activeScopeKey;
+    if (scopeKey === null || scopeKey === undefined || !this.ready() || this.saving()) {
+      return;
     }
+
+    this.profileForm.reset(
+      this.profileValues(this.profileStorageStatus(), scopeKey),
+      { emitEvent: false }
+    );
+    this.setPreferenceFormValues(this.preferences());
+    this.clearCredentialForms();
+    this.closeAiProviderEditor();
+    this.error.set(null);
+    this.stale.set(false);
+    this.message.set(null);
+    this.savedSuccessfully.set(false);
+    this.savedMessage.set(null);
+    this.brokerConfigurationError.set(null);
+    this.brokerConfigurationMessage.set(null);
+    this.aiConfigurationError.set(null);
+    this.aiConfigurationMessage.set(null);
+  }
+
+  private profileValues(
+    profileStatus: UserProfileSettingsResponse | null,
+    scopeKey: string
+  ): UserProfileSettings {
+    return profileStatus?.stored
+      ? {
+        name: profileStatus.name,
+        email: profileStatus.email,
+        phoneCountry: profileStatus.phoneCountry,
+        phoneNationalNumber: profileStatus.phoneNationalNumber
+      }
+      : this.storage.getSessionOnlyProfile(scopeKey) ?? DEFAULT_USER_PROFILE_SETTINGS;
+  }
+
+  private setPreferenceFormValues(preferences: ApplicationPreferences): void {
+    this.form.reset({
+      inAppMarketExitAlertsEnabled: preferences.inAppMarketExitAlertsEnabled,
+      emailAlertsEnabled: preferences.emailAlertsEnabled,
+      whatsappAlertsEnabled: preferences.whatsappAlertsEnabled,
+      brokerCredentialStorageConsent: preferences.brokerCredentialStorageConsent
+    }, { emitEvent: false });
   }
 
   isBrokerCredentialVisible(broker: BrokerId, field: string): boolean {
@@ -1124,6 +1219,38 @@ export class SettingsComponent {
     ).includes(this.aiProviderForm.controls.model.value)) {
       this.aiProviderForm.controls.model.setValue('');
     }
+  }
+
+  onSettingsTabKeydown(
+    event: KeyboardEvent,
+    currentTab: 'profile' | 'brokers' | 'ai'
+  ): void {
+    const tabs = ['profile', 'brokers', 'ai'] as const;
+    const currentIndex = tabs.indexOf(currentTab);
+    let nextIndex: number;
+    switch (event.key) {
+      case 'ArrowRight':
+        nextIndex = (currentIndex + 1) % tabs.length;
+        break;
+      case 'ArrowLeft':
+        nextIndex = (currentIndex + tabs.length - 1) % tabs.length;
+        break;
+      case 'Home':
+        nextIndex = 0;
+        break;
+      case 'End':
+        nextIndex = tabs.length - 1;
+        break;
+      default:
+        return;
+    }
+
+    event.preventDefault();
+    const nextTab = tabs[nextIndex];
+    this.activeTab.set(nextTab);
+    (event.currentTarget as HTMLElement).parentElement
+      ?.querySelector<HTMLButtonElement>(`#${nextTab}-tab`)
+      ?.focus();
   }
 
   onAiProviderChange(): void {
@@ -1169,6 +1296,8 @@ export class SettingsComponent {
 
   private clearCredentialForms(): void {
     Object.values(this.credentialForms).forEach(form => form.reset());
+    this.editingBrokerConfigurations.set({});
+    this.visibleBrokerCredentialFields.set({});
   }
 
   private createCredentialForm(...fields: string[]): FormGroup<CredentialControls> {
@@ -1189,6 +1318,7 @@ export class SettingsComponent {
     this.profileStorageStatus.set(null);
     this.profileForm.reset(DEFAULT_USER_PROFILE_SETTINGS, { emitEvent: false });
     this.visibleBrokerCredentialFields.set({});
+    this.editingBrokerConfigurations.set({});
     this.copiedCallbackFor.set(null);
     this.callbackCopyErrorFor.set(null);
     this.aiApiKeyVisible.set(false);

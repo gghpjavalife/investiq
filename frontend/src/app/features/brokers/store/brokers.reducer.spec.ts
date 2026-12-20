@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   initiateBrokerConnectionSuccess,
   disconnectBroker,
+  disconnectBrokerFailure,
   disconnectBrokerSuccess,
   loadBrokersSuccess,
   setBrokerAutoRefreshEnabled,
@@ -20,8 +21,25 @@ describe('brokersReducer', () => {
     }));
     expect(disabled.autoRefreshEnabled).toBe(false);
 
-    const disconnecting = brokersReducer(disabled, disconnectBroker({ broker: 'UPSTOX' }));
+    const listed = brokersReducer(disabled, loadBrokersSuccess({
+      brokers: [{
+        id: 'UPSTOX',
+        displayName: 'Upstox',
+        authMethod: 'UPSTOX_OAUTH2',
+        capabilities: ['ACCOUNT'],
+        connectionStatus: 'CONNECTED',
+        connectionMessage: 'Broker is connected.',
+        configurationSaved: true,
+        credentialStorageAvailable: true,
+        authorizationAvailable: true
+      }]
+    }));
+    const disconnecting = brokersReducer(listed, disconnectBroker({
+      broker: 'UPSTOX',
+      previousStatus: 'CONNECTED'
+    }));
     expect(disconnecting.autoRefreshEnabled).toBe(false);
+    expect(disconnecting.brokers[0].connectionStatus).toBe('DISCONNECTING');
   });
 
   it('stores safe capability and connection data without state or credentials', () => {
@@ -76,6 +94,50 @@ describe('brokersReducer', () => {
     expect(disconnected.brokers[0].connectionStatus).toBe('DISCONNECTED');
     expect(disconnected.brokers[0].connectionMessage).toBe('Local credentials were removed.');
     expect(JSON.stringify(disconnected)).not.toContain('access_token');
+  });
+
+  it('marks only the target broker as disconnecting and restores it after failure', () => {
+    const listed = brokersReducer(initialBrokersState, loadBrokersSuccess({
+      brokers: [
+        {
+          id: 'UPSTOX',
+          displayName: 'Upstox',
+          authMethod: 'UPSTOX_OAUTH2',
+          capabilities: ['ACCOUNT'],
+          connectionStatus: 'CONNECTED',
+          connectionMessage: 'Broker is connected.',
+          configurationSaved: true,
+          credentialStorageAvailable: true,
+          authorizationAvailable: true
+        },
+        {
+          id: 'ZERODHA',
+          displayName: 'Zerodha',
+          authMethod: 'ZERODHA_REQUEST_TOKEN',
+          capabilities: ['ACCOUNT'],
+          connectionStatus: 'CONNECTED',
+          connectionMessage: 'Broker is connected.',
+          configurationSaved: true,
+          credentialStorageAvailable: true,
+          authorizationAvailable: true
+        }
+      ]
+    }));
+    const disconnecting = brokersReducer(listed, disconnectBroker({
+      broker: 'UPSTOX',
+      previousStatus: 'CONNECTED'
+    }));
+    expect(disconnecting.brokers.map(broker => broker.connectionStatus))
+      .toEqual(['DISCONNECTING', 'CONNECTED']);
+
+    const restored = brokersReducer(disconnecting, disconnectBrokerFailure({
+      broker: 'UPSTOX',
+      status: 'CONNECTED',
+      message: 'Could not disconnect the broker.'
+    }));
+    expect(restored.brokers.map(broker => broker.connectionStatus))
+      .toEqual(['CONNECTED', 'CONNECTED']);
+    expect(restored.error).toBe('Could not disconnect the broker.');
   });
 
   it('keeps synchronization failures scoped to a broker and preserves last successful data', () => {

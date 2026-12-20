@@ -62,6 +62,13 @@ export const brokersReducer = createReducer(
     loading: true,
     error: null,
     autoRefreshEnabled: false,
+    brokers: state.brokers.map(item => item.id === broker
+      ? {
+          ...item,
+          connectionStatus: 'DISCONNECTING',
+          connectionMessage: 'Disconnecting.'
+        }
+      : item),
     syncResults: withoutBroker(state.syncResults, broker),
     syncErrors: withoutBroker(state.syncErrors, broker)
   })),
@@ -82,6 +89,14 @@ export const brokersReducer = createReducer(
       syncErrors: withoutBroker(state.syncErrors, broker)
     };
   }),
+  on(actions.disconnectBrokerFailure, (state, { broker, status, message }) => ({
+    ...state,
+    loading: false,
+    error: message,
+    brokers: state.brokers.map(item => item.id === broker
+      ? { ...item, connectionStatus: status, connectionMessage: message }
+      : item)
+  })),
   on(actions.syncBroker, (state, { broker, manual, requestedAt }) => {
     const syncErrors = { ...state.syncErrors };
     delete syncErrors[broker];

@@ -1,38 +1,56 @@
-<div class="settings-backdrop" (click)="handleDialogBackdropClick($event)">
-  <section
-    class="settings-dialog"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="settings-title"
-    tabindex="-1"
-    (click)="$event.stopPropagation()"
-    (keydown.escape)="closeSettings()">
+<section class="settings-page" aria-label="User settings">
+  <div class="settings-card">
     @if (savedSuccessfully()) {
-      <header class="dialog-header">
-        <h1 id="settings-title">User settings</h1>
-      </header>
-      <div class="settings-success" role="status">
-        <span class="success-icon" aria-hidden="true">✓</span>
-        <p>{{ savedMessage() }}</p>
-        <button mat-raised-button color="primary" type="button" (click)="closeSettings()">
-          OK
-        </button>
+      <div class="settings-content">
+        <div class="settings-success" role="status">
+          <span class="success-icon" aria-hidden="true">✓</span>
+          <p>{{ savedMessage() }}</p>
+          <button mat-raised-button color="primary" type="button" (click)="closeSettings()">
+            OK
+          </button>
+        </div>
       </div>
     } @else {
-      <header class="dialog-header">
-        <h1 id="settings-title">User settings</h1>
-        <button
-          mat-button
-          class="dialog-close"
-          type="button"
-          [disabled]="saving()"
-          aria-label="Cancel and close user settings"
-          (click)="closeSettings()">
-          Cancel
-        </button>
-      </header>
+      <div class="settings-content">
+        <nav class="settings-tabs" role="tablist" aria-label="User settings sections">
+          <button
+            id="profile-tab"
+            type="button"
+            role="tab"
+            [attr.tabindex]="activeTab() === 'profile' ? 0 : -1"
+            aria-controls="profile-panel"
+            [attr.aria-selected]="activeTab() === 'profile'"
+            [class.active]="activeTab() === 'profile'"
+            (click)="activeTab.set('profile')"
+            (keydown)="onSettingsTabKeydown($event, 'profile')">
+            Profile
+          </button>
+          <button
+            id="brokers-tab"
+            type="button"
+            role="tab"
+            [attr.tabindex]="activeTab() === 'brokers' ? 0 : -1"
+            aria-controls="brokers-panel"
+            [attr.aria-selected]="activeTab() === 'brokers'"
+            [class.active]="activeTab() === 'brokers'"
+            (click)="activeTab.set('brokers')"
+            (keydown)="onSettingsTabKeydown($event, 'brokers')">
+            Brokers
+          </button>
+          <button
+            id="ai-tab"
+            type="button"
+            role="tab"
+            [attr.tabindex]="activeTab() === 'ai' ? 0 : -1"
+            aria-controls="ai-panel"
+            [attr.aria-selected]="activeTab() === 'ai'"
+            [class.active]="activeTab() === 'ai'"
+            (click)="activeTab.set('ai')"
+            (keydown)="onSettingsTabKeydown($event, 'ai')">
+            AI providers
+          </button>
+        </nav>
 
-      <div class="dialog-content">
         <app-loading [visible]="loading()" />
         <app-error-message [message]="error()" />
         @if (stale()) {
@@ -42,43 +60,30 @@
         }
 
         <p class="privacy-intro">
-          Your non-confidential preferences are stored on this device.
-          Contact details and credentials are session-only unless you explicitly
-          approve their additional encrypted local storage below.
+          Preferences stay on this device. Saving sensitive fields for future
+          sessions requires your consent.
         </p>
-
-        <nav class="settings-tabs" role="tablist" aria-label="User settings sections">
-          <button
-            id="profile-tab"
-            type="button"
-            role="tab"
-            aria-controls="profile-panel"
-            [attr.aria-selected]="activeTab() === 'profile'"
-            [class.active]="activeTab() === 'profile'"
-            (click)="activeTab.set('profile')">
-            Profile
-          </button>
-          <button
-            id="brokers-tab"
-            type="button"
-            role="tab"
-            aria-controls="brokers-panel"
-            [attr.aria-selected]="activeTab() === 'brokers'"
-            [class.active]="activeTab() === 'brokers'"
-            (click)="activeTab.set('brokers')">
-            Brokers
-          </button>
-          <button
-            id="ai-tab"
-            type="button"
-            role="tab"
-            aria-controls="ai-panel"
-            [attr.aria-selected]="activeTab() === 'ai'"
-            [class.active]="activeTab() === 'ai'"
-            (click)="activeTab.set('ai')">
-            AI providers
-          </button>
-        </nav>
+        <details class="privacy-help">
+          <summary>Privacy and storage details</summary>
+          <p>
+            Non-confidential preferences are stored on this device. Contact details
+            and credentials are session-only unless you explicitly approve their
+            additional encrypted local storage.
+          </p>
+          <p>
+            Sensitive profile fields and credentials are stored only in the
+            encrypted backend vault with your consent. The vault is available only
+            in local mode; encryption does not protect data from someone with
+            access to this device.
+          </p>
+          <p>
+            Broker names/types, endpoint URLs/paths, and model choices are saved
+            by default. Your name, email, phone, broker keys/secrets/passwords,
+            and AI API keys are saved only with consent; otherwise enter them
+            again in each new app session. Notification delivery credentials are
+            configured by the app operator and are not entered here.
+          </p>
+        </details>
 
         @if (activeTab() === 'profile') {
           <section
@@ -141,12 +146,15 @@
               </fieldset>
             </form>
 
-            <p class="field-guidance">
-              Optional. These are the destinations for email and WhatsApp
-              notifications you request. Delivery requires the app operator to
-              configure Resend and/or Twilio. Phone notifications use WhatsApp,
-              not SMS. Choose your country code and enter exactly 10 digits.
-            </p>
+            <details class="field-help">
+              <summary>Contact field help</summary>
+              <p>
+                Contact details are optional destinations for requested email
+                and WhatsApp notifications. Delivery requires operator setup.
+                Phone notifications use WhatsApp, not SMS; enter exactly 10
+                digits after the selected country code.
+              </p>
+            </details>
             @if (profileStorageStatus(); as profileStatus) {
               <p class="configuration-status" role="status">
                 @if (profileStatus.stored) {
@@ -168,9 +176,7 @@
             role="tabpanel"
             aria-labelledby="brokers-tab">
             <p class="section-intro">
-              Only the four built-in broker integrations are available. Configure
-              each account below; credentials are confidential and saved only with
-              your encrypted-storage consent.
+              Configure supported broker connections. Credential storage requires your consent.
             </p>
             <app-loading [visible]="brokerConfigurationLoading()" />
             <app-error-message [message]="brokerConfigurationError()" />
@@ -183,137 +189,173 @@
                 <summary>
                   <span>{{ broker.name }} credentials</span>
                   @if (configurationStatus(broker.id); as status) {
-                    <span class="summary-status">
-                      {{ status.configured ? 'Configuration saved' : 'Not configured' }}
+                    <span
+                      class="configuration-badge"
+                      [class.configured]="status.configured">
+                      {{ status.configured ? 'Configured · Saved securely' : 'Not configured' }}
                     </span>
+                  } @else if (brokerConfigurationLoading()) {
+                    <span class="summary-status">Checking status…</span>
+                  } @else {
+                    <span class="summary-status">Status unavailable</span>
                   }
                 </summary>
                 <div class="broker-details">
                   @if (configurationStatus(broker.id); as status) {
-                    <p class="configuration-status" role="status">{{ status.message }}</p>
+                    @if (brokerConfigurationDetailMessage(status); as detailMessage) {
+                      <p class="configuration-status">{{ detailMessage }}</p>
+                    }
                     @if (!status.credentialStorageAvailable) {
                       <p class="configuration-status">
                         Sensitive configuration is unavailable for this account or vault setup.
                       </p>
                     }
-                    @if (status.callbackStatus === 'NOT_APPLICABLE') {
-                      <p class="callback-not-applicable" role="status">
-                        OAuth callback: Not applicable for this broker.
-                      </p>
+                    @if (!isBrokerConfigurationEditing(broker.id)) {
+                      <div class="broker-actions">
+                        <button
+                          mat-raised-button
+                          color="primary"
+                          type="button"
+                          [disabled]="!ready()
+                            || !status.credentialStorageAvailable
+                            || configurationSaving() !== null"
+                          (click)="openBrokerConfigurationEditor(broker)">
+                          {{ status.configured ? 'Replace credentials' : 'Add credentials' }}
+                        </button>
+                        @if (status.configured) {
+                          <button
+                            mat-button
+                            type="button"
+                            [disabled]="configurationSaving() !== null
+                              || !status.credentialStorageAvailable"
+                            (click)="removeBrokerConfiguration(broker)">
+                            Remove configuration
+                          </button>
+                        }
+                      </div>
                     } @else {
-                      <section
-                        class="callback-guidance"
-                        [attr.aria-label]="broker.name + ' callback configuration'">
-                        <h3>OAuth callback configuration</h3>
-                        <p class="callback-status" role="status">
-                          Status:
-                          <strong>{{ callbackStatusLabel(status.callbackStatus) }}</strong>
+                      <div class="broker-guidance">
+                        <span>Credentials are sent to this broker only.</span>
+                        <a [href]="broker.guide" target="_blank" rel="noopener noreferrer">
+                          API setup guide
+                        </a>
+                      </div>
+                      <form
+                        [formGroup]="credentialForms[broker.id]"
+                        (ngSubmit)="saveBrokerConfiguration(broker)">
+                        @for (field of broker.fields; track field.name) {
+                          <label class="settings-field">
+                            <span>{{ field.label }}</span>
+                            <span class="input-with-action">
+                              <input
+                                [type]="field.secret && !isBrokerCredentialVisible(broker.id, field.name)
+                                  ? 'password'
+                                  : 'text'"
+                                [formControlName]="field.name"
+                                autocomplete="off"
+                                spellcheck="false" />
+                              @if (field.secret) {
+                                <button
+                                  class="visibility-toggle"
+                                  type="button"
+                                  [attr.aria-pressed]="isBrokerCredentialVisible(broker.id, field.name)"
+                                  [attr.aria-label]="
+                                    (isBrokerCredentialVisible(broker.id, field.name) ? 'Hide ' : 'Show ')
+                                    + field.label
+                                  "
+                                  (click)="toggleBrokerCredentialVisibility(broker.id, field.name)">
+                                  {{ isBrokerCredentialVisible(broker.id, field.name) ? 'Hide' : 'Show' }}
+                                </button>
+                              }
+                            </span>
+                            <small>{{ field.help }}</small>
+                            @if (credentialForms[broker.id].controls[field.name].touched
+                              && credentialForms[broker.id].controls[field.name].invalid) {
+                              <small class="field-error" role="alert">
+                                Enter a non-empty value without control characters.
+                              </small>
+                            }
+                          </label>
+                        }
+                        <div class="broker-actions">
+                          <button
+                            mat-raised-button
+                            color="primary"
+                            type="submit"
+                            [disabled]="!ready()
+                              || !form.controls.brokerCredentialStorageConsent.value
+                              || !status.credentialStorageAvailable
+                              || configurationSaving() !== null">
+                            {{ configurationSaving() === broker.id
+                              ? 'Saving...'
+                              : status.configured ? 'Replace credentials' : 'Save configuration' }}
+                          </button>
+                          <button
+                            mat-button
+                            type="button"
+                            [disabled]="configurationSaving() !== null"
+                            (click)="cancelBrokerConfigurationEdit(broker)">
+                            Cancel
+                          </button>
+                        </div>
+                      </form>
+                    }
+
+                    <details class="connection-help">
+                      <summary>Connection Setup</summary>
+                      @if (status.callbackStatus === 'NOT_APPLICABLE') {
+                        <p class="callback-not-applicable" role="status">
+                          OAuth callback: Not applicable for this broker.
                         </p>
-                        @if (status.callbackStatus === 'AVAILABLE' && status.callbackUrl) {
-                          <p>
-                            Register this exact URL in the
-                            {{ callbackRegistrationTarget(broker.id) }} redirect/callback
-                            setting. It must match exactly.
+                      } @else {
+                        <section
+                          class="callback-guidance"
+                          [attr.aria-label]="broker.name + ' callback configuration'">
+                          <h3>OAuth callback configuration</h3>
+                          <p class="callback-status" role="status">
+                            Status:
+                            <strong>{{ callbackStatusLabel(status.callbackStatus) }}</strong>
                           </p>
-                          <div class="callback-url-row">
-                            <code>{{ status.callbackUrl }}</code>
-                            <button
-                              mat-button
-                              class="copy-callback-url"
-                              type="button"
-                              [attr.aria-label]="'Copy ' + broker.name + ' callback URL'"
-                              (click)="copyCallbackUrl(broker)">
-                              Copy URL
-                            </button>
-                          </div>
-                          @if (copiedCallbackFor() === broker.id) {
-                            <p role="status">Callback URL copied.</p>
-                          }
-                          @if (callbackCopyErrorFor() === broker.id) {
-                            <p class="callback-error" role="alert">
-                              Clipboard access failed. Select and copy the displayed URL.
+                          @if (status.callbackStatus === 'AVAILABLE' && status.callbackUrl) {
+                            <p>
+                              Register this exact URL in the
+                              {{ callbackRegistrationTarget(broker.id) }} redirect/callback
+                              setting. It must match exactly.
+                            </p>
+                            <div class="callback-url-row">
+                              <code>{{ status.callbackUrl }}</code>
+                              <button
+                                mat-button
+                                class="copy-callback-url"
+                                type="button"
+                                [attr.aria-label]="'Copy ' + broker.name + ' callback URL'"
+                                (click)="copyCallbackUrl(broker)">
+                                Copy URL
+                              </button>
+                            </div>
+                            @if (copiedCallbackFor() === broker.id) {
+                              <p role="status">Callback URL copied.</p>
+                            }
+                            @if (callbackCopyErrorFor() === broker.id) {
+                              <p class="callback-error" role="alert">
+                                Clipboard access failed. Select and copy the displayed URL.
+                              </p>
+                            }
+                          } @else if (status.callbackStatus === 'MISSING') {
+                            <p class="callback-error">
+                              No callback URL is configured by this installation. Ask the
+                              administrator to configure it before connecting this broker.
+                            </p>
+                          } @else {
+                            <p class="callback-error">
+                              The configured callback is invalid or does not match the
+                              InvestIQ callback route. Ask the administrator to correct it.
                             </p>
                           }
-                        } @else if (status.callbackStatus === 'MISSING') {
-                          <p class="callback-error">
-                            No callback URL is configured by this installation. Ask the
-                            administrator to configure it before connecting this broker.
-                          </p>
-                        } @else {
-                          <p class="callback-error">
-                            The configured callback is invalid or does not match the
-                            InvestIQ callback route. Ask the administrator to correct it.
-                          </p>
-                        }
-                      </section>
-                    }
-                  }
-                  <div class="broker-guidance">
-                    <span>PRIVATE / CONFIDENTIAL · Credentials are sent to this broker only.</span>
-                    <a [href]="broker.guide" target="_blank" rel="noopener noreferrer">
-                      API setup guide
-                    </a>
-                  </div>
-                  <form
-                    [formGroup]="credentialForms[broker.id]"
-                    (ngSubmit)="saveBrokerConfiguration(broker)">
-                    @for (field of broker.fields; track field.name) {
-                      <label class="settings-field">
-                        <span>{{ field.label }}</span>
-                        <span class="input-with-action">
-                          <input
-                            [type]="field.secret && !isBrokerCredentialVisible(broker.id, field.name)
-                              ? 'password'
-                              : 'text'"
-                            [formControlName]="field.name"
-                            autocomplete="off"
-                            spellcheck="false" />
-                          @if (field.secret) {
-                            <button
-                              class="visibility-toggle"
-                              type="button"
-                              [attr.aria-pressed]="isBrokerCredentialVisible(broker.id, field.name)"
-                              [attr.aria-label]="
-                                (isBrokerCredentialVisible(broker.id, field.name) ? 'Hide ' : 'Show ')
-                                + field.label
-                              "
-                              (click)="toggleBrokerCredentialVisibility(broker.id, field.name)">
-                              {{ isBrokerCredentialVisible(broker.id, field.name) ? 'Hide' : 'Show' }}
-                            </button>
-                          }
-                        </span>
-                        <small>{{ field.help }}</small>
-                        @if (credentialForms[broker.id].controls[field.name].touched
-                          && credentialForms[broker.id].controls[field.name].invalid) {
-                          <small class="field-error" role="alert">
-                            Enter a non-empty value without control characters.
-                          </small>
-                        }
-                      </label>
-                    }
-                    <div class="broker-actions">
-                      <button
-                        mat-raised-button
-                        color="primary"
-                        type="submit"
-                        [disabled]="!ready()
-                          || !form.controls.brokerCredentialStorageConsent.value
-                          || !configurationStatus(broker.id)?.credentialStorageAvailable
-                          || configurationSaving() !== null">
-                        {{ configurationSaving() === broker.id ? 'Saving...' : 'Save' }}
-                      </button>
-                      @if (configurationStatus(broker.id)?.configured) {
-                        <button
-                          mat-button
-                          type="button"
-                          [disabled]="configurationSaving() !== null
-                            || !configurationStatus(broker.id)?.credentialStorageAvailable"
-                          (click)="removeBrokerConfiguration(broker)">
-                          Remove configuration
-                        </button>
+                        </section>
                       }
-                    </div>
-                  </form>
+                    </details>
+                  }
                 </div>
               </details>
             }
@@ -467,18 +509,17 @@
                   <span role="columnheader">Provider</span>
                   <span role="columnheader">Model</span>
                   <span role="columnheader">Active</span>
-                  <span role="columnheader">Edit</span>
-                  <span role="columnheader">Delete</span>
+                  <span role="columnheader">Actions</span>
                 </div>
                 @for (profile of preferences().aiProviderProfiles ?? []; track profile.id) {
                   <div class="ai-config-row" role="row">
                     <span role="cell">
                       {{ profile.name || aiProviderName(profile.providerId) }}
                       @if (aiCredentialStatus(profile); as status) {
-                        <small class="configuration-status">
-                          {{ status.configured ? 'Encrypted'
-                            : status.expired ? 'Saved API key expired'
-                              : 'No API key saved' }}
+                        <small
+                          class="configuration-badge"
+                          [class.configured]="status.configured">
+                          {{ aiCredentialStatusLabel(profile) }}
                         </small>
                       } @else if (isLocalCredentialScope()) {
                         <small class="configuration-status">Credential status has not been verified.</small>
@@ -489,10 +530,7 @@
                       }
                       @if (profile.providerId === 'GEMINI') {
                         <small class="configuration-status">
-                          Portfolio AI Thesis
-                          {{ preferences().activeAiProviderProfileId === profile.id
-                            ? 'uses this Gemini profile when its key is available.'
-                            : 'can use this Gemini profile when its key is available.' }}
+                          Portfolio AI Thesis is currently paused.
                         </small>
                       }
                     </span>
@@ -510,7 +548,7 @@
                         </button>
                       }
                     </span>
-                    <span role="cell">
+                    <span class="ai-provider-actions" role="cell">
                       <button
                         mat-button
                         type="button"
@@ -518,14 +556,22 @@
                         (click)="openAiProviderEditor(profile)">
                         Edit
                       </button>
-                    </span>
-                    <span role="cell">
+                      <button
+                        mat-button
+                        type="button"
+                        [disabled]="!ready() || aiConfigurationSaving()"
+                        (click)="openAiProviderEditor(profile)">
+                        {{ aiCredentialStatus(profile)?.configured
+                          || aiCredentialStatus(profile)?.expired
+                          ? 'Replace API key'
+                          : 'Add API key' }}
+                      </button>
                       <button
                         mat-button
                         type="button"
                         [disabled]="!ready() || aiConfigurationSaving()"
                         (click)="removeAiProviderConfiguration(profile)">
-                        Delete
+                        Remove
                       </button>
                     </span>
                   </div>
@@ -534,58 +580,45 @@
             }
           </section>
         }
+        <footer class="settings-footer">
+          <div class="consent-area" [formGroup]="form">
+            <label class="consent-check">
+              <input
+                type="checkbox"
+                formControlName="brokerCredentialStorageConsent"
+                [disabled]="!ready()
+                  || saving()
+                  || brokerConfigurationLoading()
+                  || (!canPersistBrokerCredentials()
+                    && !form.controls.brokerCredentialStorageConsent.value)" />
+              <span>
+                I explicitly consent to save my private/confidential fields encrypted
+                for future sessions.
+              </span>
+            </label>
+            <p class="field-guidance">
+              Without consent, sensitive values remain session-only and are not saved.
+            </p>
+          </div>
+          <div class="settings-actions">
+            <button
+              mat-button
+              type="button"
+              [disabled]="!ready() || saving()"
+              (click)="discardChanges()">
+              Discard changes
+            </button>
+            <button
+              mat-raised-button
+              color="primary"
+              type="button"
+              [disabled]="!ready() || saving() || loading()"
+              (click)="save()">
+              {{ saving() ? 'Saving...' : 'Save user settings' }}
+            </button>
+          </div>
+        </footer>
       </div>
-
-      <footer class="dialog-footer">
-        <div class="privacy-notice" role="note">
-          <strong>Privacy notice:</strong> Sensitive profile fields and credentials
-          are stored only in the encrypted backend vault with your consent. The
-          vault is available only in local mode; encryption does not protect data
-          from someone with access to the device.
-        </div>
-        <div class="consent-area" [formGroup]="form">
-          <label class="consent-check">
-            <input
-              type="checkbox"
-              formControlName="brokerCredentialStorageConsent"
-              [disabled]="!ready()
-                || saving()
-                || brokerConfigurationLoading()
-                || (!canPersistBrokerCredentials()
-                  && !form.controls.brokerCredentialStorageConsent.value)" />
-            <span>
-              I explicitly consent to save my private/confidential fields encrypted
-              for future sessions.
-            </span>
-          </label>
-          <p class="field-guidance">
-            Optional. If unchecked, public preferences are still saved but
-            private/confidential values are removed from saved storage.
-          </p>
-        </div>
-        <p class="data-classification">
-          <strong>PUBLIC:</strong> broker names/types, endpoint URLs/paths, and model
-          choices are saved by default.
-          <strong>PRIVATE / CONFIDENTIAL:</strong> your name, email, phone, broker
-          keys/secrets/passwords, and AI API keys are saved only with the consent
-          above; otherwise enter them again in each new app session. Notification
-          delivery credentials are configured by the app operator and are not
-          entered here.
-        </p>
-        <div class="dialog-actions">
-          <button mat-button type="button" [disabled]="saving()" (click)="closeSettings()">
-            Cancel
-          </button>
-          <button
-            mat-raised-button
-            color="primary"
-            type="button"
-            [disabled]="!ready() || saving() || loading()"
-            (click)="save()">
-            {{ saving() ? 'Saving...' : 'Save user settings' }}
-          </button>
-        </div>
-      </footer>
     }
-  </section>
-</div>
+  </div>
+</section>

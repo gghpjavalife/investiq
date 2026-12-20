@@ -55,8 +55,7 @@ const BROKER_IDS: readonly BrokerId[] = [
   'UPSTOX',
   'ZERODHA',
   'ANGEL_ONE',
-  'DHAN',
-  'CUSTOM'
+  'DHAN'
 ];
 
 export const AI_PROVIDER_IDS: readonly AiProviderId[] = [

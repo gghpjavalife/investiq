@@ -20,7 +20,7 @@ async function saveProfile(
   await expect(page.locator('.settings-success'))
     .toContainText('Settings saved successfully.');
   await page.getByRole('button', { name: 'OK' }).click();
-  await page.getByRole('link', { name: 'User settings' }).click();
+  await page.getByRole('link', { name: 'User Settings' }).click();
   await expect(page.getByRole('textbox', { name: 'Your name' })).toHaveValue(name);
   await expect(page.getByRole('textbox', { name: 'Email address' })).toHaveValue(email);
 }

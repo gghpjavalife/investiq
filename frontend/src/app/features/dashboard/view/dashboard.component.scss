@@ -4,7 +4,7 @@
 }
 
 .account-context {
-  margin-bottom: 1.15rem;
+  margin-bottom: 0.55rem;
 }
 
 .connected-state {
@@ -12,26 +12,39 @@
 }
 
 .connected-account-context {
-  margin-bottom: 0.8rem;
+  margin-bottom: 0.5rem;
 }
 
 .portfolio-guidance,
 .oauth-guidance {
   color: #b5bfce;
   line-height: 1.5;
+  font-size: 0.75rem;
 }
 
 .portfolio-guidance {
-  margin: 0 0 0.8rem;
-  font-size: 0.75rem;
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.disconnected-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.65rem;
+}
+
+.disconnected-state > app-loading,
+.disconnected-state > app-error-message {
+  flex: 1 0 100%;
 }
 
 .broker-selection {
   display: inline-flex;
   max-width: 100%;
   align-items: center;
-  gap: 0.5rem;
-  margin: 0.55rem 0;
+  gap: 0.4rem;
+  margin: 0;
 }
 
 .broker-selection label {
@@ -40,17 +53,25 @@
   font-weight: 650;
 }
 
-.broker-selection select {
+.broker-selection select,
+.broker-switcher select {
   width: auto;
   max-width: 100%;
-  min-width: 11rem;
-  min-height: 2.25rem;
-  padding: 0 0.55rem;
-  border: 1px solid rgb(201 162 39 / 58%);
-  border-radius: 0.55rem;
+  min-height: 2rem;
+  padding: 0 0.45rem;
+  border: 1px solid rgb(201 162 39 / 38%);
+  border-radius: 0.4rem;
   background: #101827;
   color: #e6eaf2;
   font: inherit;
+}
+
+.broker-selection select {
+  min-width: 11rem;
+  min-height: 2.1rem;
+  padding: 0 0.55rem;
+  border-color: rgb(201 162 39 / 58%);
+  border-radius: 0.55rem;
 }
 
 .broker-selection select:focus-visible,
@@ -62,14 +83,16 @@
 .broker-credential-field {
   display: grid;
   min-width: 0;
-  gap: 0.3rem;
+  gap: 0.22rem;
   color: #e6eaf2;
   font-size: 0.82rem;
   font-weight: 650;
 }
 
 .broker-credential-field input {
-  min-height: 2.45rem;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 2.25rem;
   padding: 0 0.65rem;
   border: 1px solid rgb(201 162 39 / 38%);
   border-radius: 0.45rem;
@@ -77,6 +100,18 @@
   color: #e6eaf2;
   font: inherit;
   opacity: 1;
+}
+
+.broker-credential-input {
+  display: flex;
+  min-width: 0;
+  align-items: stretch;
+  gap: 0.35rem;
+}
+
+.broker-credential-input input {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .broker-credential-field input:disabled {
@@ -95,10 +130,6 @@
   margin: 0.5rem 0 0.8rem;
 }
 
-.portfolio-guidance a {
-  color: #f2c94c;
-}
-
 .broker-connect-button:not(:disabled) {
   border: 1px solid #16a34a !important;
   border-radius: 0.75rem !important;
@@ -113,19 +144,12 @@
 .broker-empty,
 .empty,
 .stale {
-  margin: 0.65rem 0;
-  padding: 0.8rem;
+  margin: 0.35rem 0;
+  padding: 0.55rem 0.7rem;
   border: 1px solid rgb(201 162 39 / 32%);
   border-radius: 0.55rem;
   background: rgb(201 162 39 / 7%);
   color: #e6eaf2;
-}
-
-.broker-state {
-  display: grid;
-  justify-items: start;
-  gap: 0.35rem;
-  margin-top: 0.55rem;
 }
 
 .broker-status-line {
@@ -145,20 +169,16 @@
   color: #e6eaf2;
   font-size: 0.72rem;
   font-weight: 700;
-  text-transform: capitalize;
 }
 
 .connection-status[data-status="connected"] {
-  border-color: rgb(74 222 128 / 50%);
+  border-color: rgb(34 197 94 / 55%);
+  background: rgb(34 197 94 / 10%);
   color: #86efac;
 }
 
-.connection-status[data-status="not_configured"] {
-  border-color: #e6b800;
-  color: #f2c94c;
-}
-
 .connection-status[data-status="connecting"],
+.connection-status[data-status="disconnecting"],
 .connection-status[data-status="loading"] {
   border-color: rgb(96 165 250 / 65%);
   color: #bfdbfe;
@@ -171,7 +191,8 @@
 }
 
 .credential-status {
-  padding: 0.6rem 0.75rem;
+  margin: 0;
+  padding: 0.4rem 0.55rem;
   border: 1px solid rgb(201 162 39 / 38%);
   border-inline-start-width: 3px;
   border-radius: 0.5rem;
@@ -179,13 +200,8 @@
   color: #e6eaf2;
 }
 
-.credential-status[data-status="not_configured"] {
-  border-color: rgb(230 184 0 / 65%);
-  background: rgb(230 184 0 / 9%);
-  color: #f2c94c;
-}
-
 .credential-status[data-status="connecting"],
+.credential-status[data-status="disconnecting"],
 .credential-status[data-status="loading"] {
   border-color: rgb(96 165 250 / 65%);
   background: rgb(96 165 250 / 8%);
@@ -209,7 +225,7 @@
 }
 
 .broker-state > p {
-  margin: 0.5rem 0;
+  margin: 0;
 }
 
 .connected-note {
@@ -231,7 +247,8 @@
   color: #b5bfce;
 }
 
-.connected-controls input[type="checkbox"] {
+.connected-controls input[type="checkbox"],
+.broker-status-grid input[type="checkbox"] {
   accent-color: #e6b800;
 }
 
@@ -241,75 +258,21 @@
   opacity: 1;
 }
 
-.broker-status-grid {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.35rem 0.55rem;
-}
-
-.broker-status-grid > label,
-.broker-switcher {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  color: #b5bfce;
-  font-size: 0.8rem;
-}
-
-.broker-status-line {
-  flex: 1 1 15rem;
-}
-
-.broker-switcher select {
-  width: auto;
-  max-width: 100%;
-  min-height: 2rem;
-  padding: 0 0.45rem;
-  border: 1px solid rgb(201 162 39 / 38%);
-  border-radius: 0.4rem;
-  background: #101827;
-  color: #e6eaf2;
-  font: inherit;
-}
-
-.broker-status-grid input[type="checkbox"] {
-  accent-color: #e6b800;
-}
-
-.sync-status {
-  margin: 0.4rem 0;
-}
-
 .refresh-diagnostics {
-  color: #e6eaf2;
-  font-size: 0.8rem;
-}
-
-.refresh-diagnostics summary {
-  width: fit-content;
-  color: #f2c94c;
-  cursor: pointer;
-}
-
-.refresh-diagnostics [data-status="error"],
-.refresh-diagnostics [data-status="unavailable"] {
-  color: #fca5a5;
+  margin: 0;
+  color: #cbd5e1;
+  font-size: 0.72rem;
 }
 
 .refresh-error-detail {
   color: #fca5a5;
 }
 
-.oauth-guidance {
-  font-size: 0.75rem;
-}
-
 .metric-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 0.75rem;
-  margin: 0 0 0.55rem;
+  gap: 0.55rem;
+  margin: 0 0 0.35rem;
 }
 
 .stale {
@@ -317,86 +280,44 @@
   color: #fcd34d;
 }
 
-.portfolio-thesis {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 0.6rem;
-  margin: 0.4rem 0 0.7rem;
-}
-
-.portfolio-thesis .credential-status,
-.portfolio-thesis-result {
-  flex-basis: 100%;
-}
-
-.portfolio-thesis-dialog-backdrop {
-  position: fixed;
-  z-index: 1000;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  padding: 1rem;
-  background: #000b;
-}
-
-.portfolio-thesis-dialog {
-  display: grid;
-  width: min(100%, 38rem);
-  max-height: min(90vh, 48rem);
-  gap: 0.85rem;
-  overflow: auto;
-  padding: 1.25rem;
-  border: 1px solid rgb(201 162 39 / 55%);
-  border-radius: 0.75rem;
-  background: #101827;
-}
-
-.portfolio-thesis-dialog a {
-  color: #f2c94c;
-}
-
-.thesis-consent {
-  display: flex;
-  gap: 0.55rem;
-}
-
 .holdings-section {
   min-width: 0;
 }
 
 .holdings-tabs {
-  display: flex;
   min-width: 0;
-  align-items: stretch;
-  justify-content: space-between;
-  gap: 0.55rem;
-  overflow-x: auto;
-  margin-bottom: 0.6rem;
-  overscroll-behavior-x: contain;
-  scrollbar-width: thin;
-  touch-action: pan-x;
+  margin-bottom: 0.4rem;
+  padding: 0.2rem;
+  border: 1px solid rgb(201 162 39 / 25%);
+  border-radius: 0.65rem;
+  background: rgb(15 21 32 / 72%);
+}
+
+.holdings-tab-list {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.2rem;
 }
 
 .holdings-tabs button {
   position: relative;
   display: inline-flex;
   min-width: 0;
-  min-height: 2.75rem;
-  flex: 1 1 0;
+  min-height: 2.2rem;
+  width: 100%;
   align-items: center;
   justify-content: center;
-  padding: 0.6rem 0.5rem;
+  padding: 0.35rem 0.65rem;
   border: 1px solid rgb(201 162 39 / 32%);
-  border-radius: 0.7rem;
+  border-radius: 0.45rem;
   background: rgb(255 255 255 / 2.5%);
   color: #e6eaf2;
   cursor: pointer;
   font: inherit;
-  font-size: 0.86rem;
+  font-size: 0.8rem;
   white-space: nowrap;
 }
-
 
 .holdings-tabs button:hover {
   background: rgb(255 255 255 / 7%);
@@ -411,7 +332,7 @@
 
 .holdings-panel {
   min-width: 0;
-  padding-top: 0.8rem;
+  padding-top: 0.45rem;
 }
 
 .holdings-panel:focus-visible {
@@ -518,29 +439,30 @@ dd.unavailable {
 }
 
 @media (max-width: 900px) {
-  .holdings-tabs {
-    justify-content: flex-start;
-  }
-
-  .holdings-tabs button {
-    flex: 0 0 auto;
-    white-space: nowrap;
-  }
-
   .holdings-table-footer {
     justify-content: flex-start;
   }
 }
 
 @media (max-width: 640px) {
-  .broker-selection {
-    align-items: flex-start;
-    flex-direction: column;
+  .holdings-tab-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .portfolio-thesis {
-    align-items: flex-start;
-    flex-direction: column;
+  .broker-selection {
+    flex-wrap: wrap;
+  }
+
+  .broker-status-line {
+    flex-basis: 100%;
+  }
+
+  .broker-credential-setup {
+    width: 100%;
+  }
+
+  .broker-credential-setup form {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .metric-grid {

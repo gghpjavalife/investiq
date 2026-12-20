@@ -40,8 +40,7 @@
             {{ broker.configurationSaved ? 'saved in local vault' : 'not saved in User Settings' }}
           </p>
           @if (!broker.authorizationAvailable
-            && broker.authMethod !== 'ANGEL_ONE_CREDENTIAL_TOTP'
-            && broker.authMethod !== 'CUSTOM_OPERATOR_CONFIG') {
+            && broker.authMethod !== 'ANGEL_ONE_CREDENTIAL_TOTP') {
             <p class="notice">
               Save broker app credentials in User Settings and verify the installation callback.
             </p>

@@ -187,15 +187,14 @@ describe('DashboardComponent', () => {
     fixture.detectChanges();
 
     const page = fixture.nativeElement as HTMLElement;
-    expect(page.textContent).toContain('Connect a broker to view your portfolio.');
-
     const brokerSelect = page.querySelector('select') as HTMLSelectElement;
     expect(brokerSelect.value).toBe('UPSTOX');
-    expect(page.textContent).toContain(
-      'Configure broker credentials in User Settings to connect.'
-    );
+    expect(page.textContent).not.toContain('Connect a broker to view your portfolio.');
+    expect(page.textContent).toContain('Configure broker credentials to connect.');
     expect(page.textContent).toContain('Not configured');
-    expect(page.textContent).toContain('Configure Upstox credentials below, then connect.');
+    expect(page.querySelector('.portfolio-guidance')).toBeNull();
+    expect(page.querySelector('details.credential-security-help')?.hasAttribute('open'))
+      .toBe(false);
     expect(page.querySelectorAll('.broker-credential-field')).toHaveLength(2);
     expect(page.querySelector('input#portfolio-upstox-api_key')?.getAttribute('type')).toBe('password');
     expect(page.querySelector('input#portfolio-upstox-api_secret')?.getAttribute('type')).toBe('password');
@@ -402,7 +401,7 @@ describe('DashboardComponent', () => {
     expect(page.querySelector('.connection-status')?.textContent)
       .toContain('Authorization required');
     expect(page.querySelector('.credential-status')?.textContent)
-      .toContain('Connect this broker to view your portfolio.');
+      .toContain('Authorization required. Connect to continue.');
     expect(page.querySelector('.broker-credential-setup')).toBeNull();
     expect(page.querySelector('button.broker-connect-button')?.hasAttribute('disabled'))
       .toBe(false);
@@ -736,7 +735,9 @@ describe('DashboardComponent', () => {
 
     const page = fixture.nativeElement as HTMLElement;
     expect(page.querySelector('main.dashboard')?.getAttribute('data-presentation-state')).toBe('connected-empty');
-    expect(page.textContent).toContain('Upstox connected');
+    expect(page.querySelector('.connected-broker-name')?.textContent).toBe('Upstox');
+    expect(page.querySelector('.connection-status[data-status="connected"]')?.textContent)
+      .toContain('Connected');
     expect(page.textContent).not.toContain('Synthetic broker status.');
     expect(page.querySelectorAll('app-metric-card')).toHaveLength(4);
     expect(page.querySelectorAll('.metric-card-icon')).toHaveLength(4);
@@ -767,9 +768,13 @@ describe('DashboardComponent', () => {
     expect(page.querySelector('.broker-status-grid input[role="switch"][disabled]')).toBeNull();
     expect((page.querySelector('.broker-status-grid input[role="switch"]') as HTMLInputElement).checked).toBe(true);
     expect(page.querySelector('button[aria-describedby="broker-auth-guidance"]')).toBeNull();
-    const thesisButton = Array.from(page.querySelectorAll('button'))
-      .find(button => button.textContent?.includes('Portfolio AI Thesis')) as HTMLButtonElement;
-    expect(thesisButton.disabled).toBe(true);
+    const thesisTab = Array.from(page.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+      .find(button => button.textContent?.includes('AI Thesis'))!;
+    expect(thesisTab.disabled).toBe(false);
+    thesisTab.click();
+    fixture.detectChanges();
+    expect(page.textContent).toContain('AI Thesis is paused.');
+    expect(intelligenceApi.portfolioThesis).not.toHaveBeenCalled();
     expect(page.querySelector('.holdings-table')).toBeNull();
     const fnoTab = Array.from(page.querySelectorAll('[role="tab"]'))
       .find(button => button.textContent?.includes('F&O')) as HTMLButtonElement;
@@ -1041,7 +1046,7 @@ describe('DashboardComponent', () => {
       message: 'HTTP 503: temporary synchronization failure'
     }));
     fixture.detectChanges();
-    expect(page.textContent).toContain('Refresh failed. Reconnect or check diagnostics.');
+    expect(page.textContent).toContain('Refresh failed. Reconnect or check technical details.');
     expect(page.querySelector('.refresh-diagnostics')).not.toBeNull();
     expect(page.textContent).toContain('HTTP 503: temporary synchronization failure');
     expect(page.textContent).not.toContain('showing the last successful data');
@@ -1142,9 +1147,14 @@ describe('DashboardComponent', () => {
       }
     }));
     fixture.detectChanges();
-    expect(fixture.componentInstance.portfolioCashLabel()).toContain('Stale');
-    expect(fixture.componentInstance.portfolioValueLabel()).toContain('(stale)');
+    expect(fixture.componentInstance.portfolioCashLabel()).toContain('797.76');
+    expect(fixture.componentInstance.portfolioCashLabel()).not.toContain('Stale');
+    expect(fixture.componentInstance.portfolioValueLabel()).toContain('1,034,107.76');
+    expect(fixture.componentInstance.portfolioValueLabel()).not.toContain('(stale)');
+    expect(fixture.componentInstance.portfolioMetricStatus()).toBe('Stale');
     expect(fixture.componentInstance.portfolioTotalValue()).toBe(1034107.76);
+    expect((fixture.nativeElement as HTMLElement)
+      .querySelectorAll('.metric-card-status[data-status="stale"]')).toHaveLength(2);
 
     store.dispatch(syncBrokerSuccess({
       result: {
@@ -1158,6 +1168,7 @@ describe('DashboardComponent', () => {
     fixture.detectChanges();
     expect(fixture.componentInstance.portfolioCashLabel()).not.toContain('Stale');
     expect(fixture.componentInstance.portfolioValueLabel()).not.toContain('(stale)');
+    expect(fixture.componentInstance.portfolioMetricStatus()).toBeNull();
 
     loadHoldings([]);
     store.dispatch(syncBrokerSuccess({
@@ -1321,7 +1332,7 @@ describe('DashboardComponent', () => {
     expect((fixture.nativeElement as HTMLElement).textContent)
       .not.toContain('No equity holdings were returned by the connected broker.');
     expect((fixture.nativeElement as HTMLElement).textContent)
-      .toContain('Refresh failed. Reconnect or check diagnostics.');
+      .toContain('Refresh failed. Reconnect or check technical details.');
   });
 
   it('shows the fixed 423 pause and nightly settlement messages without exponential backoff', () => {
@@ -1424,67 +1435,34 @@ describe('DashboardComponent', () => {
     }
   });
 
-  it('enables Portfolio AI Thesis for supported trading holdings and broker cash', () => {
+  it('shows a paused AI Thesis tab without making AI requests', () => {
     const fixture = TestBed.createComponent(DashboardComponent);
     fixture.detectChanges();
     loadSyntheticBroker();
     loadHoldings([{ ...holding('SYNTH-TRADE'), assetType: 'Trading' }]);
     fixture.detectChanges();
 
-    expect(fixture.componentInstance.canRequestPortfolioThesis()).toBe(true);
-
-    TestBed.inject(Store).dispatch(calculatePortfolioSuccess({
-      portfolio: {
-        grossExposure: 0,
-        netMarketValue: 0,
-        investedValue: 0,
-        profitLoss: 0,
-        returnPercentage: 0,
-        holdings: []
-      }
+    const page = fixture.nativeElement as HTMLElement;
+    const tabs = Array.from(page.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    const thesisTab = tabs.find(button => button.textContent?.includes('AI Thesis'))!;
+    expect(page.querySelector('.holdings-panel')?.textContent)
+      .not.toContain('AI Thesis is paused.');
+    tabs[0].dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'End',
+      bubbles: true
     }));
-    TestBed.inject(Store).dispatch(syncBrokerSuccess({
-      result: {
-        broker: 'UPSTOX',
-        availableCash: 500,
-        holdings: {
-          grossExposure: 0,
-          netMarketValue: 0,
-          investedValue: 0,
-          profitLoss: 0,
-          returnPercentage: 0,
-          holdings: []
-        },
-        positions: {
-          grossExposure: 0,
-          netMarketValue: 0,
-          investedValue: 0,
-          profitLoss: 0,
-          returnPercentage: 0,
-          holdings: []
-        },
-        portfolio: {
-          grossExposure: 0,
-          netMarketValue: 0,
-          investedValue: 0,
-          profitLoss: 0,
-          returnPercentage: 0,
-          holdings: []
-        },
-        ...syncMetadataFields(),
-        fetchedAt: '2026-12-13T04:30:00Z'
-      }
-    }));
-
     fixture.detectChanges();
-    expect(fixture.componentInstance.canRequestPortfolioThesis()).toBe(true);
-    const thesisButton = Array.from(
-      (fixture.nativeElement as HTMLElement).querySelectorAll('button')
-    ).find(button => button.textContent?.includes('Portfolio AI Thesis')) as HTMLButtonElement;
-    expect(thesisButton.disabled).toBe(false);
+
+    expect(tabs.at(-1)).toBe(document.activeElement);
+    expect(thesisTab.getAttribute('aria-selected')).toBe('true');
+    expect(fixture.componentInstance.selectedHoldingsTab()).toBe('AI Thesis');
+    expect(page.querySelector('.holdings-panel')?.textContent)
+      .toContain('AI Thesis is paused.');
+    expect(intelligenceApi.credentialStatus).not.toHaveBeenCalled();
+    expect(intelligenceApi.portfolioThesis).not.toHaveBeenCalled();
   });
 
-  it('shows server-calculated metrics and prompts for missing Gemini configuration', async () => {
+  it('shows server-calculated metrics and preserves table data across tabs', () => {
     const fixture = TestBed.createComponent(DashboardComponent);
     fixture.detectChanges();
     const store = TestBed.inject(Store);
@@ -1530,7 +1508,8 @@ describe('DashboardComponent', () => {
       'Equities · 60.0%',
       'Trading · 0.0%',
       'Mutual Funds · 40.0%',
-      'F&O · 0.0%'
+      'F&O · 0.0%',
+      'AI Thesis'
     ]);
     expect(page.textContent).toContain('₹900.00');
     expect(page.textContent).toContain('₹100.00');
@@ -1547,15 +1526,6 @@ describe('DashboardComponent', () => {
     expect(fundRow?.textContent).not.toContain('NOT RATED');
     expect(fundRow?.getAttribute('data-return-tint')).toBe('strong-gain');
     expect(page.querySelector('main.dashboard')?.getAttribute('data-presentation-state')).toBe('connected-holdings');
-    const thesisButton = Array.from(page.querySelectorAll('button'))
-      .find(button => button.textContent?.includes('Portfolio AI Thesis')) as HTMLButtonElement;
-    expect(thesisButton.disabled).toBe(false);
-    thesisButton.click();
-    fixture.detectChanges();
-    await fixture.whenStable();
-    fixture.detectChanges();
-    expect(page.textContent).toContain('Gemini is not configured in User Settings.');
-    expect(page.querySelector('[role="dialog"]')).not.toBeNull();
   });
 
   it('renders saved technical indicators and strength in the Trading tab', () => {
@@ -1599,251 +1569,6 @@ describe('DashboardComponent', () => {
     expect(fixture.componentInstance.financialSign(rsiHolding(75), 'rsi')).toBe('warning');
     expect(fixture.componentInstance.financialSign(rsiHolding(76), 'rsi')).toBe('negative');
     fixture.destroy();
-  });
-
-  it('uses the saved Gemini profile and session-caches a normalized response', async () => {
-    const profile = {
-      id: '00000000-0000-4000-8000-000000000001',
-      providerId: 'GEMINI' as const,
-      name: 'Gemini',
-      model: 'gemini-3.8-flash',
-      baseUrl: ''
-    };
-    settingsStorage.getPreferences.mockResolvedValue({
-      ...DEFAULT_APPLICATION_PREFERENCES,
-      aiProviderProfiles: [profile]
-    });
-    intelligenceApi.credentialStatus.mockReturnValue(of({
-      configurationId: profile.id,
-      providerId: 'GEMINI',
-      configured: true,
-      credentialStorageAvailable: true,
-      expired: false,
-      expiresAt: null
-    }));
-    intelligenceApi.portfolioThesis.mockReturnValue(of({
-      portfolio_health_summary: 'Review supplied data only.',
-      top3_concentration_pct: 0,
-      sector_exposure: [],
-      cash_deployment_guidance: 'Review before deciding.',
-      action_plan: [{
-        symbol: 'ABC',
-        action: 'HOLD' as const,
-        confidence_pct: 70,
-        target_price: null,
-        trailing_stop: null,
-        rationale: 'Synthetic mocked response.'
-      }]
-    }));
-    const fixture = TestBed.createComponent(DashboardComponent);
-    fixture.detectChanges();
-    loadSyntheticBroker();
-    loadHoldings([holding('ABC')]);
-    fixture.detectChanges();
-
-    const button = Array.from(
-      (fixture.nativeElement as HTMLElement).querySelectorAll('button')
-    ).find(item => item.textContent?.includes('Portfolio AI Thesis')) as HTMLButtonElement;
-    button.click();
-    await fixture.whenStable();
-    fixture.detectChanges();
-
-    expect(intelligenceApi.portfolioThesis).toHaveBeenCalledTimes(1);
-    const request = intelligenceApi.portfolioThesis.mock.calls[0][0];
-    expect(request).toMatchObject({
-      configurationId: profile.id,
-      providerId: 'GEMINI',
-      model: 'gemini-3.8-flash',
-      portfolioPayload: {
-        holdings: [{
-          symbol: 'ABC',
-          quantity: 1,
-          market_price: 110,
-          market_value: 110,
-          broker_position: { ticker: 'ABC', qty: 1, ltp: 110 }
-        }],
-        available_cash: null,
-        total_portfolio_value: null
-      }
-    });
-    expect(request).not.toHaveProperty('apiKey');
-    expect((fixture.nativeElement as HTMLElement).textContent)
-      .toContain('Review supplied data only.');
-
-    button.click();
-    await fixture.whenStable();
-    fixture.detectChanges();
-    expect(intelligenceApi.portfolioThesis).toHaveBeenCalledTimes(1);
-    expect((fixture.nativeElement as HTMLElement).textContent)
-      .toContain('session cache');
-  });
-
-  it('previews and explicitly stages validated thesis suggestions in the existing Cart', async () => {
-    const profile = {
-      id: '00000000-0000-4000-8000-000000000001',
-      providerId: 'GEMINI' as const,
-      name: 'Gemini',
-      model: 'gemini-3.8-flash',
-      baseUrl: ''
-    };
-    settingsStorage.getPreferences.mockResolvedValue({
-      ...DEFAULT_APPLICATION_PREFERENCES,
-      aiProviderProfiles: [profile]
-    });
-    intelligenceApi.credentialStatus.mockReturnValue(of({
-      configurationId: profile.id,
-      providerId: 'GEMINI',
-      configured: true,
-      credentialStorageAvailable: true,
-      expired: false,
-      expiresAt: null
-    }));
-    intelligenceApi.portfolioThesis.mockReturnValue(of({
-      portfolio_health_summary: 'Review supplied data only.',
-      top3_concentration_pct: 0,
-      sector_exposure: [],
-      cash_deployment_guidance: 'Review before deciding.',
-      action_plan: [{
-        symbol: 'ABC',
-        action: 'ADD' as const,
-        confidence_pct: 80,
-        target_price: null,
-        trailing_stop: null,
-        rationale: 'Synthetic mocked response.'
-      }]
-    }));
-    previewPortfolioThesisRecommendations.mockResolvedValue([{
-      symbol: 'ABC',
-      action: 'ADD',
-      ticker: 'ABC.NS',
-      quantity: 2,
-      holdingQuantity: 5,
-      price: 110,
-      status: 'ready'
-    }]);
-    addPortfolioThesisRecommendations.mockResolvedValue({
-      items: [],
-      result: { added: 1, skipped: 0 },
-      suggestions: []
-    });
-    const fixture = TestBed.createComponent(DashboardComponent);
-    fixture.detectChanges();
-    loadSyntheticBroker();
-    loadHoldings([holding('ABC', 5)]);
-    TestBed.inject(Store).dispatch(syncBrokerSuccess({
-      result: {
-        broker: 'UPSTOX',
-        availableCash: 100,
-        holdings: {
-          grossExposure: 550,
-          netMarketValue: 550,
-          investedValue: 500,
-          profitLoss: 50,
-          returnPercentage: 10,
-          holdings: []
-        },
-        positions: {
-          grossExposure: 0,
-          netMarketValue: 0,
-          investedValue: 0,
-          profitLoss: 0,
-          returnPercentage: 0,
-          holdings: []
-        },
-        portfolio: {
-          grossExposure: 550,
-          netMarketValue: 550,
-          investedValue: 500,
-          profitLoss: 50,
-          returnPercentage: 10,
-          holdings: []
-        },
-        ...syncMetadataFields(),
-        fetchedAt: '2026-12-13T04:30:00Z'
-      }
-    }));
-    fixture.detectChanges();
-
-    const buttons = () => Array.from(
-      (fixture.nativeElement as HTMLElement).querySelectorAll('button')
-    );
-    buttons().find(item => item.textContent?.includes('Portfolio AI Thesis'))?.click();
-    await fixture.whenStable();
-    fixture.detectChanges();
-
-    const request = intelligenceApi.portfolioThesis.mock.calls[0][0];
-    expect(request.portfolioPayload).toMatchObject({
-      available_cash: 100,
-      total_portfolio_value: 650,
-      holdings: [{
-        symbol: 'ABC',
-        broker_position: { qty: 5, ltp: 110 }
-      }]
-    });
-    expect(previewPortfolioThesisRecommendations).toHaveBeenCalledWith(
-      [{ symbol: 'ABC', action: 'ADD' }],
-      [expect.objectContaining({ symbol: 'ABC', quantity: 5, marketPrice: 110 })],
-      650,
-      100
-    );
-    expect((fixture.nativeElement as HTMLElement).textContent)
-      .toContain('Suggested Cart quantity: 2 whole share(s).');
-    const addButton = buttons().find(item =>
-      item.textContent?.includes('Add Suggested Rebalance Orders to Cart')
-    ) as HTMLButtonElement;
-    expect(addButton.disabled).toBe(false);
-    addButton.click();
-    await fixture.whenStable();
-    fixture.detectChanges();
-
-    expect(addPortfolioThesisRecommendations).toHaveBeenCalledWith(
-      [{ symbol: 'ABC', action: 'ADD' }],
-      [expect.objectContaining({ symbol: 'ABC', quantity: 5, marketPrice: 110 })],
-      650,
-      100
-    );
-    expect((fixture.nativeElement as HTMLElement).textContent)
-      .toContain('1 suggested rebalance order added to Cart. No orders were submitted.');
-  });
-
-  it('does not stage Cart items when the AI thesis request fails', async () => {
-    const profile = {
-      id: '00000000-0000-4000-8000-000000000001',
-      providerId: 'GEMINI' as const,
-      name: 'Gemini',
-      model: 'gemini-3.8-flash',
-      baseUrl: ''
-    };
-    settingsStorage.getPreferences.mockResolvedValue({
-      ...DEFAULT_APPLICATION_PREFERENCES,
-      aiProviderProfiles: [profile]
-    });
-    intelligenceApi.credentialStatus.mockReturnValue(of({
-      configurationId: profile.id,
-      providerId: 'GEMINI',
-      configured: true,
-      credentialStorageAvailable: true,
-      expired: false,
-      expiresAt: null
-    }));
-    intelligenceApi.portfolioThesis.mockReturnValue(
-      throwError(() => new Error('Synthetic AI failure'))
-    );
-    const fixture = TestBed.createComponent(DashboardComponent);
-    fixture.detectChanges();
-    loadSyntheticBroker();
-    loadHoldings([holding('ABC')]);
-    fixture.detectChanges();
-
-    Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button'))
-      .find(item => item.textContent?.includes('Portfolio AI Thesis'))
-      ?.click();
-    await fixture.whenStable();
-    fixture.detectChanges();
-
-    expect(addPortfolioThesisRecommendations).not.toHaveBeenCalled();
-    expect((fixture.nativeElement as HTMLElement).textContent)
-      .toContain('Portfolio AI Thesis could not be completed.');
   });
 
   it('renders GGHP equity columns and filters, sorts, and paginates saved holdings', () => {
@@ -2507,8 +2232,10 @@ describe('DashboardComponent', () => {
     expect(csv).toContain('"ABC,""DEF"');
     expect(csv.split('\r\n')[0]).toContain('"TICKER"');
     expect(csv).toMatch(/"ABC,""DEF","NOT RATED","1","10","10","","",""/);
-    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Portfolio AI Thesis');
-    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Portfolio AI Thesis');
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('AI Thesis');
+    expect(Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll<HTMLButtonElement>('[role="tab"]')
+    ).some(tab => tab.textContent?.includes('AI Thesis'))).toBe(true);
 
     loadHoldings([holding('=1+1')]);
     fixture.detectChanges();

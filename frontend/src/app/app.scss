@@ -7,18 +7,14 @@
   box-sizing: border-box;
   width: min(100%, 1260px);
   margin: 0 auto;
-  padding: 4rem 1rem 2.4rem;
+  padding: 1.1rem 1rem 2rem;
 }
 
 .app-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
+  display: block;
   box-sizing: border-box;
-  margin-bottom: 1rem;
-  padding: 1rem 1.25rem;
+  margin-bottom: 0.65rem;
+  padding: 0.55rem 0.9rem;
   border: 1.5px solid rgb(201 162 39 / 70%);
   border-radius: 14px;
   background: linear-gradient(135deg, rgb(20 28 43 / 98%), rgb(11 18 32 / 98%));
@@ -27,33 +23,30 @@
 
 .header-top {
   display: flex;
-  flex: 1 1 100%;
-  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
+  gap: 0.75rem;
 }
 
 .brand-lockup {
   display: flex;
-  min-width: min(100%, 22rem);
+  min-width: 0;
+  flex: 1 1 auto;
   align-items: center;
-  gap: 0.85rem;
-  padding: 0.2rem 0;
+  gap: 0.65rem;
 }
 
 .brand-badge {
   display: grid;
-  width: 3.15rem;
-  height: 3.15rem;
+  width: 2.65rem;
+  height: 2.65rem;
   flex: none;
   place-items: center;
   border: 1px solid rgb(255 220 100 / 65%);
-  border-radius: 15px;
+  border-radius: 12px;
   background: linear-gradient(135deg, #e6b800, #b8860b);
   box-shadow: 0 6px 18px rgb(201 162 39 / 22%);
   color: #1b1400;
-  font-size: 1.5rem;
+  font-size: 1.3rem;
 }
 
 .brand-copy {
@@ -63,7 +56,7 @@
 .brand-copy h1 {
   margin: 0;
   color: #f2c94c;
-  font-size: 1.8rem;
+  font-size: 1.55rem;
   font-weight: 850;
   letter-spacing: 0.11em;
   line-height: 1.05;
@@ -71,9 +64,9 @@
 }
 
 .brand-expansion {
-  margin: 0.24rem 0 0;
+  margin: 0.12rem 0 0;
   color: #e6eaf2;
-  font-size: 0.88rem;
+  font-size: 0.78rem;
   font-weight: 750;
   letter-spacing: 0.01em;
 }
@@ -85,9 +78,9 @@
 }
 
 .brand-tagline {
-  margin: 0.08rem 0 0;
+  margin: 0.02rem 0 0;
   color: #b5bfce;
-  font-size: 0.78rem;
+  font-size: 0.68rem;
 }
 
 .live-badge {
@@ -132,7 +125,7 @@
 
 .header-actions {
   display: flex;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
@@ -144,32 +137,76 @@
   font-family: inherit;
 }
 
-.settings-link.mat-mdc-button.mat-mdc-button-base {
-  display: inline-flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 0.4rem;
-  min-height: 2.45rem;
-  padding: 0 0.8rem;
-  border: 1px solid rgb(192 148 62 / 72%);
-  border-radius: 9px;
-  background-color: rgb(192 148 62 / 10%);
-  color: #f2c94c;
-  transition: background-color 0.16s ease, border-color 0.16s ease;
+@media (max-width: 900px) {
+  .header-top {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.5rem 0.65rem;
+  }
+
+  .brand-lockup {
+    grid-column: 1 / -1;
+  }
+
+  .header-actions {
+    grid-column: 2;
+  }
+
+  .feature-badges {
+    grid-column: 1;
+  }
 }
 
-.settings-link.mat-mdc-button:hover {
-  border-color: rgb(192 148 62 / 92%);
-  background-color: rgb(192 148 62 / 18%);
+@media (max-width: 640px) {
+  .app-shell {
+    padding: 0.85rem 0.65rem 1.25rem;
+  }
+
+  .app-header {
+    padding: 0.55rem 0.65rem;
+  }
+
+  .brand-lockup {
+    gap: 0.5rem;
+  }
+
+  .brand-badge {
+    width: 2.4rem;
+    height: 2.4rem;
+  }
+
+  .brand-copy h1 {
+    font-size: 1.35rem;
+  }
+
+  .brand-expansion {
+    font-size: 0.68rem;
+  }
+
+  .brand-tagline {
+    font-size: 0.62rem;
+  }
+
+  .header-actions {
+    justify-content: flex-end;
+  }
 }
 
-.settings-link.mat-mdc-button:focus-visible {
-  outline: 2px solid rgb(192 148 62 / 90%);
-  outline-offset: 2px;
-}
+@media (max-width: 420px) {
+  .header-top {
+    grid-template-columns: minmax(0, 1fr);
+  }
 
-.settings-link svg {
-  width: 1.1rem;
-  height: 1.1rem;
-  fill: currentColor;
+  .brand-lockup {
+    grid-column: 1;
+  }
+
+  .feature-badges {
+    grid-column: 1;
+  }
+
+  .header-actions {
+    grid-column: 1;
+    justify-content: flex-start;
+  }
 }

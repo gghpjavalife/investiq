@@ -482,7 +482,7 @@ public class BrokerOAuthService {
             case UPSTOX -> code;
             case ZERODHA -> requestToken;
             case DHAN -> tokenId;
-            case ANGEL_ONE, CUSTOM -> null;
+            case ANGEL_ONE -> null;
         };
         return expected != null && expected.length() <= 4096 ? expected : null;
     }
@@ -513,7 +513,6 @@ public class BrokerOAuthService {
             case ZERODHA -> BrokerAuthMethod.ZERODHA_REQUEST_TOKEN;
             case DHAN -> BrokerAuthMethod.DHAN_CONSENT;
             case ANGEL_ONE -> BrokerAuthMethod.ANGEL_ONE_CREDENTIAL_TOTP;
-            case CUSTOM -> BrokerAuthMethod.CUSTOM_OPERATOR_CONFIG;
         };
     }
 

@@ -851,7 +851,10 @@ describe('BrokersEffects sync', () => {
       expect(store.selectSignal(selectSelectedBrokerId)()).toBe('UPSTOX');
     });
     store.dispatch(syncBroker({ broker: 'UPSTOX' }));
-    store.dispatch(disconnectBroker({ broker: 'UPSTOX' }));
+    store.dispatch(disconnectBroker({
+      broker: 'UPSTOX',
+      previousStatus: 'CONNECTED'
+    }));
     response.next(syncResult());
     response.complete();
 
@@ -1001,26 +1004,29 @@ describe('BrokersEffects sync', () => {
     }
   });
 
-  it('clears in-memory holdings on disconnect even if deleting the stored pointer fails', async () => {
+  it('clears in-memory holdings after disconnect while preserving the saved snapshot pointer', async () => {
     api.disconnect.mockReturnValue(of({
       broker: 'UPSTOX',
       status: 'DISCONNECTED',
       message: 'Disconnected.'
     }));
-    storage.clearBrokerSyncPointer.mockRejectedValue(new Error('IndexedDB unavailable.'));
     const store = TestBed.inject(Store);
     store.dispatch(setSelectedBroker({ broker: 'UPSTOX' }));
     store.dispatch(brokerSnapshotLoaded({
       holdings: [holding],
       portfolio
     }));
-    store.dispatch(disconnectBroker({ broker: 'UPSTOX' }));
+    store.dispatch(disconnectBroker({
+      broker: 'UPSTOX',
+      previousStatus: 'CONNECTED'
+    }));
 
     await vi.waitFor(() => {
       expect(store.selectSignal(selectCalculatedHoldings)()).toEqual([]);
     });
 
     expect(store.selectSignal(selectBrokerSyncResults)().UPSTOX).toBeUndefined();
+    expect(storage.clearBrokerSyncPointer).not.toHaveBeenCalled();
   });
 
   it('restores persisted per-account holdings and sync metadata when connected', async () => {
@@ -1138,8 +1144,7 @@ function brokerDescriptor(
     UPSTOX: { displayName: 'Upstox', authMethod: 'UPSTOX_OAUTH2' },
     ZERODHA: { displayName: 'Zerodha', authMethod: 'ZERODHA_REQUEST_TOKEN' },
     ANGEL_ONE: { displayName: 'Angel One', authMethod: 'ANGEL_ONE_CREDENTIAL_TOTP' },
-    DHAN: { displayName: 'Dhan', authMethod: 'DHAN_CONSENT' },
-    CUSTOM: { displayName: 'Custom', authMethod: 'CUSTOM_OPERATOR_CONFIG' }
+    DHAN: { displayName: 'Dhan', authMethod: 'DHAN_CONSENT' }
   };
   return {
     id,

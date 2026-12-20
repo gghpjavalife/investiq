@@ -109,61 +109,6 @@
   font-size: 0.72rem;
 }
 
-.column-filter-row th {
-  background: rgb(201 162 39 / 8%);
-  padding: 0.4rem 0.8rem;
-  text-transform: none;
-}
-
-.column-filter-details > summary {
-  cursor: pointer;
-  color: rgba(128, 128, 128, 0.95);
-  font-size: 0.78rem;
-  white-space: nowrap;
-}
-
-.column-filter-details[open] > summary {
-  margin-bottom: 0.3rem;
-}
-
-.column-filter {
-  display: flex;
-  min-width: 5rem;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.25rem;
-}
-
-.column-filter input,
-.column-filter select {
-  width: 0;
-  min-width: 0;
-  flex: 1 1 0;
-  padding: 0.25rem 0.4rem;
-  border: 1px solid rgb(128 128 128 / 28%);
-  border-radius: 6px;
-  background: rgb(128 128 128 / 10%);
-  color: #e5e7eb;
-  font: inherit;
-  font-size: 0.82rem;
-}
-
-.column-filter select option {
-  background: #fff;
-  color: #111;
-}
-
-.clear-column-filter {
-  align-self: center;
-  padding: 0.15rem 0.3rem;
-  border: 0;
-  background: transparent;
-  color: #f2c94c;
-  cursor: pointer;
-  font: inherit;
-  font-size: 0.72rem;
-}
-
 .expansion-cell,
 .selection-cell {
   width: 2.5rem;
@@ -233,19 +178,16 @@
 
 .data-table-tag[data-tone='positive'] {
   border-color: rgb(34 197 94 / 45%);
-  background: rgb(34 197 94 / 10%);
   color: var(--gghp-positive, #22c55e);
 }
 
 .data-table-tag[data-tone='negative'] {
   border-color: rgb(248 113 113 / 45%);
-  background: rgb(248 113 113 / 10%);
   color: var(--gghp-negative, #f87171);
 }
 
 .data-table-tag[data-tone='warning'] {
   border-color: rgb(234 179 8 / 45%);
-  background: rgb(234 179 8 / 10%);
   color: #eab308;
 }
 
@@ -310,11 +252,22 @@
   flex-wrap: nowrap;
   align-items: center;
   gap: 0.35rem;
+  padding: 0.25rem 0.4rem;
+  border: 1px solid var(--gghp-gold, #c9a227);
+  border-radius: 6px;
+  background: #0b1220;
+  color: #b5bfce;
+  font-weight: 400;
   white-space: nowrap;
 }
 
 .pagination-controls {
   flex-wrap: nowrap;
+}
+
+.pagination-controls button {
+  color: #b5bfce;
+  font-weight: 400;
 }
 
 .page-number {
@@ -323,6 +276,7 @@
   gap: 0.3rem;
   color: #b5bfce;
   font-size: 0.82rem;
+  font-weight: 400;
 }
 
 .page-number input,
@@ -332,8 +286,15 @@
   border: 1px solid rgb(201 162 39 / 38%);
   border-radius: 6px;
   background: #101827;
-  color: #e6eaf2;
+  color: #fff;
   font: inherit;
+  font-weight: 700;
+}
+
+.page-size,
+.pagination-range {
+  color: #b5bfce;
+  font-weight: 400;
 }
 
 .pagination-controls button {
@@ -458,7 +419,8 @@
 
 .expansion-toggle:focus-visible,
 .holdings-table th button:focus-visible,
-.column-chooser button:focus-visible {
+.column-chooser button:focus-visible,
+.column-filter-popover button:focus-visible {
   outline: 2px solid var(--gghp-gold-bright, #e6b800);
   outline-offset: 2px;
 }

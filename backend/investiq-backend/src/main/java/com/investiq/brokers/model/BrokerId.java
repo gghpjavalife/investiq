@@ -4,6 +4,5 @@ public enum BrokerId {
     UPSTOX,
     ZERODHA,
     ANGEL_ONE,
-    DHAN,
-    CUSTOM
+    DHAN
 }

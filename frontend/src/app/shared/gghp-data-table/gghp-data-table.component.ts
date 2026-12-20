@@ -1,6 +1,7 @@
 import { NgTemplateOutlet } from '@angular/common';
 import {
   Component,
+  HostListener,
   OnChanges,
   SimpleChanges,
   computed,
@@ -13,6 +14,7 @@ import {
   type GghpDataTableActionContext,
   type GghpDataTableActionEvent,
   type GghpDataTableColumn,
+  type GghpDataTableFilter,
   type GghpDataTableMeter,
   type GghpDataTableNumberOperator,
   type GghpDataTableSelection,
@@ -47,6 +49,14 @@ const EMPTY_FILTER: ColumnFilterState = {
 export class GghpDataTableComponent<T = unknown> implements OnChanges {
   private static nextInstanceId = 0;
   private readonly instanceId = ++GghpDataTableComponent.nextInstanceId;
+  private readonly inferredFilters = new Map<
+    GghpDataTableColumn<T>,
+    GghpDataTableFilter<T>
+  >();
+  private readonly inferredNumericFilters = new Map<
+    GghpDataTableColumn<T>,
+    Extract<GghpDataTableFilter<T>, { type: 'number' }>
+  >();
   private knownColumnKeys = new Set<string>();
 
   readonly rows = input.required<readonly T[]>();
@@ -87,6 +97,8 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
   readonly chooserOpen = signal(false);
   readonly columnSearch = signal('');
   readonly currentSort = signal<GghpDataTableSort | null>(null);
+  readonly activeFilterKey = signal<string | null>(null);
+  readonly filterPopoverPosition = signal({ left: 8, top: 8, maxHeight: 288 });
 
   readonly configuredColumns = computed(() => {
     const seen = new Set<string>();
@@ -184,6 +196,10 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
   });
 
   ngOnChanges(changes: SimpleChanges): void {
+    if (changes['rows'] || changes['columns']) {
+      this.inferredFilters.clear();
+      this.inferredNumericFilters.clear();
+    }
     if (changes['rows']) {
       this.page.set(1);
     }
@@ -232,15 +248,62 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
     return this.columnFilters()[key] ?? EMPTY_FILTER;
   }
 
-  isColumnFiltered(key: string): boolean {
-    const filter = this.filterState(key);
-    return (
-      !!filter.text.trim() ||
-      !!filter.min.trim() ||
-      !!filter.max.trim() ||
-      !!filter.value.trim() ||
-      filter.selected !== ''
+  hasSelectedRecords(): boolean {
+    return (this.selectionConfig()?.selectedKeys.size ?? 0) > 0;
+  }
+
+  filterPopoverId(): string {
+    return `${this.filtersId()}-popover`;
+  }
+
+  toggleFilterPopover(column: GghpDataTableColumn<T>, event: Event): void {
+    if (this.activeFilterKey() === column.key) {
+      this.closeFilterPopover();
+      return;
+    }
+    const trigger = event.currentTarget;
+    if (!(trigger instanceof HTMLElement)) {
+      return;
+    }
+    const rect = trigger.getBoundingClientRect();
+    const margin = 8;
+    const popoverWidth = Math.min(320, window.innerWidth - margin * 2);
+    const left = Math.max(
+      margin,
+      Math.min(rect.left, window.innerWidth - popoverWidth - margin),
     );
+    const top = rect.bottom + 4;
+    const maxHeight = Math.max(0, window.innerHeight - top - margin);
+    this.filterPopoverPosition.set({ left, top, maxHeight });
+    this.activeFilterKey.set(column.key);
+  }
+
+  closeFilterPopover(): void {
+    this.activeFilterKey.set(null);
+  }
+
+  @HostListener('document:click', ['$event'])
+  closeFilterPopoverOnOutsideClick(event: MouseEvent): void {
+    if (!this.activeFilterKey()) {
+      return;
+    }
+    const target = event.target;
+    if (
+      !(target instanceof Element) ||
+      !target.closest('.column-filter-trigger, .column-filter-popover')
+    ) {
+      this.closeFilterPopover();
+    }
+  }
+
+  @HostListener('document:keydown.escape')
+  closeFilterPopoverOnEscape(): void {
+    this.closeFilterPopover();
+  }
+
+  @HostListener('window:scroll')
+  closeFilterPopoverOnScroll(): void {
+    this.closeFilterPopover();
   }
 
   sortIndicator(column: GghpDataTableColumn<T>): string | null {
@@ -334,8 +397,8 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
 
   setNumericOperator(column: GghpDataTableColumn<T>, event: Event): void {
     const target = event.target;
-    const filter = column.filter;
-    if (!(target instanceof HTMLSelectElement) || filter?.type !== 'number') {
+    const filter = this.numericFilterFor(column);
+    if (!(target instanceof HTMLSelectElement) || !filter) {
       return;
     }
     const operator = target.value as GghpDataTableNumberOperator;
@@ -351,8 +414,8 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
   }
 
   numericOperator(column: GghpDataTableColumn<T>): GghpDataTableNumberOperator {
-    const filter = column.filter;
-    if (filter?.type !== 'number') {
+    const filter = this.numericFilterFor(column);
+    if (!filter) {
       return 'range';
     }
     const operator = this.filterState(column.key).operator;
@@ -380,16 +443,10 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
     this.updateFilter(column.key, { selected: target.value });
   }
 
-  clearColumnFilter(key: string): void {
-    const next = { ...this.columnFilters() };
-    delete next[key];
-    this.columnFilters.set(next);
-    this.page.set(1);
-  }
-
   clearFilters(): void {
     this.columnFilters.set({});
     this.page.set(1);
+    this.closeFilterPopover();
   }
 
   openColumnChooser(): void {
@@ -449,6 +506,9 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
       this.currentSort.set(null);
     }
     this.visibleColumnsChange.emit(this.visibleColumns().map((column) => column.key));
+    if (!visible.has(this.activeFilterKey() ?? '')) {
+      this.closeFilterPopover();
+    }
     this.page.set(1);
     this.closeColumnChooser();
   }
@@ -608,12 +668,12 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
     column: GghpDataTableColumn<T>,
     state: ColumnFilterState | undefined,
   ): boolean {
-    const filter = column.filter;
-    if (!filter || !state) {
+    if (!state) {
       return true;
     }
-    const value = filter.value ? filter.value(row) : column.value(row);
+    const filter = this.filterFor(column);
     if (filter.type === 'text') {
+      const value = filter.value ? filter.value(row) : column.value(row);
       if (state.selected !== '' && String(value) !== state.selected) {
         return false;
       }
@@ -625,41 +685,8 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
         );
       }
     }
-    if (filter.type === 'number') {
-      const operator = this.numericOperator(column);
-      if (operator === 'range' && !state.min.trim() && !state.max.trim()) {
-        return true;
-      }
-      if (typeof value !== 'number' || !Number.isFinite(value)) {
-        return false;
-      }
-      if (operator === 'range') {
-        const minimum = this.parseFilterNumber(state.min);
-        const maximum = this.parseFilterNumber(state.max);
-        if (
-          (minimum !== null && !Number.isFinite(minimum)) ||
-          (maximum !== null && !Number.isFinite(maximum))
-        ) {
-          return false;
-        }
-        return (minimum === null || value >= minimum) && (maximum === null || value <= maximum);
-      }
-      if (!state.value.trim()) {
-        return true;
-      }
-      const selected = this.parseFilterNumber(state.value);
-      if (selected === null || !Number.isFinite(selected)) {
-        return false;
-      }
-      if (operator === 'equal') {
-        return value === selected;
-      }
-      if (operator === 'greaterThan') {
-        return value > selected;
-      }
-      return value < selected;
-    }
     if (filter.type === 'select' && state.selected !== '') {
+      const value = filter.value ? filter.value(row) : column.value(row);
       const option = filter.options.find((item) => String(item.value) === state.selected);
       if ((typeof value !== 'string' && typeof value !== 'number') || !option) {
         return false;
@@ -668,7 +695,182 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
         ? filter.matches(row, value, option.value)
         : String(value) === state.selected;
     }
+    const numericFilter = this.numericFilterFor(column);
+    if (numericFilter && !this.matchesNumericFilter(row, column, numericFilter, state)) {
+      return false;
+    }
     return true;
+  }
+
+  private matchesNumericFilter(
+    row: T,
+    column: GghpDataTableColumn<T>,
+    filter: Extract<GghpDataTableFilter<T>, { type: 'number' }>,
+    state: ColumnFilterState,
+  ): boolean {
+    const operator = this.numericOperator(column);
+    if (
+      operator === 'range' &&
+      !state.min.trim() &&
+      !state.max.trim()
+    ) {
+      return true;
+    }
+    const value = filter.value ? filter.value(row) : column.value(row);
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      return false;
+    }
+    if (operator === 'range') {
+      const minimum = this.parseFilterNumber(state.min);
+      const maximum = this.parseFilterNumber(state.max);
+      if (
+        (minimum !== null && !Number.isFinite(minimum)) ||
+        (maximum !== null && !Number.isFinite(maximum))
+      ) {
+        return false;
+      }
+      return (minimum === null || value >= minimum) && (maximum === null || value <= maximum);
+    }
+    if (!state.value.trim()) {
+      return true;
+    }
+    const selected = this.parseFilterNumber(state.value);
+    if (selected === null || !Number.isFinite(selected)) {
+      return false;
+    }
+    if (operator === 'equal') {
+      return value === selected;
+    }
+    if (operator === 'greaterThan') {
+      return value > selected;
+    }
+    return value < selected;
+  }
+
+  filterFor(column: GghpDataTableColumn<T>): GghpDataTableFilter<T> {
+    if (
+      column.kind === 'action' &&
+      column.filter?.type === 'select' &&
+      !column.filter.matches
+    ) {
+      const cached = this.inferredFilters.get(column);
+      if (cached) {
+        return cached;
+      }
+      const filter = {
+        ...column.filter,
+        options: this.distinctValues(column, column.filter.value).map((value) => ({
+          label: String(value),
+          value,
+        })),
+      };
+      this.inferredFilters.set(column, filter);
+      return filter;
+    }
+    if (
+      column.filter &&
+      !(this.isTickerColumn(column) && column.filter.type !== 'text') &&
+      !(column.kind === 'action' && column.filter.type !== 'select')
+    ) {
+      return column.filter;
+    }
+    const cached = this.inferredFilters.get(column);
+    if (cached) {
+      return cached;
+    }
+    const filter = this.inferFilter(column);
+    this.inferredFilters.set(column, filter);
+    return filter;
+  }
+
+  numericFilterFor(
+    column: GghpDataTableColumn<T>,
+  ): Extract<GghpDataTableFilter<T>, { type: 'number' }> | null {
+    const filter = this.filterFor(column);
+    if (filter.type === 'number') {
+      return filter;
+    }
+    if (!['currency', 'percent', 'number', 'technical-score'].includes(column.kind ?? '')) {
+      return null;
+    }
+    const cached = this.inferredNumericFilters.get(column);
+    if (cached) {
+      return cached;
+    }
+    const numericFilter = {
+      type: 'number' as const,
+      value: (row: T) => {
+        const value = column.value(row);
+        return typeof value === 'number' && Number.isFinite(value) ? value : null;
+      },
+      operators: ['range', 'equal', 'greaterThan', 'lessThan'] as const,
+    };
+    this.inferredNumericFilters.set(column, numericFilter);
+    return numericFilter;
+  }
+
+  private inferFilter(column: GghpDataTableColumn<T>): GghpDataTableFilter<T> {
+    if (['currency', 'percent', 'number', 'technical-score'].includes(column.kind ?? '')) {
+      return {
+        type: 'number',
+        value: (row) => {
+          const value = column.value(row);
+          return typeof value === 'number' && Number.isFinite(value) ? value : null;
+        },
+        operators: ['range', 'equal', 'greaterThan', 'lessThan'],
+      };
+    }
+    const options = this.distinctValues(column);
+    if (
+      column.kind === 'action' ||
+      column.kind === 'badge' ||
+      (!this.isTickerColumn(column) &&
+        this.rows().length > 1 &&
+        options.length < this.rows().length &&
+        options.length <= Math.min(12, Math.max(3, Math.ceil(this.rows().length / 3))))
+    ) {
+      return {
+        type: 'select',
+        value: (row) => this.textFilterValue(row, column),
+        options: options.map((value) => ({ label: String(value), value })),
+      };
+    }
+    return {
+      type: 'text',
+      value: (row) => this.textFilterValue(row, column),
+      placeholder: this.isTickerColumn(column) ? 'Search ticker' : 'Search',
+    };
+  }
+
+  private isTickerColumn(column: GghpDataTableColumn<T>): boolean {
+    return /\b(ticker|symbol|stock)\b/i.test(`${column.key} ${column.label}`);
+  }
+
+  private textFilterValue(row: T, column: GghpDataTableColumn<T>): string | number | null {
+    const value = column.value(row);
+    if (typeof value === 'string' || typeof value === 'number') {
+      return value;
+    }
+    return value === null || value === undefined ? null : this.displayValue(row, column);
+  }
+
+  private distinctValues(
+    column: GghpDataTableColumn<T>,
+    valueForRow?: (row: T) => string | number | null,
+  ): (string | number)[] {
+    const values = new Map<string, string | number>();
+    for (const row of this.rows()) {
+      const value = valueForRow ? valueForRow(row) : this.textFilterValue(row, column);
+      if (value !== null && value !== '') {
+        values.set(`${typeof value}:${String(value)}`, value);
+      }
+    }
+    return Array.from(values.values()).sort((left, right) =>
+      String(left).localeCompare(String(right), undefined, {
+        numeric: true,
+        sensitivity: 'base',
+      }),
+    );
   }
 
   private compareRows(

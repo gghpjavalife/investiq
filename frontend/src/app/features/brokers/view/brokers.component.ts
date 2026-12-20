@@ -95,7 +95,10 @@ export class BrokersComponent implements OnInit {
   }
 
   disconnect(broker: BrokerDescriptor): void {
-    this.store.dispatch(disconnectBroker({ broker: broker.id }));
+    this.store.dispatch(disconnectBroker({
+      broker: broker.id,
+      previousStatus: broker.connectionStatus
+    }));
   }
 
   sync(broker: BrokerDescriptor): void {

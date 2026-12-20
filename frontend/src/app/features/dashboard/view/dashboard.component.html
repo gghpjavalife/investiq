@@ -9,10 +9,12 @@
 
   @if (presentationState() === 'disconnected') {
     <section class="account-context disconnected-state" aria-label="Broker connection">
-      <p class="portfolio-guidance">
-        Connect a broker to view your portfolio.
-        <a routerLink="/settings">Configure broker access in User Settings.</a>
-      </p>
+      @if (!selectedBroker()) {
+        <p class="portfolio-guidance">
+          Connect a broker to view your portfolio.
+          <a routerLink="/settings">Configure broker access</a>
+        </p>
+      }
 
       <app-loading [visible]="brokersLoading()" />
       <app-error-message [message]="brokersError()" />
@@ -24,7 +26,8 @@
         </p>
       }
 
-      @if (brokers().length > 0) {
+      @if (brokers().length > 0
+        && selectedBroker()?.connectionStatus !== 'DISCONNECTING') {
         <div class="broker-selection">
           <label for="portfolio-broker">Select a broker</label>
           <select
@@ -51,6 +54,7 @@
             <span
               class="connection-status"
               [attr.data-status]="broker.connectionStatus.toLowerCase()"
+              [attr.data-status-label]="brokerStatusLabel(broker).toLowerCase().replaceAll(' ', '-')"
               role="status"
             >
               {{ brokerStatusLabel(broker) }}
@@ -59,19 +63,25 @@
           <p
             class="credential-status"
             [attr.data-status]="broker.connectionStatus.toLowerCase()"
+            [attr.data-status-label]="brokerStatusLabel(broker).toLowerCase().replaceAll(' ', '-')"
             role="status"
           >
             {{ brokerStatusMessage(broker) }}
-            <a routerLink="/settings">Configure</a>
+            @if (broker.connectionStatus !== 'DISCONNECTING') {
+              <a routerLink="/settings">Configure</a>
+            }
           </p>
 
           @if (brokerCredentialSetup(broker); as setup) {
             <section class="broker-credential-setup" [attr.aria-label]="broker.displayName + ' credentials'">
               <h2>Configure {{ broker.displayName }}</h2>
-              <p>
-                Credentials are sent only to the local backend and stored encrypted
-                after you grant consent in User Settings.
-              </p>
+              <details class="credential-security-help">
+                <summary>Credential storage details</summary>
+                <p>
+                  Credentials are sent only to the local backend and stored encrypted
+                  after you grant consent in User Settings.
+                </p>
+              </details>
               <p class="credential-vault-status" role="status">
                 {{ broker.credentialStorageAvailable
                   ? 'Encrypted local credential storage is available.'
@@ -146,7 +156,9 @@
             <p class="credential-status" role="status">{{ credentialMessage }}</p>
           }
 
-          @if (brokerSignInSupported(broker) && broker.authorizationAvailable) {
+          @if (brokerSignInSupported(broker)
+            && broker.authorizationAvailable
+            && broker.connectionStatus !== 'DISCONNECTING') {
             <button
               mat-flat-button
               color="primary"
@@ -155,12 +167,12 @@
               [disabled]="!canConnectSelectedBroker()"
               [attr.aria-describedby]="brokerConsentError()
                 ? 'broker-auth-guidance broker-consent-error'
-                : 'broker-auth-guidance'"
+                : !brokerStorageConsent() ? 'broker-auth-guidance' : null"
               (click)="connectSelectedBroker()"
             >
               {{ brokerConnectButtonLabel(broker) }}
             </button>
-            @if (broker.connectionStatus !== 'EXPIRED' && broker.connectionStatus !== 'ERROR') {
+            @if (!brokerStorageConsent() && broker.credentialStorageAvailable) {
               <p id="broker-auth-guidance" class="oauth-guidance">
                 {{ brokerConnectionGuidance(broker) }}
               </p>
@@ -199,12 +211,13 @@
               </label>
             }
             <div class="broker-status-line">
+              <strong class="connected-broker-name">{{ broker.displayName }}</strong>
               <span
                 class="connection-status"
                 data-status="connected"
                 role="status"
               >
-                {{ broker.displayName }} connected
+                Connected
               </span>
               @if (brokerAccountLabel(); as accountLabel) {
                 <span class="broker-account-label" aria-label="Connected broker account">
@@ -247,32 +260,53 @@
               <svg class="broker-control-icon" viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M16 17.01V14H8v-4h8V6.99L21.01 12 16 17.01zM3 12l5.01 5.01V14h8v-4H8V6.99L3 12z" />
               </svg>
+              <span>Disconnect</span>
             </button>
           </div>
-          @if (autoRefreshStatus(); as autoStatus) {
-            <p class="sync-status" role="status">{{ autoStatus }}</p>
-          }
+          <div class="broker-status-meta">
           @if (brokerSyncDiagnostics(); as syncDiagnostics) {
             <p class="sync-status" role="status">{{ syncDiagnostics }}</p>
           }
-        }
-        @if (selectedBrokerSyncError(); as refreshError) {
-          <p class="stale" role="alert">
-            @if (selectedBrokerHasLastGoodData()) {
-              Refresh failed. Showing last saved data.
-            } @else {
-              Refresh failed. Reconnect or check diagnostics.
-            }
-          </p>
-          <details class="refresh-diagnostics">
-            <summary>Refresh diagnostics</summary>
-            <p class="refresh-error-detail">{{ refreshError }}</p>
-            @for (feed of brokerFeedDiagnostics(); track feed.label) {
-              <p class="feed-diagnostic" [attr.data-status]="feed.status.toLowerCase()">
-                <strong>{{ feed.label }} — {{ feed.status }}:</strong> {{ feed.message }}
-              </p>
-            }
-          </details>
+          @if (selectedBrokerSyncError()) {
+            <p class="refresh-status" data-status="error" role="alert">
+              @if (selectedBrokerSync()?.cashState === 'STALE') {
+                Cash temporarily unavailable. Showing saved values.
+              } @else if (selectedBrokerHasLastGoodData()) {
+                Refresh failed. Showing last saved data.
+              } @else {
+                Refresh failed. Reconnect or check technical details.
+              }
+            </p>
+          } @else if (selectedBrokerSync()?.cashState === 'STALE') {
+            <p class="refresh-status" data-status="stale" role="status">
+              Cash temporarily unavailable. Showing saved values.
+            </p>
+          } @else if (selectedBrokerSync()?.cashState === 'UNAVAILABLE') {
+            <p class="refresh-status" data-status="unavailable" role="status">
+              Cash unavailable. No saved cash value is available.
+            </p>
+          } @else if (autoRefreshStatus()) {
+            <p class="refresh-status" data-status="refreshing" role="status">
+              Automatic refresh is paused.
+            </p>
+          }
+          @if (selectedBrokerSyncError() || autoRefreshStatus() || brokerFeedDiagnostics().length > 0) {
+            <details class="refresh-diagnostics">
+              <summary>Technical details</summary>
+              @if (autoRefreshStatus(); as autoStatus) {
+                <p>{{ autoStatus }}</p>
+              }
+              @if (selectedBrokerSyncError(); as refreshError) {
+                <p class="refresh-error-detail">{{ refreshError }}</p>
+              }
+              @for (feed of brokerFeedDiagnostics(); track feed.label) {
+                <p class="feed-diagnostic" [attr.data-status]="feed.status.toLowerCase()">
+                  <strong>{{ feed.label }} — {{ feed.status }}:</strong> {{ feed.message }}
+                </p>
+              }
+            </details>
+          }
+          </div>
         }
       </section>
 
@@ -293,16 +327,18 @@
     />
     <app-metric-card
       class="portfolio-metric"
-      label="Total portfolio"
+      label="Portfolio value"
       icon="account_balance_wallet"
       helpText="Current asset value plus available broker cash."
       [value]="portfolioValueLabel()"
+      [status]="portfolioMetricStatus()"
     />
     <app-metric-card
       class="portfolio-metric"
       label="Available cash"
       icon="payments"
       [value]="portfolioCashLabel()"
+      [status]="portfolioMetricStatus()"
     />
     <app-metric-card
       class="portfolio-metric"
@@ -312,123 +348,24 @@
     />
   </section>
 
-      <section class="portfolio-thesis" aria-label="Portfolio AI Thesis">
-        <button
-          mat-flat-button
-          color="primary"
-          type="button"
-          [disabled]="!canRequestPortfolioThesis() || portfolioThesisLoading()"
-          title="Run a Gemini full-portfolio review using the configured or one-request key."
-          (click)="requestPortfolioThesis()"
-        >
-          {{ portfolioThesisLoading() ? 'Reviewing portfolio...' : 'Portfolio AI Thesis' }}
-        </button>
-        @if (portfolioThesisLoading()) {
-          <p class="credential-status" role="status">Preparing the portfolio review…</p>
-        }
-        @if (portfolioThesisFeedback(); as feedback) {
-          <p class="credential-status" role="status">{{ feedback }}</p>
-        }
-        @if (portfolioThesisError(); as error) {
-          <p class="credential-status" data-status="error" role="alert">{{ error }}</p>
-        }
-        @if (portfolioThesisResponse(); as thesis) {
-          <article class="portfolio-thesis-result" aria-label="Portfolio AI Thesis result">
-            <h2>Portfolio health</h2>
-            <p>{{ thesis.portfolio_health_summary }}</p>
-            <p>Top-three concentration: {{ thesis.top3_concentration_pct }}%</p>
-            @if (thesis.sector_exposure.length > 0) {
-              <h3>Sector exposure</h3>
-              <ul>
-                @for (sector of thesis.sector_exposure; track sector.sector) {
-                  <li>{{ sector.sector }} — {{ sector.weight_pct }}%</li>
-                }
-              </ul>
-            }
-            <h3>Cash deployment guidance</h3>
-            <p>{{ thesis.cash_deployment_guidance }}</p>
-            <h3>Equity action plan</h3>
-            <ul>
-              @for (action of thesis.action_plan; track action.symbol + ':' + $index; let index = $index) {
-                <li>
-                  <strong>{{ action.symbol }}: {{ action.action }}</strong>
-                  ({{ action.confidence_pct }}% confidence) — {{ action.rationale }}
-                  @if (action.target_price !== null) {
-                    <span> Target: {{ action.target_price }}</span>
-                  }
-                  @if (action.trailing_stop !== null) {
-                    <span> Trailing stop: {{ action.trailing_stop }}</span>
-                  }
-                  @if (portfolioThesisCartSuggestions()[index]; as suggestion) {
-                    @if (suggestion.status === 'ready') {
-                      <span>
-                        Suggested Cart quantity: {{ suggestion.quantity }} whole share(s).
-                        Negative quantities represent sells.
-                      </span>
-                    } @else if (suggestion.status === 'already-in-cart') {
-                      <span> Already in Cart; the existing entry will be preserved.</span>
-                    } @else if (suggestion.status === 'no-holding') {
-                      <span> No matching portfolio holding; not added.</span>
-                    } @else if (suggestion.status === 'no-safe-quantity') {
-                      <span> No safe whole-share quantity is available.</span>
-                    } @else {
-                      <span> This action is not eligible for Cart staging.</span>
-                    }
-                  }
-                </li>
-              }
-            </ul>
-            @if (portfolioThesisCartLoading()) {
-              <p class="credential-status" role="status">Calculating review-only Cart suggestions…</p>
-            }
-            @if (portfolioThesisCartError(); as error) {
-              <p class="credential-status" data-status="error" role="alert">{{ error }}</p>
-            }
-            @if (portfolioThesisCartMessage(); as message) {
-              <p class="credential-status" role="status">{{ message }}</p>
-            }
-            @if (
-              !portfolioThesisCartLoading()
-              && portfolioThesisCartSuggestions().length > 0
-              && !hasReadyPortfolioThesisSuggestions()
-            ) {
-              <p class="credential-status" role="status">
-                No new safe suggestions are available. Existing Cart entries are unchanged.
-              </p>
-            }
-            <button
-              mat-flat-button
-              color="primary"
-              type="button"
-              [disabled]="!canAddPortfolioThesisToCart()"
-              (click)="addPortfolioThesisToCart()"
-            >
-              {{ portfolioThesisCartAdding() ? 'Adding to Cart…' : 'Add Suggested Rebalance Orders to Cart' }}
-            </button>
-            <p class="credential-safety-note">
-              Informational only; not personalized investment advice. Verify all facts and
-              prices before making decisions. Cart entries are research-only and do not place orders.
-            </p>
-          </article>
-        }
-      </section>
-
   <section class="holdings-section" aria-label="Portfolio holdings">
-    <div class="holdings-tabs" role="tablist" aria-label="Portfolio holdings">
-      @for (tab of holdingsTabs; track tab) {
-        <button
-          type="button"
-          role="tab"
-          [id]="'holdings-tab-' + tab.toLowerCase().replaceAll(' ', '-')"
-          [attr.aria-selected]="selectedHoldingsTab() === tab"
-          [attr.aria-controls]="'holdings-panel'"
-          [attr.tabindex]="selectedHoldingsTab() === tab ? 0 : -1"
-          (click)="selectHoldingsTab(tab)"
-          (keydown)="onTabKeydown($event)"
-        >
-          {{ holdingsTabLabel(tab) }}
-        </button>
-      }
+    <div class="holdings-tabs" aria-label="Portfolio tabs">
+      <div class="holdings-tab-list" role="tablist" aria-label="Portfolio holdings">
+        @for (tab of holdingsTabs; track tab) {
+          <button
+            type="button"
+            role="tab"
+            [id]="'holdings-tab-' + tab.toLowerCase().replaceAll(' ', '-')"
+            [attr.aria-selected]="selectedHoldingsTab() === tab"
+            [attr.aria-controls]="'holdings-panel'"
+            [attr.tabindex]="selectedHoldingsTab() === tab ? 0 : -1"
+            (click)="selectHoldingsTab(tab)"
+            (keydown)="onTabKeydown($event)"
+          >
+            {{ holdingsTabLabel(tab) }}
+          </button>
+        }
+      </div>
     </div>
 
     <div
@@ -438,7 +375,9 @@
       [attr.aria-labelledby]="'holdings-tab-' + selectedHoldingsTab().toLowerCase().replaceAll(' ', '-')"
       tabindex="0"
     >
-      @if (selectedHoldingsTab() === 'F&O') {
+      @if (selectedHoldingsTab() === 'AI Thesis') {
+        <p class="empty" role="status">AI Thesis is paused.</p>
+      } @else if (selectedHoldingsTab() === 'F&O') {
         <p class="empty" role="status">{{ emptyHoldingsMessage() }}</p>
       } @else if (selectedHoldings().length === 0) {
         <p class="empty" role="status">{{ emptyHoldingsMessage() }}</p>
@@ -818,90 +757,5 @@
     </div>
   </section>
     </section>
-  }
-  @if (portfolioThesisDialogOpen()) {
-    <div class="portfolio-thesis-dialog-backdrop">
-      <section
-        class="portfolio-thesis-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="portfolio-thesis-dialog-title">
-        <h2 id="portfolio-thesis-dialog-title">Configure Gemini for Portfolio AI Thesis</h2>
-        @if (portfolioThesisDialogReason(); as reason) {
-          <p>{{ reason }}</p>
-        }
-        <p>
-          The Portfolio AI Thesis workflow currently supports Gemini only. A key used once
-          is sent directly to the backend for this request and is not saved.
-        </p>
-        <label class="broker-credential-field">
-          Gemini model
-          <input
-            type="text"
-            [formControl]="portfolioThesisModel"
-            maxlength="200"
-            autocomplete="off" />
-        </label>
-        <label class="broker-credential-field">
-          Gemini API key
-          <input
-            type="password"
-            [formControl]="portfolioThesisApiKey"
-            autocomplete="new-password"
-            spellcheck="false" />
-        </label>
-        @if (portfolioThesisSaveConsent()) {
-          <p class="credential-safety-note">
-            The key will be encrypted in the existing local backend vault. It will not be
-            returned to Angular or stored in IndexedDB or NgRx.
-          </p>
-        }
-        <label class="thesis-consent">
-          <input
-            type="checkbox"
-            [checked]="portfolioThesisSaveConsent()"
-            [disabled]="!canPersistAiCredentials()"
-            (change)="setPortfolioThesisSaveConsent($event)" />
-          I explicitly consent to saving this key in the encrypted local vault for future sessions.
-        </label>
-        @if (!canPersistAiCredentials()) {
-          <p class="credential-safety-note">
-            Persistent storage is unavailable in this mode. You can still use the key once.
-          </p>
-        }
-        @if (portfolioThesisError(); as error) {
-          <p class="credential-status" data-status="error" role="alert">{{ error }}</p>
-        }
-        <div class="thesis-dialog-actions">
-          <button
-            mat-button
-            type="button"
-            [disabled]="portfolioThesisLoading()"
-            (click)="useGeminiOnce()">
-            Use once
-          </button>
-          <button
-            mat-flat-button
-            color="primary"
-            type="button"
-            [disabled]="!portfolioThesisSaveConsent()
-              || !canPersistAiCredentials()
-              || portfolioThesisLoading()"
-            (click)="saveGeminiKeyAndRun()">
-            Save key and run
-          </button>
-          <button
-            mat-button
-            type="button"
-            [disabled]="portfolioThesisLoading()"
-            (click)="closePortfolioThesisDialog()">
-            Cancel
-          </button>
-        </div>
-        <a routerLink="/settings" (click)="closePortfolioThesisDialog()">
-          Manage AI provider settings
-        </a>
-      </section>
-    </div>
   }
 </main>

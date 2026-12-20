@@ -14,7 +14,6 @@ import com.investiq.brokers.service.AngelOneBrokerAdapter;
 import com.investiq.brokers.service.BrokerAdapterRegistry;
 import com.investiq.brokers.service.BrokerIntegrationService;
 import com.investiq.brokers.service.BrokerReadOnlyClient;
-import com.investiq.brokers.service.CustomBrokerAdapter;
 import com.investiq.brokers.service.DhanBrokerAdapter;
 import com.investiq.brokers.service.UpstoxBrokerAdapter;
 import com.investiq.brokers.service.ZerodhaBrokerAdapter;
@@ -81,8 +80,7 @@ class BrokerIntegrationServiceTests {
             new UpstoxBrokerAdapter(),
             new ZerodhaBrokerAdapter(),
             new AngelOneBrokerAdapter(),
-            new DhanBrokerAdapter(),
-            new CustomBrokerAdapter()
+            new DhanBrokerAdapter()
         ));
         var service = new BrokerIntegrationService(
             client,
@@ -139,8 +137,7 @@ class BrokerIntegrationServiceTests {
             new UpstoxBrokerAdapter(),
             new ZerodhaBrokerAdapter(),
             new AngelOneBrokerAdapter(),
-            new DhanBrokerAdapter(),
-            new CustomBrokerAdapter()
+            new DhanBrokerAdapter()
         ));
         var service = new BrokerIntegrationService(
             client,
@@ -315,8 +312,7 @@ class BrokerIntegrationServiceTests {
             new UpstoxBrokerAdapter(),
             new ZerodhaBrokerAdapter(),
             new AngelOneBrokerAdapter(),
-            new DhanBrokerAdapter(),
-            new CustomBrokerAdapter()
+            new DhanBrokerAdapter()
         ));
         return new BrokerIntegrationService(
             client,

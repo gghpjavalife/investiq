@@ -41,7 +41,17 @@ export type MetricCardIcon =
             [attr.aria-label]="help">i</span>
         }
       </mat-card-title>
-      <mat-card-content>{{ value() }}</mat-card-content>
+      <mat-card-content>
+        <span>{{ value() }}</span>
+        @if (status(); as status) {
+          <span
+            class="metric-card-status"
+            [attr.data-status]="status.toLowerCase()"
+            [attr.aria-label]="'Data status: ' + status">
+            {{ status }}
+          </span>
+        }
+      </mat-card-content>
     </mat-card>
   `,
   styles: [`
@@ -66,6 +76,25 @@ export type MetricCardIcon =
       outline: 2px solid #e6b800;
       outline-offset: 2px;
     }
+
+    .metric-card-status {
+      display: inline-flex;
+      align-items: center;
+      min-height: 1.15rem;
+      padding: 0.05rem 0.4rem;
+      border: 1px solid rgb(217 119 6 / 65%);
+      border-radius: 999px;
+      color: #fed7aa;
+      font-size: 0.64rem;
+      font-weight: 700;
+      line-height: 1.2;
+      white-space: nowrap;
+    }
+
+    .metric-card-status[data-status="unavailable"] {
+      border-color: rgb(148 163 184 / 65%);
+      color: #cbd5e1;
+    }
   `]
 })
 export class MetricCardComponent {
@@ -73,4 +102,5 @@ export class MetricCardComponent {
   readonly value = input<string | null>(null);
   readonly icon = input<MetricCardIcon | null>(null);
   readonly helpText = input<string | null>(null);
+  readonly status = input<string | null>(null);
 }

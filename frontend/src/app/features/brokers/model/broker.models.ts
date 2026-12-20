@@ -1,18 +1,18 @@
 import type { HoldingResearchDetails } from '../../portfolio/model/portfolio.models';
 
-export type BrokerId = 'UPSTOX' | 'ZERODHA' | 'ANGEL_ONE' | 'DHAN' | 'CUSTOM';
-export type ConfigurableBrokerId = Exclude<BrokerId, 'CUSTOM'>;
+export type BrokerId = 'UPSTOX' | 'ZERODHA' | 'ANGEL_ONE' | 'DHAN';
+export type ConfigurableBrokerId = BrokerId;
 export type BrokerCapability = 'ACCOUNT' | 'HOLDINGS' | 'POSITIONS';
 export type BrokerAuthMethod =
   | 'UPSTOX_OAUTH2'
   | 'ZERODHA_REQUEST_TOKEN'
   | 'DHAN_CONSENT'
-  | 'ANGEL_ONE_CREDENTIAL_TOTP'
-  | 'CUSTOM_OPERATOR_CONFIG';
+  | 'ANGEL_ONE_CREDENTIAL_TOTP';
 export type BrokerConnectionStatus =
   | 'DISCONNECTED'
   | 'CONNECTING'
   | 'CONNECTED'
+  | 'DISCONNECTING'
   | 'EXPIRED'
   | 'LOADING'
   | 'ERROR'
@@ -159,8 +159,7 @@ export function canInitiateBrokerConnection(
     && broker.credentialStorageAvailable
     && broker.authorizationAvailable
     && canRetryConnection
-    && broker.authMethod !== 'ANGEL_ONE_CREDENTIAL_TOTP'
-    && broker.authMethod !== 'CUSTOM_OPERATOR_CONFIG';
+    && broker.authMethod !== 'ANGEL_ONE_CREDENTIAL_TOTP';
 }
 
 export interface BrokerConfigurationStatus {

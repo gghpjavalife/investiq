@@ -1,6 +1,6 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { provideRouter, Router } from '@angular/router';
 import { Store } from '@ngrx/store';
 import { of, throwError } from 'rxjs';
 import { AUTHENTICATION, AuthenticationState } from '../../../core/auth/authentication';
@@ -176,6 +176,20 @@ describe('SettingsComponent', () => {
     fixture.detectChanges();
     await new Promise(resolve => setTimeout(resolve, 0));
 
+    const page = fixture.nativeElement as HTMLElement;
+    expect(page.querySelector('.settings-page')).not.toBeNull();
+    expect(page.querySelector('.settings-backdrop')).toBeNull();
+    expect(page.querySelector('[role="dialog"]')).toBeNull();
+    expect(page.querySelector('.settings-header')).toBeNull();
+    expect(page.querySelector('.settings-content > .settings-tabs')).not.toBeNull();
+    expect(page.querySelector('.settings-footer')?.parentElement)
+      .toBe(page.querySelector('.settings-content'));
+    expect(page.querySelectorAll('.settings-actions button')).toHaveLength(2);
+    expect(page.querySelector('.settings-actions')?.textContent)
+      .toContain('Discard changes');
+    expect(Array.from(page.querySelectorAll('button'))
+      .some(button => button.textContent?.includes('Save user settings'))).toBe(true);
+
     fixture.componentInstance.form.setValue({
       inAppMarketExitAlertsEnabled: false,
       emailAlertsEnabled: true,
@@ -196,9 +210,45 @@ describe('SettingsComponent', () => {
       },
       'local'
     );
-    expect(fixture.nativeElement.querySelector('[role="dialog"]')).not.toBeNull();
-    expect(fixture.nativeElement.textContent).toContain('Profile');
-    expect(fixture.nativeElement.textContent).not.toContain('Notification preferences');
+    expect(page.querySelector('[role="dialog"]')).toBeNull();
+    expect(page.textContent).toContain('Profile');
+    expect(page.textContent).not.toContain('Notification preferences');
+  });
+
+  it('discards unsaved edits without navigating or persisting them', async () => {
+    const router = TestBed.inject(Router);
+    vi.spyOn(router, 'navigateByUrl').mockResolvedValue(true);
+    const fixture = TestBed.createComponent(SettingsComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const component = fixture.componentInstance;
+    component.profileForm.controls.name.setValue('Unsaved name');
+    component.form.controls.emailAlertsEnabled.setValue(true);
+    component.form.controls.brokerCredentialStorageConsent.setValue(true);
+    component.openBrokerConfigurationEditor(component.configurationDefinitions[0]);
+    component.credentialForms.UPSTOX.setValue({
+      api_key: 'unsaved-key',
+      api_secret: 'unsaved-secret'
+    });
+    component.openAiProviderEditor();
+    component.aiProviderForm.controls.apiKey.setValue('unsaved-ai-key');
+    fixture.detectChanges();
+
+    (fixture.nativeElement as HTMLElement)
+      .querySelector<HTMLButtonElement>('.settings-actions button')?.click();
+    fixture.detectChanges();
+
+    expect(router.navigateByUrl).not.toHaveBeenCalled();
+    expect(storage.savePreferences).not.toHaveBeenCalled();
+    expect(component.profileForm.getRawValue()).toEqual(DEFAULT_USER_PROFILE_SETTINGS);
+    expect(component.form.controls.emailAlertsEnabled.value).toBe(false);
+    expect(component.form.controls.brokerCredentialStorageConsent.value).toBe(false);
+    expect(component.credentialForms.UPSTOX.getRawValue())
+      .toEqual({ api_key: '', api_secret: '' });
+    expect(component.isBrokerConfigurationEditing('UPSTOX')).toBe(false);
+    expect(component.aiEditorOpen()).toBe(false);
+    expect(component.aiProviderForm.controls.apiKey.value).toBe('');
   });
 
   it('shows local storage errors without substituting defaults', async () => {
@@ -219,9 +269,23 @@ describe('SettingsComponent', () => {
     await new Promise(resolve => setTimeout(resolve, 0));
     fixture.detectChanges();
 
+    const profileTab = fixture.nativeElement.querySelector(
+      '#profile-tab'
+    ) as HTMLButtonElement;
     const brokerTab = fixture.nativeElement.querySelector(
       '#brokers-tab'
     ) as HTMLButtonElement;
+    expect(profileTab.tabIndex).toBe(0);
+    expect(brokerTab.tabIndex).toBe(-1);
+    profileTab.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'ArrowRight',
+      bubbles: true,
+      cancelable: true
+    }));
+    fixture.detectChanges();
+    expect(fixture.componentInstance.activeTab()).toBe('brokers');
+    expect(document.activeElement).toBe(brokerTab);
+
     brokerTab.click();
     fixture.detectChanges();
     expect(fixture.componentInstance.activeTab()).toBe('brokers');
@@ -232,6 +296,121 @@ describe('SettingsComponent', () => {
     fixture.detectChanges();
     expect(fixture.componentInstance.activeTab()).toBe('ai');
     expect(fixture.nativeElement.querySelector('#ai-panel')).not.toBeNull();
+  });
+
+  it('hides saved broker credentials until Replace and lets Cancel discard entered values', async () => {
+    brokerApi.listConfigurations.mockReturnValue(of(
+      defaultBrokerStatuses.map(status => status.broker === 'UPSTOX'
+        ? { ...status, configured: true, message: 'Credentials are configured.' }
+        : status)
+    ));
+    const fixture = TestBed.createComponent(SettingsComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    fixture.detectChanges();
+
+    (fixture.nativeElement.querySelector('#brokers-tab') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    const panels = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('details.broker-expander')
+    );
+    const upstox = panels.find(panel =>
+      panel.textContent?.includes('Upstox credentials')
+    ) as HTMLDetailsElement;
+    const zerodha = panels.find(panel =>
+      panel.textContent?.includes('Zerodha credentials')
+    ) as HTMLDetailsElement;
+    upstox.querySelector('summary')?.click();
+    fixture.detectChanges();
+
+    expect(upstox.textContent).toContain('Configured · Saved securely');
+    expect(upstox.querySelector('form')).toBeNull();
+    expect(upstox.querySelector('input')).toBeNull();
+    (Array.from(upstox.querySelectorAll('button')).find(button =>
+      button.textContent?.includes('Replace credentials')
+    ) as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    const brokerInputs = Array.from(upstox.querySelectorAll('input'));
+    expect(brokerInputs.length).toBeGreaterThan(0);
+    expect(brokerInputs.every(input => input.value === '')).toBe(true);
+    brokerInputs[0].value = 'unsaved-replacement';
+    brokerInputs[0].dispatchEvent(new Event('input', { bubbles: true }));
+    (Array.from(upstox.querySelectorAll('button')).find(button =>
+      button.textContent?.trim() === 'Cancel'
+    ) as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(upstox.querySelector('form')).toBeNull();
+    expect(fixture.componentInstance.credentialForms.UPSTOX.getRawValue())
+      .toEqual({ api_key: '', api_secret: '' });
+
+    zerodha.querySelector('summary')?.click();
+    fixture.detectChanges();
+    expect(zerodha.textContent).toContain('Not configured');
+    expect(zerodha.querySelector('input')).toBeNull();
+    (Array.from(zerodha.querySelectorAll('button')).find(button =>
+      button.textContent?.includes('Add credentials')
+    ) as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(zerodha.querySelectorAll('input').length).toBeGreaterThan(0);
+  });
+
+  it('shows AI key status without rendering the stored key and opens a blank Replace form', async () => {
+    const profile = {
+      id: '00000000-0000-4000-8000-000000000001',
+      providerId: 'GEMINI' as const,
+      name: 'Gemini',
+      model: 'gemini-3.8-flash',
+      baseUrl: ''
+    };
+    storage.getPreferences.mockResolvedValue({
+      ...DEFAULT_APPLICATION_PREFERENCES,
+      aiProviderProfiles: [profile],
+      activeAiProviderProfileId: profile.id
+    });
+    intelligenceApi.credentialStatus.mockReturnValue(of({
+      configurationId: profile.id,
+      providerId: profile.providerId,
+      configured: true,
+      credentialStorageAvailable: true,
+      expired: false,
+      expiresAt: null
+    }));
+    const fixture = TestBed.createComponent(SettingsComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    fixture.detectChanges();
+    (fixture.nativeElement.querySelector('#ai-tab') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    expect(page.textContent).toContain('Configured · Saved securely');
+    expect(page.querySelector('input[formControlName="apiKey"]')).toBeNull();
+    expect(page.textContent).not.toContain('synthetic-stored-key');
+    (Array.from(page.querySelectorAll('.ai-provider-actions button')).find(button =>
+      button.textContent?.includes('Replace API key')
+    ) as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect((page.querySelector(
+      'input[formControlName="apiKey"]'
+    ) as HTMLInputElement).value).toBe('');
+    fixture.componentInstance.closeAiProviderEditor();
+    fixture.componentInstance.aiCredentialStatuses.set({
+      [profile.id]: {
+        configurationId: profile.id,
+        providerId: profile.providerId,
+        configured: false,
+        credentialStorageAvailable: true,
+        expired: false,
+        expiresAt: null
+      }
+    });
+    fixture.detectChanges();
+    expect(page.textContent).toContain('Not configured');
+    expect(Array.from(page.querySelectorAll('.ai-provider-actions button'))
+      .some(button => button.textContent?.includes('Add API key'))).toBe(true);
   });
 
   it('renders all four supported broker configurations including Dhan', async () => {
@@ -246,7 +425,7 @@ describe('SettingsComponent', () => {
 
     const page = fixture.nativeElement as HTMLElement;
     const brokerNames = Array.from(
-      page.querySelectorAll('.broker-expander summary')
+      page.querySelectorAll('.broker-expander > summary')
     ).map(summary => summary.textContent?.trim());
     expect(brokerNames).toHaveLength(4);
     expect(brokerNames.join(' ')).toContain('Upstox credentials');

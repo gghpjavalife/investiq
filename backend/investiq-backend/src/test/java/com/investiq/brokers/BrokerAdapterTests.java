@@ -5,8 +5,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.investiq.brokers.exception.BrokerDataException;
 import com.investiq.brokers.service.AngelOneBrokerAdapter;
-import com.investiq.brokers.service.CustomBrokerAdapter;
-import com.investiq.brokers.service.CustomBrokerConfigurationPolicy;
 import com.investiq.brokers.service.DhanBrokerAdapter;
 import com.investiq.brokers.service.UpstoxBrokerAdapter;
 import com.investiq.brokers.service.ZerodhaBrokerAdapter;
@@ -89,40 +87,6 @@ class BrokerAdapterTests {
         assertThat(holdings.getFirst().marketPrice()).isEqualByComparingTo("15");
         assertThat(adapter.availableCash(Map.of("data", Map.of("availablecash", "99.5"))))
             .contains(new BigDecimal("99.5"));
-    }
-
-    @Test
-    void customAdapterMapsCanonicalAndLegacyFieldNames() {
-        var adapter = new CustomBrokerAdapter();
-        var holdings = adapter.holdings(Map.of("data", List.of(Map.of(
-            "ticker", "ABC",
-            "quantity", 2,
-            "avg_price", 7,
-            "ltp", 8
-        ))));
-
-        assertThat(holdings.getFirst().symbol()).isEqualTo("ABC");
-        assertThat(holdings.getFirst().averageCost()).isEqualByComparingTo("7");
-        assertThat(holdings.getFirst().marketPrice()).isEqualByComparingTo("8");
-    }
-
-    @Test
-    void customBrokerConfigurationRejectsUnapprovedHostsAndUnsafePaths() {
-        var policy = new CustomBrokerConfigurationPolicy();
-
-        assertThat(policy.validateBaseUri(
-            "https://broker.example/api", Set.of("broker.example")
-        ).getHost()).isEqualTo("broker.example");
-        org.assertj.core.api.Assertions.assertThatIllegalArgumentException()
-            .isThrownBy(() -> policy.validateBaseUri(
-                "https://127.0.0.1/api", Set.of("127.0.0.1")
-            ));
-        org.assertj.core.api.Assertions.assertThatIllegalArgumentException()
-            .isThrownBy(() -> policy.validateEndpointPaths(Map.of(
-                "account", "/account",
-                "positions", "/positions",
-                "holdings", "/../admin"
-            )));
     }
 
     @Test

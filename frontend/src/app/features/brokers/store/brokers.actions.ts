@@ -1,6 +1,7 @@
 import { createAction, props } from '@ngrx/store';
 import {
   BrokerConnectionInitiation,
+  BrokerConnectionStatus,
   BrokerDescriptor,
   BrokerId,
   BrokerSyncResponse
@@ -33,11 +34,19 @@ export const setBrokerAutoRefreshEnabled = createAction(
 );
 export const disconnectBroker = createAction(
   '[Brokers] Disconnect',
-  props<{ broker: BrokerId }>()
+  props<{ broker: BrokerId; previousStatus: BrokerConnectionStatus }>()
 );
 export const disconnectBrokerSuccess = createAction(
   '[Brokers] Disconnect Success',
   props<{ broker: BrokerId; status: BrokerDescriptor['connectionStatus']; message: string }>()
+);
+export const disconnectBrokerFailure = createAction(
+  '[Brokers] Disconnect Failure',
+  props<{
+    broker: BrokerId;
+    status: BrokerConnectionStatus;
+    message: string;
+  }>()
 );
 export const syncBrokerSuccess = createAction(
   '[Brokers] Sync Success',

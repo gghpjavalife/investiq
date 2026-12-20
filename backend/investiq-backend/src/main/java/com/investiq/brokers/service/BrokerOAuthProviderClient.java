@@ -72,7 +72,7 @@ public class BrokerOAuthProviderClient {
                 && present(dhanAppId(secret))
                 && present(dhanAppSecret(secret))
                 && validRedirectUri(properties.getDhan().getRedirectUri());
-            case ANGEL_ONE, CUSTOM -> false;
+            case ANGEL_ONE -> false;
         };
     }
 
@@ -81,7 +81,7 @@ public class BrokerOAuthProviderClient {
             case UPSTOX -> upstoxAuthorizationUrl(state, secret);
             case ZERODHA -> zerodhaAuthorizationUrl(state, secret);
             case DHAN -> dhanAuthorizationUrl(state, secret);
-            case ANGEL_ONE, CUSTOM -> throw notSupported(broker);
+            case ANGEL_ONE -> throw notSupported(broker);
         };
     }
 
@@ -90,7 +90,7 @@ public class BrokerOAuthProviderClient {
             case UPSTOX -> exchangeUpstox(code, secret);
             case ZERODHA -> exchangeZerodha(code, secret);
             case DHAN -> exchangeDhan(code, secret);
-            case ANGEL_ONE, CUSTOM -> throw notSupported(broker);
+            case ANGEL_ONE -> throw notSupported(broker);
         };
     }
 
@@ -101,7 +101,7 @@ public class BrokerOAuthProviderClient {
         return switch (broker) {
             case UPSTOX -> refreshUpstox(refreshToken, secret);
             case ZERODHA -> refreshZerodha(refreshToken, secret);
-            case DHAN, ANGEL_ONE, CUSTOM -> throw new BrokerOAuthException(
+            case DHAN, ANGEL_ONE -> throw new BrokerOAuthException(
                 "This broker does not support token refresh; reconnect the broker."
             );
         };
@@ -368,7 +368,7 @@ public class BrokerOAuthProviderClient {
             case UPSTOX -> nextDailyExpiry(now, LocalTime.of(3, 30));
             case ZERODHA -> nextDailyExpiry(now, LocalTime.of(6, 0));
             case DHAN -> now.plus(Duration.ofHours(24));
-            case ANGEL_ONE, CUSTOM -> now;
+            case ANGEL_ONE -> now;
         };
     }
 
@@ -559,7 +559,6 @@ public class BrokerOAuthProviderClient {
             case ZERODHA -> "Zerodha";
             case DHAN -> "Dhan";
             case ANGEL_ONE -> "Angel One";
-            case CUSTOM -> "Custom";
         };
     }
 

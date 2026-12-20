@@ -102,34 +102,29 @@ export class BrokersEffects {
   readonly disconnect$ = createEffect(() =>
     this.actions$.pipe(
       ofType(actions.disconnectBroker),
-      switchMap(({ broker }) => this.api.disconnect(broker).pipe(
+      mergeMap(({ broker, previousStatus }) => this.api.disconnect(broker).pipe(
         map(result => actions.disconnectBrokerSuccess({
           broker: result.broker,
           status: result.status,
           message: result.message
         })),
-        catchError(() => [actions.brokersFailure({
+        catchError(() => of(actions.disconnectBrokerFailure({
+          broker,
+          status: previousStatus,
           message: 'Could not disconnect the broker.'
-        })])
+        })))
       ))
     )
   );
 
-  readonly clearDisconnectedSnapshot$ = createEffect(() =>
+  readonly clearDisconnectedPortfolio$ = createEffect(() =>
     this.actions$.pipe(
       ofType(actions.disconnectBrokerSuccess),
-      concatMap(({ broker }) => from(
-        this.portfolioStorage.clearBrokerSyncPointer(broker)
-      ).pipe(
-        switchMap(() => this.store.select(selectSelectedBrokerId).pipe(
-          take(1),
-          switchMap(selectedBrokerId => selectedBrokerId === broker
-            ? of(portfolioActions.clearPortfolio())
-            : EMPTY)
-        )),
-        catchError(() => of(actions.brokersFailure({
-          message: 'The disconnected broker snapshot pointer could not be cleared.'
-        })))
+      concatMap(({ broker }) => this.store.select(selectSelectedBrokerId).pipe(
+        take(1),
+        switchMap(selectedBrokerId => selectedBrokerId === broker
+          ? of(portfolioActions.clearPortfolio())
+          : EMPTY)
       ))
     )
   );
