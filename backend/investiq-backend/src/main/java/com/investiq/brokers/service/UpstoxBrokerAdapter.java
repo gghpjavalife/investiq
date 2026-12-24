@@ -3,6 +3,8 @@ package com.investiq.brokers.service;
 import com.investiq.brokers.model.BrokerAuthMethod;
 import com.investiq.brokers.model.BrokerCapability;
 import com.investiq.brokers.model.BrokerId;
+import com.investiq.brokers.model.BrokerMutualFundHolding;
+import com.investiq.brokers.exception.BrokerDataException;
 import com.investiq.portfolio.model.HoldingInput;
 import java.math.BigDecimal;
 import java.util.List;
@@ -13,7 +15,10 @@ import org.springframework.stereotype.Component;
 @Component
 public class UpstoxBrokerAdapter implements BrokerAdapter {
     private static final Set<BrokerCapability> CAPABILITIES = Set.of(
-        BrokerCapability.ACCOUNT, BrokerCapability.HOLDINGS, BrokerCapability.POSITIONS
+        BrokerCapability.ACCOUNT,
+        BrokerCapability.HOLDINGS,
+        BrokerCapability.POSITIONS,
+        BrokerCapability.MUTUAL_FUND_HOLDINGS
     );
 
     @Override public BrokerId id() { return BrokerId.UPSTOX; }
@@ -37,6 +42,43 @@ public class UpstoxBrokerAdapter implements BrokerAdapter {
 
     @Override public List<HoldingInput> holdings(Object payload) {
         return mapRows(payload, false);
+    }
+
+    @Override
+    public List<BrokerMutualFundHolding> mutualFundHoldings(Object payload) {
+        return BrokerPayloads.list(payload, "mutual-fund holdings").stream()
+            .map(value -> BrokerPayloads.map(value, "mutual-fund holding"))
+            .map(row -> new BrokerMutualFundHolding(
+                optionalText(row, "instrument_key"),
+                optionalText(row, "folio"),
+                optionalText(row, "fund"),
+                nonNegative(row, "quantity"),
+                nonNegative(row, "average_price"),
+                nonNegative(row, "last_price"),
+                optionalText(row, "last_price_date"),
+                BrokerPayloads.optionalNumber(row, "pnl"),
+                nonNegative(row, "pledged_quantity"),
+                null,
+                null,
+                null,
+                null
+            ))
+            .toList();
+    }
+
+    private BigDecimal nonNegative(java.util.Map<?, ?> row, String field) {
+        BigDecimal value = BrokerPayloads.optionalNumber(row, field);
+        if (value != null && value.signum() < 0) {
+            throw new BrokerDataException(
+                "Upstox returned an invalid mutual-fund " + field + "."
+            );
+        }
+        return value;
+    }
+
+    private String optionalText(java.util.Map<?, ?> row, String field) {
+        String value = BrokerPayloads.text(row, field);
+        return value.isBlank() ? null : value;
     }
 
     private List<HoldingInput> mapRows(Object payload, boolean positions) {

@@ -144,6 +144,7 @@ function sameBrokerData(
     left.holdings,
     left.positions,
     left.mutualFunds,
+    left.mutualFundHoldings,
     left.portfolio
   ]) === JSON.stringify([
     right.accountIdentity,
@@ -151,6 +152,7 @@ function sameBrokerData(
     right.holdings,
     right.positions,
     right.mutualFunds,
+    right.mutualFundHoldings,
     right.portfolio
   ]);
 }

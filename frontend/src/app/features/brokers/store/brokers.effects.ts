@@ -57,9 +57,13 @@ export class BrokersEffects {
 
   readonly load$ = createEffect(() =>
     this.actions$.pipe(
-      ofType(actions.loadBrokers),
-      switchMap(() => this.api.list().pipe(
-        map(brokers => actions.loadBrokersSuccess({ brokers })),
+      ofType(actions.loadBrokers, actions.loadBrokersForSnapshotRestore),
+      switchMap(action => this.api.list().pipe(
+        map(brokers => actions.loadBrokersSuccess({
+          brokers,
+          restoreSnapshotOnly:
+            action.type === actions.loadBrokersForSnapshotRestore.type
+        })),
         catchError(() => [actions.brokersFailure({
           message: 'Could not load broker connection status.'
         })])
@@ -146,7 +150,11 @@ export class BrokersEffects {
   readonly resolveSelectedBroker$ = createEffect(() =>
     this.actions$.pipe(
       ofType(actions.loadBrokersSuccess, actions.disconnectBrokerSuccess),
-      concatMap(() => {
+      concatMap(action => {
+        const restoreSnapshotOnly =
+          action.type === actions.loadBrokersSuccess.type
+          && 'restoreSnapshotOnly' in action
+          && action.restoreSnapshotOnly === true;
         const brokers = this.store.selectSignal(selectBrokers)();
         const currentSelection = this.store.selectSignal(selectSelectedBrokerId)();
         return from(this.portfolioStorage.loadLastSelectedBroker()).pipe(
@@ -162,7 +170,14 @@ export class BrokersEffects {
               ?? brokers.find(broker => broker.id === savedSelection)
               ?? brokers[0]
               ?? null;
-            return actions.setSelectedBroker({ broker: selected?.id ?? null });
+            const broker = selected?.id ?? null;
+            return restoreSnapshotOnly
+              ? actions.setSelectedBroker({
+                  broker,
+                  restoreSnapshotOnly: true,
+                  preservePortfolio: broker === currentSelection
+                })
+              : actions.setSelectedBroker({ broker });
           }),
           catchError(() => of(actions.brokersFailure({
             message: 'Saved broker selection could not be restored.'
@@ -218,7 +233,9 @@ export class BrokersEffects {
                   if (this.isSelectedBroker(broker)) {
                     outputs.push(portfolioActions.brokerSnapshotLoaded({
                       holdings: merged.holdings,
-                      portfolio: merged.result.portfolio
+                      portfolio: merged.result.portfolio,
+                      broker,
+                      accountIdentifier: merged.result.accountIdentity?.identifier ?? null
                     }));
                   }
                   return from(outputs);
@@ -259,10 +276,18 @@ export class BrokersEffects {
     )
   );
 
+  readonly startSnapshotRestore$ = createEffect(() =>
+    this.actions$.pipe(
+      ofType(actions.setSelectedBroker),
+      filter(({ broker, restoreSnapshotOnly }) => Boolean(broker) && restoreSnapshotOnly === true),
+      map(() => portfolioActions.brokerSnapshotRestoreStarted())
+    )
+  );
+
   readonly restoreSyncSnapshot$ = createEffect(() =>
     this.actions$.pipe(
       ofType(actions.setSelectedBroker),
-      switchMap(({ broker }) => {
+      switchMap(({ broker, restoreSnapshotOnly, preservePortfolio }) => {
         const scopeKey = this.currentScopeKey();
         if (!broker || scopeKey === null) {
           return of(portfolioActions.clearPortfolio());
@@ -286,41 +311,52 @@ export class BrokersEffects {
             const hasMatchingStoredSnapshot = Boolean(stored?.snapshot)
               && (!storedIdentifier
                 || stored?.snapshot?.accountIdentity?.identifier === storedIdentifier);
-            const storedResult = stored
-              ? this.restoreResult(
-                  hasMatchingStoredSnapshot ? stored.snapshot : null,
-                  stored.metadata
-                )
+            const currentIdentifier = currentResult?.accountIdentity?.identifier;
+            const storedIdentityMatchesCurrent = !storedIdentifier
+              || !currentIdentifier
+              || storedIdentifier === currentIdentifier;
+            const storedResult = stored && hasMatchingStoredSnapshot && storedIdentityMatchesCurrent
+              ? this.restoreResult(stored.snapshot, stored.metadata)
               : null;
-            const currentMatchesStoredIdentity = !storedIdentifier
-              || currentResult?.accountIdentity?.identifier === storedIdentifier;
-            const result = hasMatchingStoredSnapshot
-              ? storedResult
-              : currentMatchesStoredIdentity
-                ? currentResult ?? storedResult
-                : storedResult;
+            const result = storedResult
+              ?? (storedIdentifier && currentIdentifier && storedIdentifier !== currentIdentifier
+                ? null
+                : currentResult ?? null);
             const refreshAt = result ? Date.parse(result.nextAutoRefreshAt) : Number.NaN;
             const needsRefresh = !result
               || !Number.isFinite(refreshAt)
               || refreshAt <= Date.now();
-            const outputs: Action[] = [portfolioActions.clearPortfolio()];
+            const outputs: Action[] = restoreSnapshotOnly && preservePortfolio
+              ? []
+              : [portfolioActions.clearPortfolio()];
             if (result) {
-              if (storedResult && hasMatchingStoredSnapshot) {
+              if (storedResult) {
                 outputs.push(actions.restoreBrokerSyncSnapshot({ result }));
               }
               outputs.push(portfolioActions.brokerSnapshotLoaded({
                 holdings: this.toHoldings(result.portfolio),
-                portfolio: result.portfolio
+                portfolio: result.portfolio,
+                broker,
+                accountIdentifier: result.accountIdentity?.identifier ?? null
+              }));
+            } else {
+              outputs.push(portfolioActions.portfolioFailure({
+                message: 'No saved portfolio snapshot is available for the selected broker account.'
               }));
             }
-            if (needsRefresh) {
+            if (needsRefresh && !restoreSnapshotOnly) {
               outputs.push(actions.syncBroker({ broker }));
             }
             return from(outputs);
           }),
-          catchError(() => of(actions.brokersFailure({
-            message: 'Saved broker sync status could not be restored.'
-          }))),
+          catchError(() => of(
+            actions.brokersFailure({
+              message: 'Saved broker sync status could not be restored.'
+            }),
+            portfolioActions.portfolioFailure({
+              message: 'The saved portfolio snapshot could not be restored.'
+            })
+          )),
           takeUntil(this.actions$.pipe(
             ofType(clearAuthenticationScopedState, actions.setSelectedBroker)
           ))
@@ -373,12 +409,27 @@ export class BrokersEffects {
     const cashSucceeded = feedSucceeded(incoming, 'CASH');
     const equitySucceeded = feedSucceeded(incoming, 'EQUITY');
     const tradingSucceeded = feedSucceeded(incoming, 'TRADING');
-    const mutualFundsSucceeded = feedSucceeded(incoming, 'MUTUAL_FUNDS');
+    const mutualFundsReportedSuccess = feedSucceeded(incoming, 'MUTUAL_FUNDS');
+    const hasMutualFundRows = Array.isArray(incoming.mutualFundHoldings);
+    const hasMutualFundSummaryRows = (incoming.mutualFunds?.holdings?.length ?? 0) > 0;
+    const mutualFundsSucceeded = mutualFundsReportedSuccess
+      && (hasMutualFundRows || hasMutualFundSummaryRows);
+    if (mutualFundsReportedSuccess && !hasMutualFundRows && !hasMutualFundSummaryRows) {
+      const diagnostic = feedDiagnostics.MUTUAL_FUNDS;
+      if (diagnostic) {
+        feedDiagnostics.MUTUAL_FUNDS = {
+          ...diagnostic,
+          status: 'UNAVAILABLE',
+          message: 'Mutual-fund response did not include a holdings array.'
+        };
+      }
+    }
     const hasRetainedFeed = Boolean(previous && (
       (!cashSucceeded && previous.availableCash !== null)
       || (!equitySucceeded && previous.holdings.holdings.length > 0)
       || (!tradingSucceeded && previous.positions.holdings.length > 0)
       || (!mutualFundsSucceeded && previous.mutualFunds.holdings.length > 0)
+      || (!mutualFundsSucceeded && (previous.mutualFundHoldings?.length ?? 0) > 0)
     ));
     const holdings = equitySucceeded
       ? this.mergeVerifiedResearch(
@@ -392,6 +443,11 @@ export class BrokersEffects {
     const mutualFunds = mutualFundsSucceeded
       ? incoming.mutualFunds
       : previous?.mutualFunds ?? incoming.mutualFunds;
+    const mutualFundHoldings = mutualFundsSucceeded
+      ? incoming.mutualFundHoldings
+      : previous?.mutualFundHoldings
+        ?? incoming.mutualFundHoldings
+        ?? [];
     const availableCash = cashSucceeded
       ? incoming.availableCash
       : previous?.availableCash ?? incoming.availableCash;
@@ -441,6 +497,7 @@ export class BrokersEffects {
       holdings,
       positions,
       mutualFunds,
+      mutualFundHoldings,
       portfolio,
       fetchedAt: lastSuccessfulSyncAt ?? incoming.fetchedAt,
       attemptedAt: incoming.attemptedAt,
@@ -513,6 +570,19 @@ export class BrokersEffects {
       syncError?: string | null;
     }
   ): BrokerSyncResponse {
+    const feedDiagnostics = { ...metadata.feedDiagnostics };
+    const hasMutualFundRows = Array.isArray(snapshot?.mutualFundHoldings);
+    const hasMutualFundSummaryRows = (snapshot?.mutualFunds?.holdings?.length ?? 0) > 0;
+    const mutualFundDiagnostic = feedDiagnostics.MUTUAL_FUNDS;
+    if (mutualFundDiagnostic?.status === 'SUCCESS'
+      && !hasMutualFundRows
+      && !hasMutualFundSummaryRows) {
+      feedDiagnostics.MUTUAL_FUNDS = {
+        ...mutualFundDiagnostic,
+        status: 'UNAVAILABLE',
+        message: 'Saved mutual-fund snapshot does not contain a holdings array.'
+      };
+    }
     return {
       ...(snapshot ?? emptyResult(metadata.broker, metadata.attemptedAt)),
       broker: metadata.broker,
@@ -521,7 +591,8 @@ export class BrokersEffects {
       attemptedAt: metadata.attemptedAt,
       lastSuccessfulSyncAt: metadata.lastSuccessfulSyncAt,
       nextAutoRefreshAt: metadata.nextAutoRefreshAt,
-      feedDiagnostics: metadata.feedDiagnostics,
+      feedDiagnostics,
+      mutualFundHoldings: snapshot?.mutualFundHoldings,
       syncError: metadata.syncError ?? null
     };
   }
@@ -827,6 +898,7 @@ function emptyResult(broker: BrokerId, attemptedAt: string): BrokerSyncResponse 
     holdings: emptySummary(),
     positions: emptySummary(),
     mutualFunds: emptySummary(),
+    mutualFundHoldings: [],
     portfolio: emptySummary(),
     fetchedAt: attemptedAt,
     accountIdentity: null,

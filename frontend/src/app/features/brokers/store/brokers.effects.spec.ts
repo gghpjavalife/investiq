@@ -14,6 +14,9 @@ import {
 import { brokerSnapshotLoaded } from '../../portfolio/store/portfolio.actions';
 import {
   selectCalculatedHoldings,
+  selectPortfolioError,
+  selectPortfolioHoldings,
+  selectPortfolioSnapshotSource,
   selectPortfolioSummary
 } from '../../portfolio/store/portfolio.selectors';
 import { portfolioReducer } from '../../portfolio/store/portfolio.reducer';
@@ -34,6 +37,7 @@ import {
 } from './brokers.selectors';
 import {
   disconnectBroker,
+  loadBrokersForSnapshotRestore,
   loadBrokersSuccess,
   setBrokerAutoRefreshEnabled,
   setSelectedBroker,
@@ -56,6 +60,21 @@ const tradingHolding: BrokerSyncResponse['positions']['holdings'][number] = {
   ...holding,
   symbol: 'XYZ',
   assetType: 'Trading'
+};
+const mutualFundHolding: NonNullable<BrokerSyncResponse['mutualFundHoldings']>[number] = {
+  instrumentKey: 'INF200K01T51',
+  folio: 'FOLIO-A',
+  fund: 'Fund A',
+  quantity: 2,
+  averagePrice: 10,
+  lastPrice: 12,
+  lastPriceDate: '2026-03-06',
+  pnl: 4,
+  pledgedQuantity: 0,
+  investedValue: 20,
+  marketValue: 24,
+  returnPercentage: 20,
+  allocationPercentage: 100
 };
 const portfolio: PortfolioResponse = {
   grossExposure: 24,
@@ -204,6 +223,76 @@ describe('BrokersEffects sync', () => {
 
     expect(api.sync).not.toHaveBeenCalled();
     expect(storage.saveLastSelectedBroker).toHaveBeenCalledWith('ZERODHA');
+  });
+
+  it('restores a stale snapshot for Explore without starting broker synchronization', async () => {
+    const stale = syncResult({
+      mutualFundHoldings: [mutualFundHolding],
+      nextAutoRefreshAt: '2020-01-01T00:00:00.000Z'
+    });
+    api.list.mockReturnValue(of([brokerDescriptor('UPSTOX')]));
+    storage.loadLastSelectedBroker.mockResolvedValue('UPSTOX');
+    storage.loadBrokerSyncSnapshot.mockResolvedValue({
+      metadata: metadata(stale),
+      snapshot: stale
+    });
+    const store = TestBed.inject(Store);
+
+    store.dispatch(loadBrokersForSnapshotRestore());
+
+    await vi.waitFor(() => {
+      expect(store.selectSignal(selectSelectedBrokerId)()).toBe('UPSTOX');
+      expect(store.selectSignal(selectCalculatedHoldings)()).toEqual([holding]);
+      expect(store.selectSignal(selectBrokerSyncResults)().UPSTOX?.mutualFundHoldings)
+        .toEqual([mutualFundHolding]);
+    });
+
+    expect(store.selectSignal(selectPortfolioSnapshotSource)()).toEqual({
+      broker: 'UPSTOX',
+      accountIdentifier: 'synthetic-account'
+    });
+    expect(api.sync).not.toHaveBeenCalled();
+  });
+
+  it('marks a legacy snapshot without a verified MF array as unavailable', async () => {
+    const legacy = syncResult({ mutualFundHoldings: undefined });
+    api.list.mockReturnValue(of([brokerDescriptor('UPSTOX')]));
+    storage.loadLastSelectedBroker.mockResolvedValue('UPSTOX');
+    storage.loadBrokerSyncSnapshot.mockResolvedValue({
+      metadata: metadata(legacy),
+      snapshot: legacy
+    });
+    const store = TestBed.inject(Store);
+
+    store.dispatch(loadBrokersForSnapshotRestore());
+
+    await vi.waitFor(() => {
+      expect(store.selectSignal(selectBrokerSyncResults)().UPSTOX
+        ?.feedDiagnostics.MUTUAL_FUNDS?.status).toBe('UNAVAILABLE');
+    });
+    expect(api.sync).not.toHaveBeenCalled();
+  });
+
+  it('preserves loaded holdings when the snapshot-only restore fails', async () => {
+    api.list.mockReturnValue(of([brokerDescriptor('UPSTOX')]));
+    storage.loadLastSelectedBroker.mockResolvedValue('UPSTOX');
+    storage.loadBrokerSyncSnapshot.mockRejectedValue(new Error('Local snapshot read failed.'));
+    const store = TestBed.inject(Store);
+    store.dispatch(brokerSnapshotLoaded({
+      holdings: [holding],
+      portfolio: { ...portfolio, holdings: [holding] }
+    }));
+
+    store.dispatch(loadBrokersForSnapshotRestore());
+
+    await vi.waitFor(() => {
+      expect(store.selectSignal(selectPortfolioError)()).toBe(
+        'The saved portfolio snapshot could not be restored.'
+      );
+    });
+
+    expect(store.selectSignal(selectPortfolioHoldings)()).toEqual([holding]);
+    expect(api.sync).not.toHaveBeenCalled();
   });
 
   it('does not restore a saved disconnected broker when connected brokers exist', async () => {
@@ -432,6 +521,101 @@ describe('BrokersEffects sync', () => {
         .toBe('SUCCESS');
       expect(store.selectSignal(selectCalculatedHoldings)()).toEqual([]);
     });
+  });
+
+  it('preserves saved mutual-fund rows when that feed fails', async () => {
+    const previous = syncResult({ mutualFundHoldings: [mutualFundHolding] });
+    const failed = syncResult({
+      mutualFundHoldings: [],
+      feedDiagnostics: diagnostics({
+        MUTUAL_FUNDS: diagnostic('ERROR', 'Mutual-fund holdings failed with HTTP 403.')
+      }),
+      lastSuccessfulSyncAt: null
+    });
+    api.sync.mockReturnValue(of(failed));
+    storage.loadBrokerSyncSnapshotForIdentity.mockResolvedValue(previous);
+    const store = TestBed.inject(Store);
+    store.dispatch(syncBrokerSuccess({ result: previous }));
+    store.dispatch(syncBroker({ broker: 'UPSTOX' }));
+
+    await vi.waitFor(() => {
+      expect(store.selectSignal(selectBrokerSyncResults)().UPSTOX?.feedDiagnostics.MUTUAL_FUNDS?.status)
+        .toBe('ERROR');
+      expect(store.selectSignal(selectBrokerSyncResults)().UPSTOX?.mutualFundHoldings)
+        .toEqual([mutualFundHolding]);
+    });
+
+    expect(storage.saveBrokerSyncSnapshot).toHaveBeenCalledWith(
+      expect.objectContaining({ mutualFundHoldings: [mutualFundHolding] })
+    );
+  });
+
+  it('does not report an empty feed when a successful response omits the rows array', async () => {
+    const previous = syncResult({ mutualFundHoldings: [mutualFundHolding] });
+    const incompleteSuccess = syncResult({
+      mutualFundHoldings: undefined,
+      feedDiagnostics: diagnostics()
+    });
+    api.sync.mockReturnValue(of(incompleteSuccess));
+    storage.loadBrokerSyncSnapshotForIdentity.mockResolvedValue(previous);
+    const store = TestBed.inject(Store);
+    store.dispatch(syncBrokerSuccess({ result: previous }));
+    store.dispatch(syncBroker({ broker: 'UPSTOX' }));
+
+    await vi.waitFor(() => {
+      const result = store.selectSignal(selectBrokerSyncResults)().UPSTOX;
+      expect(result?.feedDiagnostics.MUTUAL_FUNDS?.status).toBe('UNAVAILABLE');
+      expect(result?.mutualFundHoldings).toEqual([mutualFundHolding]);
+    });
+  });
+
+  it('clears saved mutual-fund rows only for a verified successful empty array', async () => {
+    const previous = syncResult({ mutualFundHoldings: [mutualFundHolding] });
+    const emptySuccess = syncResult({
+      mutualFundHoldings: [],
+      mutualFunds: summary([]),
+      feedDiagnostics: diagnostics()
+    });
+    api.sync.mockReturnValue(of(emptySuccess));
+    storage.loadBrokerSyncSnapshotForIdentity.mockResolvedValue(previous);
+    const store = TestBed.inject(Store);
+    store.dispatch(syncBrokerSuccess({ result: previous }));
+    store.dispatch(syncBroker({ broker: 'UPSTOX' }));
+
+    await vi.waitFor(() => {
+      const result = store.selectSignal(selectBrokerSyncResults)().UPSTOX;
+      expect(result?.feedDiagnostics.MUTUAL_FUNDS?.status).toBe('SUCCESS');
+      expect(result?.mutualFundHoldings).toEqual([]);
+    });
+  });
+
+  it('does not reuse mutual-fund rows from a different Upstox account', async () => {
+    const firstAccount = syncResult({
+      accountIdentity: { displayName: 'First account', identifier: 'account-a' },
+      mutualFundHoldings: [mutualFundHolding]
+    });
+    const secondAccountFailure = syncResult({
+      accountIdentity: { displayName: 'Second account', identifier: 'account-b' },
+      mutualFundHoldings: [],
+      feedDiagnostics: diagnostics({
+        MUTUAL_FUNDS: diagnostic('ERROR', 'Mutual-fund holdings failed with HTTP 403.')
+      }),
+      lastSuccessfulSyncAt: null
+    });
+    api.sync.mockReturnValue(of(secondAccountFailure));
+    const store = TestBed.inject(Store);
+    store.dispatch(syncBrokerSuccess({ result: firstAccount }));
+    store.dispatch(syncBroker({ broker: 'UPSTOX' }));
+
+    await vi.waitFor(() => {
+      expect(store.selectSignal(selectBrokerSyncResults)().UPSTOX?.accountIdentity?.identifier)
+        .toBe('account-b');
+      expect(store.selectSignal(selectBrokerSyncResults)().UPSTOX?.mutualFundHoldings)
+        .toEqual([]);
+    });
+
+    expect(storage.loadBrokerSyncSnapshotForIdentity)
+      .toHaveBeenCalledWith('UPSTOX', 'account-b');
   });
 
   it.each(['NO_RECORD', 'LOOKUP_FAILED'] as const)(
@@ -1109,6 +1293,7 @@ function syncResult(
     holdings: summary([holding]),
     positions: summary([]),
     mutualFunds: summary([]),
+    mutualFundHoldings: [],
     portfolio,
     fetchedAt,
     accountIdentity: { displayName: 'Synthetic account', identifier: 'synthetic-account' },

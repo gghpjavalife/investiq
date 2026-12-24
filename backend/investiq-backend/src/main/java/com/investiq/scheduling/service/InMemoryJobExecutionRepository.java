@@ -1,12 +1,19 @@
 package com.investiq.scheduling.service;
 
 import com.investiq.scheduling.model.JobExecution;
+import java.time.Instant;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import org.springframework.stereotype.Repository;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 
 @Repository
+@ConditionalOnProperty(
+    name = "investiq.scheduling.execution-store",
+    havingValue = "memory",
+    matchIfMissing = true
+)
 public class InMemoryJobExecutionRepository implements JobExecutionRepository {
     private final ConcurrentMap<String, JobExecution> executionsByKey =
         new ConcurrentHashMap<>();
@@ -31,6 +38,11 @@ public class InMemoryJobExecutionRepository implements JobExecutionRepository {
     @Override
     public boolean tryAcquire(String jobKey, String executionId) {
         return activeOwners.putIfAbsent(jobKey, executionId) == null;
+    }
+
+    @Override
+    public boolean renew(String jobKey, String executionId, Instant expiresAt) {
+        return executionId.equals(activeOwners.get(jobKey));
     }
 
     @Override

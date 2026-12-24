@@ -7,43 +7,93 @@ import com.investiq.scheduling.model.ScheduledJobDefinition;
 import com.investiq.scheduling.model.SchedulerStatusResponse;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 
 @Service
 public class JobExecutionCoordinator {
+    private static final Duration LEASE_DURATION = Duration.ofHours(1);
+    private static final Duration LEASE_HEARTBEAT_INTERVAL = Duration.ofMinutes(15);
+    private static final List<JobSpec> PIPELINE_JOBS = List.of(
+        new JobSpec("instrument-catalog-sync", "Synchronize exchange instrument catalogs", "0 30 0 * * MON-FRI"),
+        new JobSpec("equity-history-sync", "Synchronize daily equity candles", "0 0 1 * * MON-FRI"),
+        new JobSpec("equity-fundamentals-sync", "Synchronize equity fundamentals", "0 30 0 * * MON-FRI"),
+        new JobSpec("market-quotes-sync", "Synchronize market quotes", "0 */3 9-15 * * MON-FRI"),
+        new JobSpec("macro-context-sync", "Synchronize macro market context", "0 0 1 */5 * *"),
+        new JobSpec("technical-features", "Calculate technical indicators", "0 5 1 * * MON-FRI"),
+        new JobSpec("jev-decisions", "Calculate JEV decisions", "0 10 1 * * MON-FRI"),
+        new JobSpec("upstox-options-enrichment-sync", "Synchronize Upstox derivatives enrichment", "0 0 2 * * SUN"),
+        new JobSpec("yahoo-research-enrichment-sync", "Synchronize Yahoo research enrichment", "0 0 2 * * SUN"),
+        new JobSpec("equity-summary-publication", "Publish consistent equity summaries", "0 15 1 * * MON-FRI"),
+        new JobSpec("market-data-cache-sync", "Refresh market-data caches", "0 20 1 * * MON-FRI"),
+        new JobSpec("market-data-refresh", "Refresh cached market-data snapshots", "0 0 1 * * MON-FRI")
+    );
+
+    private record JobSpec(String key, String description, String defaultCron) { }
+
     private final JobExecutionRepository repository;
     private final Clock clock;
     private final boolean schedulerEnabled;
     private final Map<String, ScheduledJobDefinition> definitions;
+    private final long retryBackoffMillis;
 
     @Autowired
     public JobExecutionCoordinator(
         JobExecutionRepository repository,
         Clock clock,
         @Value("${investiq.scheduling.enabled:false}") boolean schedulerEnabled,
-        @Value("${investiq.scheduling.jobs.market-data-refresh.enabled:false}")
-        boolean marketDataJobEnabled,
-        @Value("${investiq.scheduling.jobs.market-data-refresh.max-attempts:3}")
-        int maxAttempts,
-        @Value("${investiq.scheduling.timezone:Asia/Kolkata}") String timezone
+        @Value("${investiq.scheduling.timezone:Asia/Kolkata}") String timezone,
+        @Value("${investiq.scheduling.retry-backoff-ms:1000}") long retryBackoffMillis,
+        Environment environment
     ) {
         this.repository = repository;
         this.clock = clock;
         this.schedulerEnabled = schedulerEnabled;
-        ScheduledJobDefinition marketDataRefresh = new ScheduledJobDefinition(
-            "market-data-refresh",
-            "Refresh cached market-data snapshots",
-            schedulerEnabled && marketDataJobEnabled,
-            "No trigger registered",
-            timezone,
-            maxAttempts
+        if (retryBackoffMillis < 0) {
+            throw new IllegalArgumentException("Retry backoff must not be negative.");
+        }
+        this.retryBackoffMillis = retryBackoffMillis;
+        String executionStore = environment.getProperty(
+            "investiq.scheduling.execution-store",
+            "memory"
         );
-        definitions = Map.of(marketDataRefresh.jobKey(), marketDataRefresh);
+        if (schedulerEnabled
+            && !environment.acceptsProfiles(Profiles.of("local"))
+            && !"turso".equalsIgnoreCase(executionStore)) {
+            throw new IllegalStateException(
+                "Scheduled jobs outside the local profile require the durable Turso execution store."
+            );
+        }
+        Map<String, ScheduledJobDefinition> configured = new java.util.LinkedHashMap<>();
+        for (JobSpec spec : PIPELINE_JOBS) {
+            String prefix = "investiq.scheduling.jobs." + spec.key() + ".";
+            boolean enabled = schedulerEnabled
+                && environment.getProperty(prefix + "enabled", Boolean.class, false);
+            String cron = environment.getProperty(prefix + "cron", spec.defaultCron());
+            int maxAttempts = environment.getProperty(
+                prefix + "max-attempts",
+                Integer.class,
+                3
+            );
+            configured.put(spec.key(), new ScheduledJobDefinition(
+                spec.key(),
+                spec.description(),
+                enabled,
+                cron,
+                timezone,
+                maxAttempts
+            ));
+        }
+        definitions = Map.copyOf(configured);
     }
 
     public JobExecutionCoordinator(
@@ -55,6 +105,7 @@ public class JobExecutionCoordinator {
         this.repository = repository;
         this.clock = clock;
         this.schedulerEnabled = schedulerEnabled;
+        this.retryBackoffMillis = 0;
         definitions = Map.of(definition.jobKey(), definition);
     }
 
@@ -70,7 +121,7 @@ public class JobExecutionCoordinator {
                 .orElse("Asia/Kolkata"),
             jobs,
             schedulerEnabled
-                ? "No scheduled triggers are registered."
+                ? "Only enabled jobs with configured adapters and durable execution are scheduled."
                 : "Java scheduling is disabled; no jobs are running."
         );
     }
@@ -103,13 +154,22 @@ public class JobExecutionCoordinator {
         }
 
         String executionId = UUID.randomUUID().toString();
-        if (!repository.tryAcquire(jobKey, executionId)) {
+        Optional<DurableJobLease> acquiredLease = DurableJobLease.tryAcquire(
+            repository,
+            clock,
+            jobKey,
+            executionId,
+            LEASE_DURATION,
+            LEASE_HEARTBEAT_INTERVAL,
+            Thread.currentThread()
+        );
+        if (acquiredLease.isEmpty()) {
             existing = repository.findByIdempotencyKey(jobKey, idempotencyKey);
             if (existing.isPresent()) {
                 return existing.get();
             }
             Instant now = clock.instant();
-            return new JobExecution(
+            JobExecution overlap = new JobExecution(
                 executionId,
                 jobKey,
                 idempotencyKey,
@@ -120,7 +180,10 @@ public class JobExecutionCoordinator {
                 now,
                 null
             );
+            repository.save(overlap);
+            return overlap;
         }
+        DurableJobLease lease = acquiredLease.get();
 
         try {
             existing = repository.findByIdempotencyKey(jobKey, idempotencyKey);
@@ -154,7 +217,9 @@ public class JobExecutionCoordinator {
                 );
                 repository.save(execution);
                 try {
+                    lease.assertOwned();
                     task.run();
+                    lease.assertOwned();
                     execution = terminal(
                         definition,
                         idempotencyKey,
@@ -180,6 +245,21 @@ public class JobExecutionCoordinator {
                         repository.save(execution);
                         throw new JobRetriesExhaustedException(jobKey);
                     }
+                    try {
+                        sleepBeforeRetry(attempt, lease, exception.retryAfter());
+                    } catch (RuntimeException leaseFailure) {
+                        execution = terminal(
+                            definition,
+                            idempotencyKey,
+                            JobExecutionState.FAILED,
+                            attempt,
+                            startedAt,
+                            "LEASE_LOST",
+                            executionId
+                        );
+                        repository.save(execution);
+                        throw leaseFailure;
+                    }
                 } catch (RuntimeException exception) {
                     execution = terminal(
                         definition,
@@ -196,8 +276,37 @@ public class JobExecutionCoordinator {
             }
             throw new IllegalStateException("Job execution ended without a terminal state.");
         } finally {
-            repository.release(jobKey, executionId);
+            lease.close();
         }
+    }
+
+    private void sleepBeforeRetry(
+        int attempt,
+        DurableJobLease lease,
+        Duration retryAfter
+    ) {
+        if (retryBackoffMillis == 0 && retryAfter == null) {
+            lease.assertOwned();
+            return;
+        }
+        long backoff = Math.min(
+            30_000,
+            Math.min(retryBackoffMillis, 30_000)
+                * (1L << Math.min(attempt - 1, 10))
+        );
+        long requestedDelay = retryAfter == null
+            ? 0
+            : retryAfter.compareTo(Duration.ofSeconds(60)) > 0
+                ? 60_000
+                : Math.max(0, retryAfter.toMillis());
+        long delay = Math.max(backoff, requestedDelay);
+        try {
+            Thread.sleep(delay);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Scheduled job retry was interrupted.", exception);
+        }
+        lease.assertOwned();
     }
 
     private JobStatusResponse statusFor(ScheduledJobDefinition definition) {

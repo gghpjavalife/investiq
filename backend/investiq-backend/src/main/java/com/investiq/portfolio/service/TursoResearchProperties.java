@@ -8,6 +8,7 @@ public class TursoResearchProperties {
     private String authToken = "";
     private String analyticsToken = "";
     private Integer readLimit = 100;
+    private boolean readOnly;
 
     public TursoResearchProperties() {
     }
@@ -48,6 +49,10 @@ public class TursoResearchProperties {
         return readLimit;
     }
 
+    public boolean readOnly() {
+        return readOnly;
+    }
+
     public void setDatabaseUrl(String databaseUrl) {
         this.databaseUrl = databaseUrl;
     }
@@ -62,5 +67,9 @@ public class TursoResearchProperties {
 
     public void setReadLimit(Integer readLimit) {
         this.readLimit = readLimit;
+    }
+
+    public void setReadOnly(boolean readOnly) {
+        this.readOnly = readOnly;
     }
 }

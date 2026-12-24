@@ -84,6 +84,19 @@ class HttpBrokerReadOnlyClientTests {
                     """,
                 MediaType.APPLICATION_JSON
             ));
+        server.expect(requestTo("https://mock.upstox/v2/mf/holdings"))
+            .andExpect(method(HttpMethod.GET))
+            .andExpect(header("Authorization", "Bearer synthetic-access-token"))
+            .andRespond(withSuccess(
+                """
+                    {"status":"success","data":[{"instrument_key":"INF200K01T51",
+                    "folio":"3108290884","fund":"SBI SMALL CAP FUND - DIRECT PLAN - GROWTH",
+                    "pnl":-703.68,"quantity":110.123456789012345678,
+                    "average_price":181.80000001,"last_price":175.43,
+                    "last_price_date":"2026-03-06","pledged_quantity":0}]}
+                    """,
+                MediaType.APPLICATION_JSON
+            ));
         server.expect(requestTo("https://mock.upstox/v2/user/profile?api_version=2.0"))
             .andRespond(withSuccess(
                 "{\"data\":{\"user_name\":\"Synthetic user\",\"user_id\":\"synthetic-1\"}}",
@@ -92,17 +105,58 @@ class HttpBrokerReadOnlyClientTests {
 
         var result = client.fetch(owner, BrokerId.UPSTOX);
         Map<?, ?> holding = (Map<?, ?>) ((List<?>) ((Map<?, ?>) result.holdings()).get("data")).getFirst();
+        Map<?, ?> mutualFund = (Map<?, ?>) ((List<?>) (
+            (Map<?, ?>) result.mutualFunds()
+        ).get("data")).getFirst();
 
         assertThat(holding.get("last_price")).isEqualTo(12);
+        assertThat(mutualFund.get("quantity"))
+            .isEqualTo(new java.math.BigDecimal("110.123456789012345678"));
+        assertThat(mutualFund.get("average_price"))
+            .isEqualTo(new java.math.BigDecimal("181.80000001"));
         assertThat(result.accountIdentity().displayName()).isEqualTo("Synthetic user");
         assertThat(result.accountIdentity().identifier()).isEqualTo("synthetic-1");
         assertThat(result.feedDiagnostics().get(BrokerSyncFeed.CASH).status())
             .isEqualTo(BrokerSyncFeedStatus.SUCCESS);
         assertThat(result.feedDiagnostics().get(BrokerSyncFeed.MUTUAL_FUNDS).status())
-            .isEqualTo(BrokerSyncFeedStatus.UNSUPPORTED);
+            .isEqualTo(BrokerSyncFeedStatus.SUCCESS);
         assertThat(result.feedDiagnostics().get(BrokerSyncFeed.EQUITY).status())
             .isEqualTo(BrokerSyncFeedStatus.SUCCESS);
         assertThat(token).containsOnly('\0');
+        server.verify();
+    }
+
+    @Test
+    void upstoxTreatsAnEmptyMutualFundResponseAsSuccessful() {
+        properties.getUpstox().setApiBaseUri("https://mock.upstox/v2");
+        when(oauth.accessToken(owner, BrokerId.UPSTOX)).thenReturn(token);
+        server.expect(requestTo("https://mock.upstox/v2/user/get-funds-and-margin?api_version=2.0&segment=SEC"))
+            .andRespond(withSuccess("{\"data\":{\"equity\":{\"available_margin\":50}}}",
+                MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://mock.upstox/v2/portfolio/short-term-positions?api_version=2.0"))
+            .andRespond(withSuccess("{\"data\":[]}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://mock.upstox/v2/portfolio/long-term-holdings?api_version=2.0"))
+            .andRespond(withSuccess("{\"data\":[]}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://mock.upstox/v2/mf/holdings"))
+            .andExpect(method(HttpMethod.GET))
+            .andRespond(withSuccess(
+                "{\"status\":\"success\",\"data\":[]}",
+                MediaType.APPLICATION_JSON
+            ));
+        server.expect(requestTo("https://mock.upstox/v2/user/profile?api_version=2.0"))
+            .andRespond(withSuccess(
+                "{\"data\":{\"user_name\":\"Synthetic user\",\"user_id\":\"synthetic-1\"}}",
+                MediaType.APPLICATION_JSON
+            ));
+
+        var result = client.fetch(owner, BrokerId.UPSTOX);
+
+        assertThat(result.mutualFunds()).isEqualTo(Map.of(
+            "status", "success",
+            "data", List.of()
+        ));
+        assertThat(result.feedDiagnostics().get(BrokerSyncFeed.MUTUAL_FUNDS).status())
+            .isEqualTo(BrokerSyncFeedStatus.SUCCESS);
         server.verify();
     }
 
@@ -201,6 +255,9 @@ class HttpBrokerReadOnlyClientTests {
             .andRespond(withSuccess("{\"data\":[]}", MediaType.APPLICATION_JSON));
         server.expect(requestTo("https://mock.upstox/v2/portfolio/long-term-holdings?api_version=2.0"))
             .andRespond(withSuccess("{\"data\":[]}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://mock.upstox/v2/mf/holdings"))
+            .andExpect(method(HttpMethod.GET))
+            .andRespond(withStatus(HttpStatus.FORBIDDEN));
         server.expect(requestTo("https://mock.upstox/v2/user/profile?api_version=2.0"))
             .andRespond(withSuccess(
                 "{\"data\":{\"user_name\":\"Synthetic user\",\"user_id\":\"synthetic-1\"}}",
@@ -218,6 +275,10 @@ class HttpBrokerReadOnlyClientTests {
             .isAfterOrEqualTo(result.feedDiagnostics().get(BrokerSyncFeed.CASH).attemptedAt());
         assertThat(result.feedDiagnostics().get(BrokerSyncFeed.EQUITY).status())
             .isEqualTo(BrokerSyncFeedStatus.SUCCESS);
+        assertThat(result.feedDiagnostics().get(BrokerSyncFeed.MUTUAL_FUNDS).status())
+            .isEqualTo(BrokerSyncFeedStatus.ERROR);
+        assertThat(result.feedDiagnostics().get(BrokerSyncFeed.MUTUAL_FUNDS).httpStatus())
+            .isEqualTo(403);
         assertThat(result.holdings()).isEqualTo(Map.of("data", List.of()));
         assertThat(result.positions()).isEqualTo(Map.of("data", List.of()));
         assertThat(token).containsOnly('\0');
@@ -240,6 +301,9 @@ class HttpBrokerReadOnlyClientTests {
                 .contentType(MediaType.APPLICATION_JSON)
                 .body("{\"errors\":[{\"errorCode\":\"UDAPI100050\","
                     + "\"message\":\"synthetic-sensitive-error-body\"}]}"));
+        server.expect(requestTo("https://mock.upstox/v2/mf/holdings"))
+            .andRespond(withSuccess("{\"status\":\"success\",\"data\":[]}",
+                MediaType.APPLICATION_JSON));
         server.expect(requestTo("https://mock.upstox/v2/user/profile?api_version=2.0"))
             .andRespond(withSuccess(
                 "{\"data\":{\"user_name\":\"Synthetic user\",\"user_id\":\"synthetic-1\"}}",
@@ -286,6 +350,9 @@ class HttpBrokerReadOnlyClientTests {
                 .contentType(MediaType.APPLICATION_JSON)
                 .body("{\"errors\":[{\"errorCode\":\"UDAPI100051\","
                     + "\"message\":\"synthetic-sensitive-error-body\"}]}"));
+        server.expect(requestTo("https://mock.upstox/v2/mf/holdings"))
+            .andRespond(withSuccess("{\"status\":\"success\",\"data\":[]}",
+                MediaType.APPLICATION_JSON));
         server.expect(requestTo("https://mock.upstox/v2/user/profile?api_version=2.0"))
             .andRespond(withSuccess(
                 "{\"data\":{\"user_name\":\"Synthetic user\",\"user_id\":\"synthetic-1\"}}",

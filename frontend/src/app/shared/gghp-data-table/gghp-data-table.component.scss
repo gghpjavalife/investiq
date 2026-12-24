@@ -37,7 +37,6 @@
 .table-toolbar button,
 .table-footer-export button,
 .pagination-controls button,
-.column-chooser-actions button,
 .chooser-close {
   min-height: 2rem;
   padding: 0.25rem 0.65rem;
@@ -50,8 +49,7 @@
   font-size: 0.875rem;
 }
 
-.table-toolbar .primary-action,
-.column-chooser-actions .primary-action {
+.table-toolbar .primary-action {
   background: rgb(201 162 39 / 16%);
   font-weight: 650;
 }
@@ -70,11 +68,79 @@
 }
 
 .table-container {
+  container-type: inline-size;
   max-width: 100%;
+  min-width: 0;
   overflow-x: auto;
   overscroll-behavior-x: contain;
   touch-action: pan-x;
   scrollbar-width: thin;
+}
+
+.holdings-table :is(.expansion-cell, .selection-cell, .ticker-cell) {
+  background: #0b1220;
+}
+
+.holdings-table .column-filter-row > th {
+  background: #0b1220;
+}
+
+.holdings-table thead tr:first-child :is(.expansion-cell, .selection-cell, .ticker-cell) {
+  background: #141c2b;
+}
+
+@media (min-width: 1024px) {
+  .holdings-table :is(.expansion-cell, .selection-cell, .ticker-cell) {
+    position: sticky;
+  }
+
+  .holdings-table .expansion-cell {
+    left: 0;
+    z-index: 5;
+  }
+
+  .holdings-table .selection-cell {
+    left: var(--expansion-sticky-offset, 0px);
+    z-index: 6;
+  }
+
+  .holdings-table .ticker-cell {
+    left: calc(
+      var(--expansion-sticky-offset, 0px) + var(--selection-sticky-offset, 0px)
+    );
+    z-index: 7;
+    overflow: hidden;
+  }
+
+  .holdings-table thead .expansion-cell {
+    z-index: 9;
+  }
+
+  .holdings-table thead .selection-cell {
+    z-index: 10;
+  }
+
+  .holdings-table thead .ticker-cell {
+    z-index: 11;
+  }
+}
+
+.holdings-table .column-filter-row th {
+  height: auto;
+  padding: 0.5rem 0.65rem;
+  vertical-align: top;
+}
+
+.column-filter-cell {
+  display: grid;
+  min-width: 0;
+  justify-items: start;
+  gap: 0.25rem;
+}
+
+.column-filter-cell .column-filter {
+  width: 100%;
+  min-width: 0;
 }
 
 .ticker-content {
@@ -201,7 +267,7 @@
 }
 
 .holding-details-row > td {
-  padding: 0.75rem;
+  padding: 0;
   background: #101827;
   text-align: left;
   white-space: normal;
@@ -314,24 +380,27 @@
 }
 
 .column-chooser {
-  position: absolute;
-  z-index: 6;
-  top: 3.8rem;
-  right: 0.9rem;
+  position: fixed;
+  z-index: 50;
+  top: 1rem;
+  right: 1rem;
   display: grid;
-  width: min(32rem, calc(100% - 1.8rem));
-  max-height: min(22rem, calc(100vh - 8rem));
+  width: min(32rem, calc(100vw - 2rem));
+  max-height: min(70vh, 520px);
+  min-height: 0;
+  box-sizing: border-box;
   gap: 0.65rem;
   padding: 0.8rem;
-  overflow: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
   border: 1px solid #c9a227;
   border-radius: 12px;
   background: #0b1220;
   box-shadow: 0 12px 30px rgb(0 0 0 / 35%);
 }
 
-.column-chooser-heading,
-.column-chooser-actions {
+.column-chooser-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -365,8 +434,6 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
   gap: 0.3rem;
-  max-height: 11rem;
-  overflow: auto;
 }
 
 .column-options label {
@@ -389,17 +456,13 @@
   cursor: pointer;
 }
 
-.holdings-table tbody tr.expandable-row:hover > td {
-  background: rgb(201 162 39 / 12%);
-}
-
 .holdings-table tbody tr.expandable-row[data-expanded='true'] > td {
   background: rgb(201 162 39 / 18%);
 }
 
 .holdings-table tbody tr.expandable-row[data-selected='true'] > td,
 .holdings-table tbody tr.expandable-row[data-selected='true']:hover > td {
-  background: rgb(201 162 39 / 18%);
+  background: #2d2c21;
 }
 
 .column-options span,
@@ -413,14 +476,9 @@
   font-size: 0.82rem;
 }
 
-.column-chooser-actions {
-  justify-content: flex-end;
-}
-
 .expansion-toggle:focus-visible,
 .holdings-table th button:focus-visible,
-.column-chooser button:focus-visible,
-.column-filter-popover button:focus-visible {
+.column-chooser button:focus-visible {
   outline: 2px solid var(--gghp-gold-bright, #e6b800);
   outline-offset: 2px;
 }
@@ -452,7 +510,8 @@
   }
 
   .column-chooser {
+    top: 0.45rem;
     right: 0.45rem;
-    width: calc(100% - 0.9rem);
+    width: min(32rem, calc(100% - 0.9rem));
   }
 }

@@ -1,0 +1,566 @@
+package com.investiq.equities.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.investiq.equities.exception.EquityReadPathException;
+import com.investiq.marketdata.persistence.EquityPublicationStore;
+import com.investiq.marketdata.service.MarketDataCache;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.HexFormat;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+
+class InvestiqEquityReadServiceTests {
+    private static final String UNIVERSE = "NSE_BSE_EQUITIES";
+    private static final String LEGACY_UNIVERSE = "ALL_NSE_BSE";
+    private static final String PUBLICATION = "jev-stage2-v1-fixture";
+    private static final String LEGACY_PUBLICATION = "legacy-import-fixture";
+    private static final String INSTRUMENT = "XNSE|ISIN:INE000SYN0001";
+    private static final Instant NOW = Instant.parse("2026-01-01T12:00:00Z");
+
+    private final ObjectMapper mapper = new ObjectMapper();
+
+    @Test
+    void legacySourceFailsClosedWithoutReadingInvestiqTables() {
+        EquityPublicationStore store = mock(EquityPublicationStore.class);
+        InvestiqEquityReadService service = service(store, "legacy");
+
+        assertThatThrownBy(() -> service.summaries("all", 1, 10, "signal", "desc", null))
+            .isInstanceOf(EquityReadPathException.class)
+            .extracting("status")
+            .isEqualTo(HttpStatus.CONFLICT);
+        verify(store, never()).loadActivePublication(anyString());
+    }
+
+    @Test
+    void validatesPublicationAndCachesRepeatedSummaryPage() throws Exception {
+        EquityPublicationStore store = mock(EquityPublicationStore.class);
+        stubValidPublication(store);
+        when(store.loadSummaryPage(
+            eq(UNIVERSE), eq(PUBLICATION), eq("all"), eq(10), eq(0),
+            eq("signal"), eq("desc"), any(JsonNode.class)
+        )).thenReturn(summaryPage());
+
+        InvestiqEquityReadService service = service(store, "investiq");
+        var first = service.summaries("all", 1, 10, "signal", "desc", null);
+        var second = service.summaries("all", 1, 10, "signal", "desc", null);
+
+        assertThat(first.total()).isEqualTo(1);
+        assertThat(first.rows()).hasSize(1);
+        assertThat(first.rows().get(0).instrumentKey()).isEqualTo(INSTRUMENT);
+        assertThat(first.rows().get(0).features()).containsEntry("rsi_14", 55.0);
+        assertThat(first.cacheStatus()).isEqualTo("MISS");
+        assertThat(second.cacheStatus()).isEqualTo("HIT");
+        assertThat(first.dataFreshnessAt()).isEqualTo(NOW.minusSeconds(60).toString());
+        verify(store).validateActivePublication(UNIVERSE, PUBLICATION);
+        verify(store).loadPublicationHashes(UNIVERSE, PUBLICATION);
+        verify(store).loadSummaryPage(
+            eq(UNIVERSE), eq(PUBLICATION), eq("all"), eq(10), eq(0),
+            eq("signal"), eq("desc"), any(JsonNode.class)
+        );
+    }
+
+    @Test
+    void rejectsIncompletePublicationBeforeRequestingRows() throws Exception {
+        EquityPublicationStore store = mock(EquityPublicationStore.class);
+        when(store.loadActivePublication(UNIVERSE)).thenReturn(
+            mapper.createObjectNode().put("publication_id", PUBLICATION)
+        );
+        when(store.validateActivePublication(UNIVERSE, PUBLICATION)).thenReturn(
+            validPublication().put("status", "STAGING")
+        );
+
+        assertThatThrownBy(() -> service(store, "investiq")
+            .summaries("all", 1, 10, "signal", "desc", null))
+            .isInstanceOf(EquityReadPathException.class)
+            .hasMessageContaining("not valid");
+        verify(store, never()).loadSummaryCandidates(
+            anyString(), anyString(), anyString(), anyString(), anyString(),
+            any(JsonNode.class)
+        );
+    }
+
+    @Test
+    void rejectsMissingActivePublicationWithoutReturningLegacyData() {
+        EquityPublicationStore store = mock(EquityPublicationStore.class);
+        when(store.loadActivePublication(UNIVERSE)).thenReturn(null);
+
+        assertThatThrownBy(() -> service(store, "investiq")
+            .summaries("all", 1, 10, "signal", "desc", null))
+            .isInstanceOf(EquityReadPathException.class)
+            .extracting("status")
+            .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        verify(store, never()).loadSummaryCandidates(
+            anyString(), anyString(), anyString(), anyString(), anyString(),
+            any(JsonNode.class)
+        );
+    }
+
+    @Test
+    void readsMigratedLegacyPublicationUsingItsConfiguredUniverseKey() throws Exception {
+        EquityPublicationStore store = mock(EquityPublicationStore.class);
+        when(store.loadActivePublication(LEGACY_UNIVERSE)).thenReturn(
+            mapper.createObjectNode().put("publication_id", LEGACY_PUBLICATION)
+        );
+        when(store.validateActivePublication(LEGACY_UNIVERSE, LEGACY_PUBLICATION))
+            .thenReturn(legacyPublication());
+        ObjectNode hashes = mapper.createObjectNode()
+            .put("instrument_key", INSTRUMENT)
+            .put("decision_hash", "legacy-row-hash")
+            .put("summary_hash", "legacy-row-hash");
+        when(store.loadPublicationHashes(LEGACY_UNIVERSE, LEGACY_PUBLICATION))
+            .thenReturn(mapper.createArrayNode().add(hashes));
+        when(store.loadSummaryCandidates(
+            eq(LEGACY_UNIVERSE), eq(LEGACY_PUBLICATION), eq("all"),
+            eq("symbol"), eq("asc"), any(JsonNode.class)
+        )).thenReturn(candidateRows(legacySummaryPage()));
+        when(store.loadLegacySpreadGateInputs(LEGACY_UNIVERSE, LEGACY_PUBLICATION))
+            .thenReturn(spreadInputs(1.0));
+
+        var response = service(store, "investiq", LEGACY_UNIVERSE)
+            .summaries("all", 1, 10, "signal", "desc", null);
+
+        assertThat(response.total()).isEqualTo(1);
+        assertThat(response.publicationId()).isEqualTo(LEGACY_PUBLICATION);
+        assertThat(response.dataFreshnessAt()).isEqualTo("2026-01-01T11:59:00Z");
+        var row = response.rows().get(0);
+        assertThat(row.price()).isEqualTo(100.5);
+        assertThat(row.dailyChangePct()).isEqualTo(-0.20247737017625952);
+        assertThat(row.rsi14()).isEqualTo(33.47);
+        assertThat(row.relativeVolume()).isEqualTo(0.7);
+        assertThat(row.signalScore()).isZero();
+        assertThat(row.recommendation()).isEqualTo("REJECTED");
+        assertThat(row.stage2Passed()).isFalse();
+        assertThat(row.horizon()).isEqualTo("3Y+");
+        assertThat(((Number) row.features().get("return_1d_pct")).doubleValue())
+            .isEqualTo(-0.20247737017625952);
+        verify(store).loadActivePublication(LEGACY_UNIVERSE);
+        verify(store).loadSummaryCandidates(
+            eq(LEGACY_UNIVERSE), eq(LEGACY_PUBLICATION), eq("all"),
+            eq("symbol"), eq("asc"), any(JsonNode.class)
+        );
+    }
+
+    @Test
+    void rejectsMigratedLegacyPublicationWithIncompleteSummaryCount() throws Exception {
+        EquityPublicationStore store = mock(EquityPublicationStore.class);
+        when(store.loadActivePublication(LEGACY_UNIVERSE)).thenReturn(
+            mapper.createObjectNode().put("publication_id", LEGACY_PUBLICATION)
+        );
+        when(store.validateActivePublication(LEGACY_UNIVERSE, LEGACY_PUBLICATION))
+            .thenReturn(legacyPublication().put("summaries_count", 0));
+
+        assertThatThrownBy(() -> service(store, "investiq", LEGACY_UNIVERSE)
+            .summaries("all", 1, 10, "signal", "desc", null))
+            .isInstanceOf(EquityReadPathException.class)
+            .hasMessageContaining("incomplete");
+        verify(store, never()).loadSummaryCandidates(
+            anyString(), anyString(), anyString(), anyString(), anyString(),
+            any(JsonNode.class)
+        );
+    }
+
+    @Test
+    void evaluatesLegacyJevFromPersistedTechnicalFeatures() throws Exception {
+        EquityPublicationStore store = mock(EquityPublicationStore.class);
+        when(store.loadActivePublication(LEGACY_UNIVERSE)).thenReturn(
+            mapper.createObjectNode().put("publication_id", LEGACY_PUBLICATION)
+        );
+        when(store.validateActivePublication(LEGACY_UNIVERSE, LEGACY_PUBLICATION))
+            .thenReturn(legacyPublication());
+        ObjectNode hashes = mapper.createObjectNode()
+            .put("instrument_key", INSTRUMENT)
+            .put("decision_hash", "legacy-row-hash")
+            .put("summary_hash", "legacy-row-hash");
+        when(store.loadPublicationHashes(LEGACY_UNIVERSE, LEGACY_PUBLICATION))
+            .thenReturn(mapper.createArrayNode().add(hashes));
+        when(store.loadSummaryCandidates(
+            eq(LEGACY_UNIVERSE), eq(LEGACY_PUBLICATION), eq("all"),
+            eq("symbol"), eq("asc"), any(JsonNode.class)
+        )).thenReturn(candidateRows(legacyJevSummaryPage()));
+        when(store.loadLegacySpreadGateInputs(LEGACY_UNIVERSE, LEGACY_PUBLICATION))
+            .thenReturn(spreadInputs(0.1));
+
+        var response = service(store, "investiq", LEGACY_UNIVERSE)
+            .summaries("all", 1, 10, "signal", "desc", null);
+
+        assertThat(response.rows().get(0).signalScore()).isEqualTo(100);
+        assertThat(response.rows().get(0).recommendation()).isEqualTo("STRONG BUY");
+        assertThat(response.rows().get(0).positiveChecks()).isEqualTo(17);
+        assertThat(response.rows().get(0).stage2Passed()).isTrue();
+        assertThat(response.rows().get(0).horizon()).isEqualTo("3–12M • 3Y+");
+    }
+
+    @Test
+    void migratedFilteringSortingAndPaginationUseRecalculatedJevValues() throws Exception {
+        EquityPublicationStore store = mock(EquityPublicationStore.class);
+        ObjectNode strongBuy = (ObjectNode) legacyJevSummaryPage().path("rows").get(0).deepCopy();
+        strongBuy.put("ticker", "ZZZ");
+        strongBuy.put("instrument_key", "XNSE|ISIN:INE000SYN0002");
+        strongBuy.put("source_signal_tier", "REJECTED");
+        strongBuy.put("source_stage2_passed", 0);
+
+        ObjectNode rejected = (ObjectNode) strongBuy.deepCopy();
+        rejected.put("ticker", "AAA");
+        rejected.put("instrument_key", "XNSE|ISIN:INE000SYN0003");
+        rejected.put("is_locked", 1);
+        ArrayNode candidates = mapper.createArrayNode().add(rejected).add(strongBuy);
+        stubLegacyPublication(store, candidates);
+
+        InvestiqEquityReadService service = service(store, "investiq", LEGACY_UNIVERSE);
+        ObjectNode readyAi = mapper.createObjectNode().put("quickFilter", "ready-ai");
+        var ready = service.summaries("all", 1, 1, "signal", "desc", readyAi.toString());
+
+        assertThat(ready.total()).isEqualTo(1);
+        assertThat(ready.rows()).hasSize(1);
+        assertThat(ready.rows().get(0).ticker()).isEqualTo("ZZZ");
+        assertThat(ready.rows().get(0).recommendation()).isEqualTo("STRONG BUY");
+        assertThat(ready.rows().get(0).stage2Passed()).isTrue();
+        assertThat(ready.rows().get(0).positiveChecks()).isGreaterThanOrEqualTo(8);
+
+        ObjectNode effectiveDecisionFilter = mapper.createObjectNode();
+        effectiveDecisionFilter.putObject("columns")
+            .putObject("raw:decision:signal_tier")
+            .put("selected", "STRONG_BUY");
+        var effectiveDecision = service.summaries(
+            "all", 1, 10, "signal", "desc", effectiveDecisionFilter.toString()
+        );
+        assertThat(effectiveDecision.total()).isEqualTo(1);
+        assertThat(effectiveDecision.rows()).extracting("ticker").containsExactly("ZZZ");
+
+        var firstPage = service.summaries("all", 1, 1, "signal", "desc", null);
+        var secondPage = service.summaries("all", 2, 1, "signal", "desc", null);
+        assertThat(firstPage.total()).isEqualTo(2);
+        assertThat(firstPage.rows()).extracting("ticker").containsExactly("ZZZ");
+        assertThat(secondPage.total()).isEqualTo(2);
+        assertThat(secondPage.rows()).extracting("ticker").containsExactly("AAA");
+        assertThat(secondPage.rows().get(0).recommendation()).isEqualTo("REJECTED");
+
+        ObjectNode noMatches = mapper.createObjectNode();
+        noMatches.putObject("columns").putObject("signal").put("selected", "STRONG SELL");
+        var empty = service.summaries("all", 1, 10, "signal", "desc", noMatches.toString());
+        assertThat(empty.total()).isZero();
+        assertThat(empty.rows()).isEmpty();
+    }
+
+    @Test
+    void detailsAreLoadedOnlyForTheRequestedInstrument() throws Exception {
+        EquityPublicationStore store = mock(EquityPublicationStore.class);
+        stubValidPublication(store);
+        when(store.loadSummaryDetails(UNIVERSE, PUBLICATION, INSTRUMENT))
+            .thenReturn(detailRecord());
+
+        var response = service(store, "investiq").details(INSTRUMENT);
+
+        assertThat(response.publicationId()).isEqualTo(PUBLICATION);
+        assertThat(response.row().instrumentKey()).isEqualTo(INSTRUMENT);
+        assertThat(response.row().features()).containsEntry("sma_50", 179.13);
+        assertThat(response.sourceRecords().path("candles").isNull()).isTrue();
+        verify(store).loadSummaryDetails(UNIVERSE, PUBLICATION, INSTRUMENT);
+    }
+
+    private InvestiqEquityReadService service(EquityPublicationStore store, String source) {
+        return service(store, source, UNIVERSE);
+    }
+
+    private InvestiqEquityReadService service(
+        EquityPublicationStore store,
+        String source,
+        String universe
+    ) {
+        return new InvestiqEquityReadService(
+            store,
+            new MarketDataCache(Clock.fixed(NOW, ZoneOffset.UTC), 64, 1_000_000),
+            mapper,
+            Clock.fixed(NOW, ZoneOffset.UTC),
+            new EquityReadSourceProperties(source),
+            universe
+        );
+    }
+
+    private ObjectNode legacyPublication() {
+        return mapper.createObjectNode()
+            .put("publication_id", LEGACY_PUBLICATION)
+            .put("source", "LEGACY_GGHP_SCANNER")
+            .put("published_at", "2026-01-01 11:59:00.000+00:00")
+            .put("total_symbols", 1)
+            .put("stats_json", "{}")
+            .put("status", "READY")
+            .put("content_hash", "legacy-metadata-hash")
+            .putNull("source_version")
+            .put("summaries_count", 1)
+            .put("decisions_count", 1)
+            .put("calculation_versions", 1)
+            .put("calculation_version", "LEGACY_IMPORT_V1")
+            .put("configuration_hashes", 1)
+            .put("configuration_hash", "LEGACY_GGHP_V1");
+    }
+
+    private void stubLegacyPublication(EquityPublicationStore store, ArrayNode candidates)
+        throws Exception {
+        int count = candidates.size();
+        when(store.loadActivePublication(LEGACY_UNIVERSE)).thenReturn(
+            mapper.createObjectNode().put("publication_id", LEGACY_PUBLICATION)
+        );
+        when(store.validateActivePublication(LEGACY_UNIVERSE, LEGACY_PUBLICATION))
+            .thenReturn(legacyPublication().put("total_symbols", count)
+                .put("summaries_count", count).put("decisions_count", count));
+        ArrayNode hashes = mapper.createArrayNode();
+        for (JsonNode candidate : candidates) {
+            hashes.add(mapper.createObjectNode()
+                .put("instrument_key", candidate.path("instrument_key").asText())
+                .put("decision_hash", "legacy-row-hash")
+                .put("summary_hash", "legacy-row-hash"));
+        }
+        when(store.loadPublicationHashes(LEGACY_UNIVERSE, LEGACY_PUBLICATION))
+            .thenReturn(hashes);
+        when(store.loadSummaryCandidates(
+            eq(LEGACY_UNIVERSE), eq(LEGACY_PUBLICATION), eq("all"),
+            eq("symbol"), eq("asc"), any(JsonNode.class)
+        )).thenReturn(candidates);
+        when(store.loadLegacySpreadGateInputs(LEGACY_UNIVERSE, LEGACY_PUBLICATION))
+            .thenReturn(spreadInputs(0.1, count));
+    }
+
+    private ArrayNode candidateRows(ObjectNode page) {
+        return (ArrayNode) page.path("rows");
+    }
+
+    private ArrayNode spreadInputs(double spreadPct) {
+        return spreadInputs(spreadPct, 1);
+    }
+
+    private ArrayNode spreadInputs(double spreadPct, int count) {
+        ArrayNode spreads = mapper.createArrayNode();
+        for (int index = 0; index < count; index++) {
+            spreads.add(mapper.createObjectNode().put("spread_pct", spreadPct));
+        }
+        return spreads;
+    }
+
+    private void stubValidPublication(EquityPublicationStore store) throws Exception {
+        when(store.loadActivePublication(UNIVERSE)).thenReturn(
+            mapper.createObjectNode().put("publication_id", PUBLICATION)
+        );
+        when(store.validateActivePublication(UNIVERSE, PUBLICATION))
+            .thenReturn(validPublication());
+        ObjectNode hashes = mapper.createObjectNode()
+            .put("instrument_key", INSTRUMENT)
+            .put("decision_hash", "decision-hash")
+            .put("summary_hash", "summary-hash");
+        ArrayNode hashRows = mapper.createArrayNode().add(hashes);
+        when(store.loadPublicationHashes(UNIVERSE, PUBLICATION)).thenReturn(hashRows);
+    }
+
+    private ObjectNode validPublication() throws Exception {
+        String completed = NOW.minusSeconds(60).toString();
+        ObjectNode sourceVersions = mapper.createObjectNode()
+            .put("catalog", completed)
+            .put("history", completed)
+            .put("quotes", completed)
+            .put("fundamentals", completed)
+            .put("macro", completed);
+        String configurationHash = "fixture-configuration";
+        ObjectNode stats = mapper.createObjectNode()
+            .put("total_symbols", 1)
+            .put("calculation_version", "jev-stage2-v1")
+            .put("configuration_hash", configurationHash)
+            .set("source_versions", sourceVersions);
+        String statsJson = mapper.writeValueAsString(stats);
+        return mapper.createObjectNode()
+            .put("publication_id", PUBLICATION)
+            .put("source", "INVESTIQ_JAVA")
+            .put("published_at", completed)
+            .put("total_symbols", 1)
+            .put("stats_json", statsJson)
+            .put("status", "READY")
+            .put("content_hash", snapshotHash())
+            .put("source_version", "jev-stage2-v1")
+            .put("summaries_count", 1)
+            .put("decisions_count", 1)
+            .put("calculation_versions", 1)
+            .put("calculation_version", "jev-stage2-v1")
+            .put("configuration_hashes", 1)
+            .put("configuration_hash", configurationHash)
+            .put("catalog_source_version", completed)
+            .put("catalog_last_succeeded_at", completed)
+            .put("history_source_version", completed)
+            .put("history_last_succeeded_at", completed)
+            .put("quotes_source_version", completed)
+            .put("quotes_last_succeeded_at", completed)
+            .put("fundamentals_source_version", completed)
+            .put("fundamentals_last_succeeded_at", completed)
+            .put("macro_source_version", completed)
+            .put("macro_last_succeeded_at", completed);
+    }
+
+    private String snapshotHash() throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        digest.update(INSTRUMENT.getBytes(StandardCharsets.UTF_8));
+        digest.update((byte) 0);
+        digest.update("decision-hash".getBytes(StandardCharsets.UTF_8));
+        digest.update((byte) 0);
+        digest.update("summary-hash".getBytes(StandardCharsets.UTF_8));
+        digest.update((byte) '\n');
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
+    private ObjectNode summaryPage() {
+        ObjectNode row = mapper.createObjectNode()
+            .put("instrument_key", INSTRUMENT)
+            .put("ticker", "SYNTHETIC")
+            .put("exchange", "NSE")
+            .put("sector", "Technology")
+            .put("is_fno", 0)
+            .put("last_price_decimal", "100.50")
+            .put("change_pct_decimal", "1.25")
+            .put("return_1m_pct_decimal", "4.5")
+            .put("return_3m_pct_decimal", "8.5")
+            .put("volume_decimal", "12000")
+            .put("piotroski_f", 8)
+            .put("altman_z", 2.5)
+            .put("promoter_pledge_pct_decimal", "0")
+            .put("positive_checks", 18)
+            .put("score", 92)
+            .put("verdict", "BUY")
+            .put("horizon", "SHORT + LONG")
+            .put("fund_grade_label", "A")
+            .put("gate_reason", "All gates passed")
+            .put("stage2_passed", 1)
+            .put("is_locked", 0)
+            .put("history_bars", 100)
+            .put("calculated_at", NOW.minusSeconds(30).toString())
+            .put("display_name", "Synthetic Corporation")
+            .put("indicators_json", "{\"rsi_14\":55.0,\"rvol_20\":1.3}");
+        return mapper.createObjectNode().put("total", 1)
+            .set("rows", mapper.createArrayNode().add(row));
+    }
+
+    private ObjectNode legacySummaryPage() {
+        ObjectNode row = (ObjectNode) summaryPage().path("rows").get(0).deepCopy();
+        row.put("calculation_version", "LEGACY_IMPORT_V1");
+        row.put("horizon", "LONG-TERM");
+        row.put("change_pct_decimal", "0");
+        row.put("return_1d_pct_decimal", "-0.20247737017625952");
+        row.putNull("score");
+        row.putNull("verdict");
+        row.putNull("stage2_passed");
+        row.put("indicators_json", "{\"adx_14\":18.52,\"choppiness_14\":53.95}");
+        row.put("source_signal_tier", "REJECTED");
+        row.put("source_signal_score", 0);
+        row.put("source_stage2_passed", 0);
+        row.put("source_rsi_14", 33.47);
+        row.put("source_rvol_20", 0.7);
+        return mapper.createObjectNode().put("total", 1)
+            .set("rows", mapper.createArrayNode().add(row));
+    }
+
+    private ObjectNode legacyJevSummaryPage() throws Exception {
+        ObjectNode row = (ObjectNode) summaryPage().path("rows").get(0).deepCopy();
+        row.put("calculation_version", "LEGACY_IMPORT_V1");
+        row.put("horizon", "SHORT + LONG");
+        row.put("last_price_decimal", "100");
+        row.put("change_pct_decimal", "0");
+        row.put("spread_pct_decimal", "0.1");
+        row.put("volume_decimal", "100000");
+        row.put("adx_14", 20);
+        row.put("choppiness_14", 55);
+        row.put("piotroski_f", 8);
+        row.put("altman_z", 3);
+        row.put("promoter_pledge_pct_decimal", "1");
+        row.put("is_locked", 0);
+        row.put("source_features_json", mapper.writeValueAsString(mapper.createObjectNode()
+            .put("last_price", 100)
+            .put("sma_20", 90)
+            .put("sma_50", 90)
+            .put("sma_200", 80)
+            .put("ema_21", 95)
+            .put("macd_line", 2)
+            .put("macd_signal", 1)
+            .put("macd_hist", 1)
+            .put("rsi_14", 60)
+            .put("above_vwap", true)
+            .put("bb_upper", 110)
+            .put("bb_lower", 80)
+            .put("bb_width_pct", 10)
+            .put("atr_14", 1)
+            .put("atr_percentile", 25)
+            .put("squeeze_alert", false)
+            .put("adx_14", 20)
+            .put("choppiness_14", 55)
+            .put("mfi_14", 60)
+            .put("vpt", 100)
+            .put("rvol_20", 1.8)
+            .put("stoch_k", 50)
+            .put("roc_10", 1)
+            .put("dist_52w_high_pct", -5)));
+        row.put("source_scanner_fields_json", "{}");
+        row.put("source_quote_json", "{}");
+        row.put("source_failed_short_json", "[]");
+        row.put("source_failed_long_json", "[]");
+        return mapper.createObjectNode().put("total", 1)
+            .set("rows", mapper.createArrayNode().add(row));
+    }
+
+    private ObjectNode detailRecord() throws Exception {
+        ObjectNode rowPayload = mapper.createObjectNode()
+            .put("history_bars", 100)
+            .put("fund_grade_label", "A");
+        rowPayload.putObject("instrument")
+            .put("ticker", "SYNTHETIC")
+            .put("instrument_key", INSTRUMENT)
+            .put("exchange", "NSE");
+        rowPayload.putObject("quote").put("last_price", 100.5);
+        rowPayload.putObject("features").put("rsi_14", 55.0).put("sma_50", 179.13);
+        rowPayload.putObject("fundamentals").put("piotroski_f", 8);
+        rowPayload.putObject("decision").put("passed", true);
+        rowPayload.putObject("market_regime").put("regime", "bull");
+        rowPayload.putObject("enrichment").put("news_and_consensus", mapper.createObjectNode());
+
+        return mapper.createObjectNode()
+            .put("publication_id", PUBLICATION)
+            .put("instrument_key", INSTRUMENT)
+            .put("ticker", "SYNTHETIC")
+            .put("exchange", "NSE")
+            .put("sector", "Technology")
+            .put("is_fno", 0)
+            .put("last_price_decimal", "100.50")
+            .put("change_pct_decimal", "1.25")
+            .put("return_1m_pct_decimal", "4.5")
+            .put("return_3m_pct_decimal", "8.5")
+            .put("volume_decimal", "12000")
+            .put("piotroski_f", 8)
+            .put("altman_z", 2.5)
+            .put("promoter_pledge_pct_decimal", "0")
+            .put("positive_checks", 18)
+            .put("score", 92)
+            .put("verdict", "BUY")
+            .put("horizon", "SHORT + LONG")
+            .put("stage2_passed", 1)
+            .put("is_locked", 0)
+            .put("calculated_at", NOW.minusSeconds(30).toString())
+            .put("display_name", "Synthetic Corporation")
+            .put("provider_ids_json", "{}")
+            .put("source_payload_json", "{}")
+            .put("indicators_json", "{\"rsi_14\":55.0}")
+            .put("row_payload_json", mapper.writeValueAsString(rowPayload));
+    }
+}

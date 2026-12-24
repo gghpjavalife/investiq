@@ -3,5 +3,6 @@ package com.investiq.brokers.model;
 public enum BrokerCapability {
     ACCOUNT,
     HOLDINGS,
-    POSITIONS
+    POSITIONS,
+    MUTUAL_FUND_HOLDINGS
 }

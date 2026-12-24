@@ -6,6 +6,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 public final class JevEligibilityPolicy {
     private static final double POSITIVE_CHECK_ADX = 18.0;
@@ -77,12 +78,37 @@ public final class JevEligibilityPolicy {
         Double relativeVolume,
         Map<String, Object> features,
         List<String> failedShort,
-        List<String> failedLong
+        List<String> failedLong,
+        boolean lender
     ) {
         public Input {
             features = features == null ? Map.of() : features;
             failedShort = failedShort == null ? List.of() : List.copyOf(failedShort);
             failedLong = failedLong == null ? List.of() : List.copyOf(failedLong);
+        }
+
+        public Input(
+            Double lastPrice,
+            Double spreadPct,
+            Double volume,
+            Double adx,
+            Double choppiness,
+            Double piotroskiF,
+            Double altmanZ,
+            Double promoterPledgePct,
+            Integer historyBars,
+            String horizonTag,
+            Boolean locked,
+            Double relativeVolume,
+            Map<String, Object> features,
+            List<String> failedShort,
+            List<String> failedLong
+        ) {
+            this(
+                lastPrice, spreadPct, volume, adx, choppiness, piotroskiF, altmanZ,
+                promoterPledgePct, historyBars, horizonTag, locked, relativeVolume,
+                features, failedShort, failedLong, false
+            );
         }
     }
 
@@ -98,6 +124,35 @@ public final class JevEligibilityPolicy {
             rejectReasons = List.copyOf(rejectReasons);
         }
     }
+
+    public record InvestmentClassification(
+        boolean passShort,
+        boolean passLong,
+        String investmentTag,
+        List<String> failedShort,
+        List<String> failedLong,
+        List<String> missingMetrics,
+        boolean partialDataWarning,
+        boolean marketRegimeWarning,
+        boolean lender,
+        int shortChecksPassed,
+        int shortChecksAvailable,
+        int longChecksPassed,
+        int longChecksAvailable,
+        Double piotroskiF,
+        Double altmanZ,
+        Double promoterPledgePct,
+        Double niftyPrice,
+        Double niftyDma200
+    ) {
+        public InvestmentClassification {
+            failedShort = List.copyOf(failedShort);
+            failedLong = List.copyOf(failedLong);
+            missingMetrics = List.copyOf(missingMetrics);
+        }
+    }
+
+    private record Check(String name, boolean passed) { }
 
     private JevEligibilityPolicy() {
     }
@@ -148,9 +203,9 @@ public final class JevEligibilityPolicy {
             && !atMost(input.choppiness(), configured.maxChoppinessIndex())) {
             return false;
         }
-        if (configured.enableMinPiotroskiScore()
+        if (!input.lender() && configured.enableMinPiotroskiScore()
                 && below(input.piotroskiF(), configured.minPiotroskiScore())
-            || configured.enableMinAltmanZScore()
+            || !input.lender() && configured.enableMinAltmanZScore()
                 && below(input.altmanZ(), configured.minAltmanZScore())
             || configured.enableMaxPromoterPledgePct()
                 && above(input.promoterPledgePct(), configured.maxPromoterPledgePct())) {
@@ -174,8 +229,9 @@ public final class JevEligibilityPolicy {
                 null, "REJECT", false, null, Map.of(), List.of(), List.of())
             : input;
         int positives = positiveIndicatorCount(source.features());
-        int score = technicalScore(source.features());
-        boolean passed = passesCoreGates(source, spreadGateSkipped, configured)
+        boolean coreGatesPassed = passesCoreGates(source, spreadGateSkipped, configured);
+        int score = coreGatesPassed ? technicalScore(source.features()) : 0;
+        boolean passed = coreGatesPassed
             && !isReject(source.horizonTag())
             && source.historyBars() != null
             && source.historyBars() >= configured.minHistoryBars()
@@ -243,6 +299,198 @@ public final class JevEligibilityPolicy {
         return positives;
     }
 
+    public static InvestmentClassification classifyInvestment(
+            Map<String, Object> quote,
+            Map<String, Object> features,
+            Map<String, Object> fundamentals
+        ) {
+        return classifyInvestment(quote, features, fundamentals, Map.of());
+    }
+
+    public static InvestmentClassification classifyInvestment(
+            Map<String, Object> quote,
+            Map<String, Object> features,
+            Map<String, Object> fundamentals,
+            Map<String, Object> marketRegime
+        ) {
+            Map<String, Object> liveQuote = quote == null ? Map.of() : quote;
+            Map<String, Object> technical = features == null ? Map.of() : features;
+            Map<String, Object> financials = fundamentals == null ? Map.of() : fundamentals;
+            Map<String, Object> market = marketRegime == null ? Map.of() : marketRegime;
+            boolean lender = isLender(financials);
+            List<Check> shortChecks = new ArrayList<>();
+            List<Check> longChecks = new ArrayList<>();
+            List<String> missing = new ArrayList<>();
+            Double niftyPrice = first(
+                number(market.get("nifty_price")),
+                number(market.get("close"))
+            );
+            Double niftyDma200 = first(
+                number(market.get("nifty_dma_200")),
+                number(market.get("dma_200"))
+            );
+            Boolean marketRegimePass = niftyPrice == null || niftyDma200 == null
+                ? null
+                : niftyPrice > niftyDma200;
+            investmentCheck(
+                shortChecks,
+                missing,
+                "broad_market_regime",
+                marketRegimePass
+            );
+            for (String field : List.of("sector", "industry")) {
+                if (metricText(financials, field) == null) {
+                    missing.add(field);
+                }
+            }
+
+            Double price = first(number(liveQuote.get("last_price")), number(technical.get("last_price")));
+            Double dma200 = first(number(technical.get("dma_200")), number(technical.get("sma_200")));
+            investmentCheck(shortChecks, missing, "structural_trend",
+                price == null || dma200 == null ? null : price > dma200);
+
+            Double salesGrowth = metric(financials, true,
+                "quarterly_yoy_sales_growth_pct", "quarterly_sales_growth_yoy_pct",
+                "quarterly_revenue_growth_yoy_pct", "sales_growth_yoy_pct",
+                "revenue_growth_yoy_pct", "quarterlyRevenueGrowth", "revenueGrowth");
+            Double profitGrowth = metric(financials, true,
+                "quarterly_yoy_net_profit_growth_pct", "quarterly_pat_growth_yoy_pct",
+                "quarterly_profit_growth_yoy_pct", "net_profit_growth_yoy_pct",
+                "quarterlyEarningsGrowth", "earningsGrowth");
+            Double operatingProfitGrowth = metric(financials, true,
+                "quarterly_yoy_operating_profit_growth_pct",
+                "quarterly_operating_profit_growth_yoy_pct", "quarterly_ebit_growth_yoy_pct",
+                "quarterly_ebitda_growth_yoy_pct", "operating_profit_growth_yoy_pct",
+                "ebit_growth_yoy_pct");
+            investmentCheck(shortChecks, missing, "quarterly_sales_growth",
+                salesGrowth == null ? null : salesGrowth >= 12);
+            investmentCheck(shortChecks, missing, "quarterly_pat_growth",
+                profitGrowth == null ? null : profitGrowth >= 15);
+            investmentCheck(shortChecks, missing, "quarterly_operating_profit_growth",
+                operatingProfitGrowth == null ? null : operatingProfitGrowth >= 10);
+
+            Double peg = metric(financials, false, "peg_ratio", "pegRatio");
+            Boolean shortValuationPass;
+            if (peg != null) {
+                shortValuationPass = peg > 0 && peg <= 1.5;
+            } else {
+                missing.add("peg_ratio");
+                Double forwardPe = metric(financials, false, "forward_pe", "forwardPE");
+                if (forwardPe != null && profitGrowth != null && profitGrowth > 20) {
+                    shortValuationPass = forwardPe <= 25;
+                } else if (profitGrowth != null && profitGrowth <= 20) {
+                    shortValuationPass = false;
+                } else {
+                    shortValuationPass = null;
+                }
+            }
+            investmentCheck(shortChecks, missing, "growth_valuation",
+                shortValuationPass);
+            Double volume = number(liveQuote.get("volume"));
+            Double turnover = price == null || volume == null ? null : price * volume;
+            investmentCheck(shortChecks, missing, "daily_rupee_turnover",
+                turnover == null ? null : turnover >= 10_000_000);
+            Double pledge = metric(financials, false,
+                "promoter_pledge_pct", "promoter_pledge", "promoterPledgePct");
+            investmentCheck(shortChecks, missing, "short_term_promoter_pledge",
+                pledge == null ? null : pledge <= 15);
+
+            Double salesCagr = metric(financials, true,
+                "sales_cagr_3y_pct", "three_year_sales_cagr_pct", "sales_3y_cagr_pct");
+            Double profitCagr = metric(financials, true,
+                "profit_cagr_3y_pct", "three_year_profit_cagr_pct", "pat_3y_cagr_pct");
+            investmentCheck(longChecks, missing, "three_year_sales_cagr",
+                salesCagr == null ? null : salesCagr >= 10);
+            investmentCheck(longChecks, missing, "three_year_profit_cagr",
+                profitCagr == null ? null : profitCagr >= 12);
+
+            Double currentValuation;
+            Double medianValuation;
+            if (lender) {
+                Double roa = metric(financials, true,
+                    "roa_pct", "return_on_assets_pct", "returnOnAssets");
+                Double netNpa = metric(financials, false, "net_npa_pct", "net_npa", "netNpa");
+                Double car = metric(financials, true,
+                    "capital_adequacy_ratio_pct", "car_pct", "capitalAdequacyRatio");
+                investmentCheck(longChecks, missing, "lender_roa",
+                    roa == null ? null : roa >= 1.2);
+                investmentCheck(longChecks, missing, "lender_net_npa",
+                    netNpa == null ? null : netNpa <= 1.2);
+                investmentCheck(longChecks, missing, "capital_adequacy_ratio",
+                    car == null ? null : car >= 15);
+                currentValuation = metric(financials, false, "price_to_book", "priceToBook", "pb_ratio");
+                medianValuation = metric(financials, false,
+                    "five_year_median_pb", "pb_5y_median", "price_to_book_5y_median");
+            } else {
+                Double roce = metric(financials, true,
+                    "roce_pct", "return_on_capital_employed_pct", "roce");
+                Double roe = metric(financials, true,
+                    "roe_pct", "return_on_equity_pct", "returnOnEquity");
+                Boolean efficiency;
+                if (roce != null) {
+                    efficiency = roce >= 15;
+                } else if (roe != null) {
+                    missing.add("capital_efficiency_roce");
+                    efficiency = roe >= 15;
+                } else {
+                    missing.add("capital_efficiency_roce_or_roe");
+                    efficiency = null;
+                }
+                investmentCheck(longChecks, missing, "capital_efficiency", efficiency);
+                Double debtToEquity = metric(financials, false, "debt_to_equity", "debtToEquity");
+                investmentCheck(longChecks, missing, "debt_to_equity",
+                    debtToEquity == null ? null : debtToEquity <= 0.6);
+                Double ocfPat = metric(financials, false,
+                    "ocf_to_pat_3y", "three_year_ocf_pat_ratio", "cumulative_ocf_pat_ratio");
+                if (ocfPat == null) {
+                    Double ocf = metric(financials, false,
+                        "operating_cash_flow_3y", "cumulative_operating_cash_flow_3y");
+                    Double pat = metric(financials, false, "cumulative_pat_3y", "pat_3y_cumulative");
+                    if (ocf != null && pat != null && pat != 0) {
+                        ocfPat = ocf / pat;
+                    }
+                }
+                investmentCheck(longChecks, missing, "three_year_ocf_pat",
+                    ocfPat == null ? null : ocfPat >= 0.8);
+                currentValuation = metric(financials, false,
+                    "trailing_pe", "trailingPE", "current_pe", "pe_ratio");
+                medianValuation = metric(financials, false,
+                    "five_year_median_pe", "pe_5y_median", "price_earnings_5y_median");
+            }
+            investmentCheck(longChecks, missing, "long_term_promoter_pledge",
+                pledge == null ? null : pledge <= 5);
+            Boolean valuationPass = null;
+            if (currentValuation != null && medianValuation != null) {
+                valuationPass = currentValuation <= 1.2 * medianValuation;
+            }
+            investmentCheck(longChecks, missing, "five_year_median_valuation", valuationPass);
+
+            boolean passShort = bucketPasses(shortChecks)
+                && !Boolean.FALSE.equals(marketRegimePass);
+            boolean passLong = bucketPasses(longChecks);
+            String tag = passShort && passLong ? "SHORT + LONG"
+                : passShort ? "SHORT-TERM" : passLong ? "LONG-TERM" : "REJECT";
+            return new InvestmentClassification(
+                passShort,
+                passLong,
+                tag,
+                failedChecks(shortChecks),
+                failedChecks(longChecks),
+                missing.stream().distinct().toList(),
+                !missing.isEmpty(),
+                Boolean.FALSE.equals(marketRegimePass),
+                lender,
+                passedChecks(shortChecks),
+                shortChecks.size(),
+                passedChecks(longChecks),
+                longChecks.size(),
+                metric(financials, false, "piotroski_f_score", "piotroskiFScore"),
+                metric(financials, false, "altman_z_score"),
+                pledge,
+                niftyPrice,
+                niftyDma200
+            );
+        }
     public static int technicalScore(Map<String, Object> features) {
         if (features == null || features.isEmpty()) {
             return 0;
@@ -335,12 +583,12 @@ public final class JevEligibilityPolicy {
                 : formatGeneral(input.choppiness())) + " above "
                 + formatGeneral(settings.maxChoppinessIndex()));
         }
-        if (settings.enableMinPiotroskiScore()
+        if (!input.lender() && settings.enableMinPiotroskiScore()
             && below(input.piotroskiF(), settings.minPiotroskiScore())) {
             reasons.add("Piotroski score " + formatGeneral(input.piotroskiF()) + " below "
                 + formatGeneral(settings.minPiotroskiScore()));
         }
-        if (settings.enableMinAltmanZScore()
+        if (!input.lender() && settings.enableMinAltmanZScore()
             && below(input.altmanZ(), settings.minAltmanZScore())) {
             reasons.add("Altman Z-score " + formatGeneral(input.altmanZ()) + " below "
                 + formatGeneral(settings.minAltmanZScore()));
@@ -419,11 +667,11 @@ public final class JevEligibilityPolicy {
             && !atLeast(input.volume(), settings.minDailyVolume())) {
             return "Low Volume";
         }
-        if (settings.enableMinPiotroskiScore()
+        if (!input.lender() && settings.enableMinPiotroskiScore()
             && below(input.piotroskiF(), settings.minPiotroskiScore())) {
             return "Weak Fund. (F" + formatGeneral(input.piotroskiF()) + ")";
         }
-        if (settings.enableMinAltmanZScore()
+        if (!input.lender() && settings.enableMinAltmanZScore()
             && below(input.altmanZ(), settings.minAltmanZScore())) {
             return String.format(Locale.ROOT, "Weak Fund. (Z%.1f)", input.altmanZ());
         }
@@ -504,6 +752,129 @@ public final class JevEligibilityPolicy {
 
     private static boolean isReject(String value) {
         return value != null && "REJECT".equalsIgnoreCase(value.trim());
+    }
+
+    private static void investmentCheck(
+        List<Check> checks,
+        List<String> missing,
+        String name,
+        Boolean passed
+    ) {
+        if (passed == null) {
+            missing.add(name);
+        } else {
+            checks.add(new Check(name, passed));
+        }
+    }
+
+    private static boolean bucketPasses(List<Check> checks) {
+        return !checks.isEmpty()
+            && checks.stream().filter(Check::passed).count() * 5 >= checks.size() * 4;
+    }
+
+    private static int passedChecks(List<Check> checks) {
+        return (int) checks.stream().filter(Check::passed).count();
+    }
+
+    private static List<String> failedChecks(List<Check> checks) {
+        return checks.stream().filter(check -> !check.passed()).map(Check::name).toList();
+    }
+
+    private static Double metric(
+        Map<String, Object> values,
+        boolean percent,
+        String... aliases
+    ) {
+        java.util.Set<String> tokens = java.util.Arrays.stream(aliases)
+            .map(JevEligibilityPolicy::keyToken)
+            .collect(java.util.stream.Collectors.toSet());
+        return findMetric(values, tokens, percent);
+    }
+
+    private static Double findMetric(Object value, java.util.Set<String> aliases, boolean percent) {
+        if (!(value instanceof Map<?, ?> mapping)) {
+            return null;
+        }
+        for (Map.Entry<?, ?> entry : mapping.entrySet()) {
+            Object candidate = entry.getValue();
+            if (aliases.contains(keyToken(String.valueOf(entry.getKey())))) {
+                if (candidate instanceof Map<?, ?> wrapped) {
+                    candidate = wrapped.get("raw") != null
+                        ? wrapped.get("raw")
+                        : wrapped.get("value");
+                }
+                Double parsed = number(candidate);
+                if (parsed != null) {
+                    String token = keyToken(String.valueOf(entry.getKey()));
+                    if (percent && Set.of(
+                        keyToken("returnOnAssets"),
+                        keyToken("returnOnEquity"),
+                        keyToken("quarterlyRevenueGrowth"),
+                        keyToken("revenueGrowth"),
+                        keyToken("quarterlyEarningsGrowth"),
+                        keyToken("earningsGrowth"),
+                        keyToken("capitalAdequacyRatio")
+                    ).contains(token)) {
+                        if (!token.equals(keyToken("capitalAdequacyRatio"))
+                            || Math.abs(parsed) <= 1) {
+                            parsed *= 100;
+                        }
+                    } else if (token.equals(keyToken("debtToEquity"))) {
+                        parsed /= 100;
+                    }
+                    return parsed;
+                }
+            }
+            Double nested = findMetric(candidate, aliases, percent);
+            if (nested != null) {
+                return nested;
+            }
+        }
+        return null;
+    }
+
+    private static String metricText(Map<String, Object> values, String... aliases) {
+        java.util.Set<String> tokens = java.util.Arrays.stream(aliases)
+            .map(JevEligibilityPolicy::keyToken)
+            .collect(java.util.stream.Collectors.toSet());
+        return findMetricText(values, tokens);
+    }
+
+    private static String findMetricText(Object value, java.util.Set<String> aliases) {
+        if (!(value instanceof Map<?, ?> mapping)) {
+            return null;
+        }
+        for (Map.Entry<?, ?> entry : mapping.entrySet()) {
+            Object candidate = entry.getValue();
+            if (aliases.contains(keyToken(String.valueOf(entry.getKey())))
+                && candidate instanceof String text && !text.isBlank()) {
+                return text.trim();
+            }
+            String nested = findMetricText(candidate, aliases);
+            if (nested != null) {
+                return nested;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isLender(Map<String, Object> fundamentals) {
+        String industry = metricText(fundamentals, "industry");
+        if (industry == null) {
+            return false;
+        }
+        String value = industry.toLowerCase(Locale.ROOT);
+        return List.of(
+            "bank", "nbfc", "consumer finance", "housing finance", "microfinance", "credit"
+        ).stream().anyMatch(value::contains);
+    }
+
+    private static String keyToken(String value) {
+        return value.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
+    }
+
+    private static Double first(Double first, Double second) {
+        return first == null ? second : first;
     }
 
     private static String trim(String value) {

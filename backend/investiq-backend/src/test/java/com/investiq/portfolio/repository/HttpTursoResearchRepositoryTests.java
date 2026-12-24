@@ -1,6 +1,7 @@
 package com.investiq.portfolio.repository;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -25,13 +26,20 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.Flow;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.env.MockEnvironment;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 
@@ -53,6 +61,34 @@ class HttpTursoResearchRepositoryTests {
         assertThat(HttpTursoResearchRepository.classifyJevSignal(
             6, 0.46, "3–12M • 3Y+", false
         )).isEqualTo("REJECTED");
+    }
+
+    @Test
+    void appliesPythonHomeGateReasonPrecedence() {
+        assertThat(HttpTursoResearchRepository.portfolioGateReason(
+            "ADD / STRONG BUY",
+            "3–12M • 3Y+",
+            "All Gates Passed",
+            0.94,
+            15,
+            7
+        )).isEqualTo("Tech 15/22 • Low Rel Vol");
+        assertThat(HttpTursoResearchRepository.portfolioGateReason(
+            "TRIM / EXIT",
+            "REJECT",
+            "ADX < 18",
+            1.2,
+            15,
+            7
+        )).isEqualTo("Horizon REJECT");
+        assertThat(HttpTursoResearchRepository.portfolioGateReason(
+            "TRIM / EXIT",
+            "3Y+",
+            "ADX < 18",
+            1.2,
+            5,
+            7
+        )).isEqualTo("ADX < 18");
     }
 
     @Test
@@ -286,8 +322,8 @@ class HttpTursoResearchRepositoryTests {
                 {"type":"text","value":"NSE_EQ|ABC"},{"type":"text","value":"ABC"},
                 {"type":"text","value":"NSE"},{"type":"integer","value":"1"},
                 {"type":"integer","value":"15"},{"type":"text","value":"SHORT + LONG"},
-                {"type":"float","value":1.25},{"type":"float","value":2.5},
-                {"type":"float","value":7.5},{"type":"text","value":"{\\"decision\\":{\\"passed\\":true,\\"signal_tier\\":\\"STRONG_BUY\\"},\\"features\\":{\\"last_price\\":100.0,\\"atr_14\\":2.5,\\"sma_20\\":90.0},\\"fundamentals\\":{\\"values\\":{\\"roe\\":15.5}}}"}
+                {"type":"float","value":0.0},{"type":"float","value":0.0},
+                {"type":"float","value":0.0},{"type":"text","value":"{\\"decision\\":{\\"passed\\":true,\\"signal_tier\\":\\"STRONG_BUY\\",\\"gate_why_reason\\":\\"All Gates Passed\\"},\\"features\\":{\\"last_price\\":100.0,\\"atr_14\\":2.5,\\"sma_20\\":90.0,\\"rvol_20\\":0.94,\\"return_1d_pct\\":1.25,\\"return_1m_pct\\":2.5,\\"return_3m_pct\\":7.5},\\"fundamentals\\":{\\"values\\":{\\"roe\\":15.5}}}"}
               ]]
             }}}]}
             """);
@@ -332,7 +368,10 @@ class HttpTursoResearchRepositoryTests {
         assertThat(enrichment.action()).isEqualTo("ADD / STRONG BUY");
         assertThat(enrichment.horizon()).isEqualTo("3–12M • 3Y+");
         assertThat(enrichment.positiveChecks()).isEqualTo(15);
+        assertThat(enrichment.gateReason()).isEqualTo("Tech 15/22 • Low Rel Vol");
+        assertThat(enrichment.dailyChangePercentage()).isEqualByComparingTo("1.25000000");
         assertThat(enrichment.oneMonthChangePercentage()).isEqualByComparingTo("2.50000000");
+        assertThat(enrichment.threeMonthChangePercentage()).isEqualByComparingTo("7.50000000");
         assertThat(enrichment.fno()).isTrue();
         assertThat(enrichment.details().features())
             .containsEntry("last_price", 100.0)
@@ -926,11 +965,185 @@ class HttpTursoResearchRepositoryTests {
         assertThat(saved).isTrue();
     }
 
+    @Test
+    void cachesSuccessfulLocalResearchReadsByQueryAndParameters() throws Exception {
+        HttpClient client = mock(HttpClient.class);
+        HttpResponse<String> first = httpResponse(tursoResult(
+            List.of("ticker"),
+            List.of(List.of("ABC"))
+        ));
+        HttpResponse<String> second = httpResponse(tursoResult(
+            List.of("ticker"),
+            List.of(List.of("XYZ"))
+        ));
+        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+            .thenReturn(first, second);
+        var repository = new HttpTursoResearchRepository(
+            new TursoResearchProperties("https://example.turso.io", "test-only-token", 100),
+            mapper,
+            client,
+            localEnvironment()
+        );
+
+        assertThat(repository.executeRead(
+            "scanner-features",
+            "SELECT ticker FROM research WHERE ticker = ?",
+            List.of("ABC")
+        ).get(0).path("ticker").asText()).isEqualTo("ABC");
+        assertThat(repository.executeRead(
+            "scanner-features",
+            "SELECT ticker FROM research WHERE ticker = ?",
+            List.of("ABC")
+        ).get(0).path("ticker").asText()).isEqualTo("ABC");
+        assertThat(repository.executeRead(
+            "scanner-features",
+            "SELECT ticker FROM research WHERE ticker = ?",
+            List.of("XYZ")
+        ).get(0).path("ticker").asText()).isEqualTo("XYZ");
+        assertThat(repository.executeRead(
+            "scanner-features",
+            "SELECT ticker FROM research WHERE ticker = ?",
+            List.of("ABC")
+        ).get(0).path("ticker").asText()).isEqualTo("ABC");
+
+        verify(client, times(2)).send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class));
+    }
+
+    @Test
+    void doesNotCacheResearchReadsOutsideLocalProfile() throws Exception {
+        HttpClient client = mock(HttpClient.class);
+        HttpResponse<String> response = httpResponse(tursoResult(List.of(), List.of()));
+        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+            .thenReturn(response, response);
+        var repository = new HttpTursoResearchRepository(
+            new TursoResearchProperties("https://example.turso.io", "test-only-token", 100),
+            mapper,
+            client,
+            new MockEnvironment()
+        );
+
+        repository.executeRead(
+            "scanner-features",
+            "SELECT ticker FROM research WHERE ticker = ?",
+            List.of("ABC")
+        );
+        repository.executeRead(
+            "scanner-features",
+            "SELECT ticker FROM research WHERE ticker = ?",
+            List.of("ABC")
+        );
+
+        verify(client, times(2)).send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class));
+    }
+
+    @Test
+    void retriesFailedLocalResearchReadsInsteadOfCachingFailure() throws Exception {
+        HttpClient client = mock(HttpClient.class);
+        HttpResponse<String> failed = mock(HttpResponse.class);
+        when(failed.statusCode()).thenReturn(503);
+        when(failed.body()).thenReturn("provider unavailable");
+        HttpResponse<String> recovered = httpResponse(tursoResult(
+            List.of("ticker"),
+            List.of(List.of("ABC"))
+        ));
+        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+            .thenReturn(failed, recovered);
+        var repository = new HttpTursoResearchRepository(
+            new TursoResearchProperties("https://example.turso.io", "test-only-token", 100),
+            mapper,
+            client,
+            true
+        );
+
+        assertThatThrownBy(() -> repository.executeRead(
+            "scanner-features",
+            "SELECT ticker FROM research WHERE ticker = ?",
+            List.of("ABC")
+        )).isInstanceOf(Exception.class);
+        assertThat(repository.executeRead(
+            "scanner-features",
+            "SELECT ticker FROM research WHERE ticker = ?",
+            List.of("ABC")
+        ).get(0).path("ticker").asText()).isEqualTo("ABC");
+
+        verify(client, times(2)).send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class));
+    }
+
+    @Test
+    void sharesConcurrentIdenticalLocalResearchReads() throws Exception {
+        HttpClient client = mock(HttpClient.class);
+        CountDownLatch requestStarted = new CountDownLatch(1);
+        CountDownLatch releaseRequest = new CountDownLatch(1);
+        AtomicInteger requestCount = new AtomicInteger();
+        HttpResponse<String> response = httpResponse(tursoResult(List.of("ticker"), List.of()));
+        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+            .thenAnswer(invocation -> {
+                requestCount.incrementAndGet();
+                requestStarted.countDown();
+                if (!releaseRequest.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Timed out waiting to release test response.");
+                }
+                return response;
+            });
+        var repository = new HttpTursoResearchRepository(
+            new TursoResearchProperties("https://example.turso.io", "test-only-token", 100),
+            mapper,
+            client,
+            true
+        );
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        CountDownLatch secondCallStarted = new CountDownLatch(1);
+        AtomicReference<Thread> secondThread = new AtomicReference<>();
+        try {
+            Future<?> firstCall = executor.submit(
+                () -> repository.executeRead(
+                    "scanner-features",
+                    "SELECT ticker FROM research WHERE ticker = ?",
+                    List.of("ABC")
+                )
+            );
+            assertThat(requestStarted.await(5, TimeUnit.SECONDS)).isTrue();
+            Future<?> secondCall = executor.submit(() -> {
+                secondThread.set(Thread.currentThread());
+                secondCallStarted.countDown();
+                return repository.executeRead(
+                    "scanner-features",
+                    "SELECT ticker FROM research WHERE ticker = ?",
+                    List.of("ABC")
+                );
+            });
+            assertThat(secondCallStarted.await(5, TimeUnit.SECONDS)).isTrue();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (secondThread.get().getState() == Thread.State.RUNNABLE
+                && System.nanoTime() < deadline) {
+                Thread.yield();
+            }
+            assertThat(secondThread.get().getState())
+                .isIn(Thread.State.WAITING, Thread.State.TIMED_WAITING);
+            assertThat(requestCount.get()).isEqualTo(1);
+
+            releaseRequest.countDown();
+            firstCall.get(5, TimeUnit.SECONDS);
+            secondCall.get(5, TimeUnit.SECONDS);
+        } finally {
+            releaseRequest.countDown();
+            executor.shutdownNow();
+        }
+
+        verify(client, times(1)).send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class));
+    }
+
     private HttpResponse<String> httpResponse(String body) throws Exception {
         HttpResponse<String> response = mock(HttpResponse.class);
         when(response.statusCode()).thenReturn(200);
         when(response.body()).thenReturn(body);
         return response;
+    }
+
+    private MockEnvironment localEnvironment() {
+        MockEnvironment environment = new MockEnvironment();
+        environment.setActiveProfiles("local");
+        return environment;
     }
 
     private String readRequestBody(HttpRequest request) throws Exception {

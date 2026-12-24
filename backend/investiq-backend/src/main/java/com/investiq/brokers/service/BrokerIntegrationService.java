@@ -1,6 +1,7 @@
 package com.investiq.brokers.service;
 
 import com.investiq.brokers.model.BrokerId;
+import com.investiq.brokers.model.BrokerMutualFundHolding;
 import com.investiq.brokers.model.BrokerSyncResponse;
 import com.investiq.brokers.model.BrokerSyncFeed;
 import com.investiq.brokers.model.BrokerSyncFeedDiagnostic;
@@ -29,18 +30,36 @@ public class BrokerIntegrationService {
     private final BrokerAdapterRegistry adapters;
     private final PortfolioCalculationService portfolioCalculations;
     private final TursoResearchRepository tursoResearch;
+    private final BrokerMutualFundValuationService mutualFundValuation;
 
     @Autowired
     public BrokerIntegrationService(
         BrokerReadOnlyClient readOnlyClient,
         BrokerAdapterRegistry adapters,
         PortfolioCalculationService portfolioCalculations,
-        TursoResearchRepository tursoResearch
+        TursoResearchRepository tursoResearch,
+        BrokerMutualFundValuationService mutualFundValuation
     ) {
         this.readOnlyClient = readOnlyClient;
         this.adapters = adapters;
         this.portfolioCalculations = portfolioCalculations;
         this.tursoResearch = tursoResearch;
+        this.mutualFundValuation = mutualFundValuation;
+    }
+
+    public BrokerIntegrationService(
+        BrokerReadOnlyClient readOnlyClient,
+        BrokerAdapterRegistry adapters,
+        PortfolioCalculationService portfolioCalculations,
+        TursoResearchRepository tursoResearch
+    ) {
+        this(
+            readOnlyClient,
+            adapters,
+            portfolioCalculations,
+            tursoResearch,
+            new BrokerMutualFundValuationService()
+        );
     }
 
     public BrokerIntegrationService(
@@ -48,7 +67,13 @@ public class BrokerIntegrationService {
         BrokerAdapterRegistry adapters,
         PortfolioCalculationService portfolioCalculations
     ) {
-        this(readOnlyClient, adapters, portfolioCalculations, symbols -> Map.of());
+        this(
+            readOnlyClient,
+            adapters,
+            portfolioCalculations,
+            symbols -> Map.of(),
+            new BrokerMutualFundValuationService()
+        );
     }
 
     public BrokerSyncResponse sync(VerifiedOwnerScope owner, BrokerId broker) {
@@ -72,12 +97,15 @@ public class BrokerIntegrationService {
             diagnostics,
             () -> adapter.positions(snapshot.positions())
         );
-        var mutualFundInputs = normalizedFeed(
-            snapshot.mutualFunds(),
-            BrokerSyncFeed.MUTUAL_FUNDS,
-            diagnostics,
-            () -> adapter.holdings(snapshot.mutualFunds())
+        List<BrokerMutualFundHolding> mutualFundHoldings = mutualFundValuation.value(
+            normalizedFeed(
+                snapshot.mutualFunds(),
+                BrokerSyncFeed.MUTUAL_FUNDS,
+                diagnostics,
+                () -> adapter.mutualFundHoldings(snapshot.mutualFunds())
+            )
         );
+        List<HoldingInput> mutualFundInputs = mutualFundCalculationInputs(mutualFundHoldings);
         List<HoldingInput> enrichedHoldings = enrichHoldings(holdingInputs);
         PortfolioSummary holdings = portfolioCalculations.calculate(enrichedHoldings);
         PortfolioSummary positions = portfolioCalculations.calculate(positionInputs);
@@ -95,6 +123,10 @@ public class BrokerIntegrationService {
         combinedInputs.addAll(mutualFundInputs);
         PortfolioSummary mutualFunds = portfolioCalculations.calculate(mutualFundInputs);
         PortfolioSummary portfolio = portfolioCalculations.calculate(combinedInputs);
+        mutualFundHoldings = mutualFundValuation.allocate(
+            mutualFundHoldings,
+            portfolio.grossExposure()
+        );
         Instant fetchedAt = snapshot.fetchedAt() == null ? Instant.now() : snapshot.fetchedAt();
         boolean anySuccess = hasSuccessfulFeed(diagnostics);
         Instant lastSuccessfulAt = anySuccess ? fetchedAt : null;
@@ -110,7 +142,8 @@ public class BrokerIntegrationService {
             attemptedAt,
             lastSuccessfulAt,
             nextAutoRefreshAt(attemptedAt, diagnostics),
-            diagnostics
+            diagnostics,
+            mutualFundHoldings
         );
     }
 
@@ -168,11 +201,11 @@ public class BrokerIntegrationService {
         }
     }
 
-    private List<HoldingInput> normalizedFeed(
+    private <T> List<T> normalizedFeed(
         Object payload,
         BrokerSyncFeed feed,
         Map<BrokerSyncFeed, BrokerSyncFeedDiagnostic> diagnostics,
-        java.util.function.Supplier<List<HoldingInput>> normalizer
+        java.util.function.Supplier<List<T>> normalizer
     ) {
         if (isUnavailable(payload, feed, diagnostics)) {
             return List.of();
@@ -183,6 +216,26 @@ public class BrokerIntegrationService {
             markNormalizationError(diagnostics, feed, exception);
             return List.of();
         }
+    }
+
+    private List<HoldingInput> mutualFundCalculationInputs(
+        List<BrokerMutualFundHolding> holdings
+    ) {
+        return holdings.stream()
+            .filter(holding -> holding.quantity() != null
+                && holding.averagePrice() != null
+                && holding.lastPrice() != null)
+            .map(holding -> new HoldingInput(
+                holding.fund() == null || holding.fund().isBlank()
+                    ? holding.instrumentKey()
+                    : holding.fund(),
+                "Mutual fund",
+                holding.quantity(),
+                holding.averagePrice(),
+                holding.lastPrice()
+            ))
+            .filter(input -> input.symbol() != null && !input.symbol().isBlank())
+            .toList();
     }
 
     private boolean isUnavailable(

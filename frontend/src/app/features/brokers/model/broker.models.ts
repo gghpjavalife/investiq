@@ -271,6 +271,22 @@ export interface BrokerAccountIdentity {
   identifier: string | null;
 }
 
+export interface BrokerMutualFundHolding {
+  instrumentKey: string | null;
+  folio: string | null;
+  fund: string | null;
+  quantity: number | null;
+  averagePrice: number | null;
+  lastPrice: number | null;
+  lastPriceDate: string | null;
+  pnl: number | null;
+  pledgedQuantity: number | null;
+  investedValue: number | null;
+  marketValue: number | null;
+  returnPercentage: number | null;
+  allocationPercentage: number | null;
+}
+
 export interface BrokerSyncResponse {
   broker: BrokerId;
   availableCash: number | null;
@@ -284,6 +300,7 @@ export interface BrokerSyncResponse {
   lastSuccessfulSyncAt: string | null;
   nextAutoRefreshAt: string;
   feedDiagnostics: Partial<Record<BrokerSyncFeed, BrokerSyncFeedDiagnostic>>;
+  mutualFundHoldings?: BrokerMutualFundHolding[];
   syncError?: string | null;
   cashState?: 'VERIFIED' | 'STALE' | 'UNAVAILABLE';
   staleCash?: number | null;

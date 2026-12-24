@@ -59,6 +59,11 @@ final class BrokerPayloads {
         }
     }
 
+    static BigDecimal optionalNumber(Map<?, ?> row, String field) {
+        Object value = row.get(field);
+        return value == null ? null : number(value, field);
+    }
+
     static BigDecimal numberOrZero(Object value, String field) {
         return value == null ? BigDecimal.ZERO : number(value, field);
     }

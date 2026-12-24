@@ -2,6 +2,9 @@ import { createReducer, on } from '@ngrx/store';
 import {
   EquityThesisBatchResult,
   DEFAULT_JEV_ELIGIBILITY_SETTINGS,
+  EquityReadSource,
+  EquityScannerDetails,
+  EquitySummaryPage,
   JevEligibilitySettings,
   PublishedEquityScannerCatalog,
   PublishedEquityScannerRow,
@@ -46,10 +49,25 @@ export interface EquityScannerState {
   stale: boolean;
   pipeline: ScannerPipelineResponse | null;
   catalog: PublishedEquityScannerCatalog | null;
+  catalogLoading: boolean;
+  catalogError: string | null;
+  readSource: EquityReadSource | null;
+  investiqSummary: EquitySummaryPage | null;
+  investiqSummaryLoading: boolean;
+  investiqSummaryError: string | null;
+  investiqDetails: Record<string, EquityScannerDetails>;
+  investiqDetailsLoading: Readonly<Record<string, boolean>>;
+  investiqDetailErrors: Record<string, string>;
+  investiqCsvExportLoading: boolean;
+  investiqCsvExport: { rows: PublishedEquityScannerRow[]; requestId: number } | null;
+  investiqCsvExportError: string | null;
   publishedRows: PublishedEquityScannerRow[];
   publishedRowsStatus: string | null;
   publishedRowsBatchId: string | null;
   publishedRowsMessage: string | null;
+  publishedRowsRequestedInstrumentKeys: string[];
+  publishedRowsRequestedBatchId: string | null;
+  publishedRowsRequestedJevSettings: JevEligibilitySettings | null;
   snapshotLoading: boolean;
   snapshotError: string | null;
   jevSettings: JevEligibilitySettings;
@@ -66,10 +84,25 @@ export const initialEquityScannerState: EquityScannerState = {
   stale: false,
   pipeline: null,
   catalog: null,
+  catalogLoading: false,
+  catalogError: null,
+  readSource: 'legacy',
+  investiqSummary: null,
+  investiqSummaryLoading: false,
+  investiqSummaryError: null,
+  investiqDetails: {},
+  investiqDetailsLoading: {},
+  investiqDetailErrors: {},
+  investiqCsvExportLoading: false,
+  investiqCsvExport: null,
+  investiqCsvExportError: null,
   publishedRows: [],
   publishedRowsStatus: null,
   publishedRowsBatchId: null,
   publishedRowsMessage: null,
+  publishedRowsRequestedInstrumentKeys: [],
+  publishedRowsRequestedBatchId: null,
+  publishedRowsRequestedJevSettings: null,
   snapshotLoading: false,
   snapshotError: null,
   jevSettings: { ...DEFAULT_JEV_ELIGIBILITY_SETTINGS },
@@ -104,16 +137,106 @@ export const equityScannerReducer = createReducer(
   })),
   on(actions.loadPublishedCatalog, (state) => ({
     ...state,
-    snapshotLoading: true,
+    catalogLoading: true,
+    catalogError: null,
     snapshotError: null,
   })),
-  on(actions.loadPublishedRows, (state) => ({
+  on(actions.loadEquityReadSourceSuccess, (state, { source }) => ({
+    ...state,
+    readSource: source,
+    snapshotError: null,
+  })),
+  on(actions.loadInvestiqSummaries, (state) => ({
+    ...state,
+    publishedRows: [],
+    publishedRowsStatus: null,
+    investiqSummaryLoading: true,
+    investiqSummaryError: null,
+    snapshotError: null,
+  })),
+  on(actions.loadInvestiqSummariesSuccess, (state, { response }) => ({
+    ...state,
+    investiqSummary: response,
+    publishedRows: response.rows,
+    publishedRowsStatus: response.status,
+    publishedRowsBatchId: response.publicationId,
+    publishedRowsMessage: null,
+    investiqSummaryLoading: false,
+    investiqSummaryError: null,
+  })),
+  on(actions.loadInvestiqSummariesFailure, (state, { message }) => ({
+    ...state,
+    investiqSummaryLoading: false,
+    investiqSummaryError: message,
+  })),
+  on(actions.loadInvestiqDetails, (state, { instrumentKey, publicationId }) => {
+    const key = `${publicationId}:${instrumentKey}`;
+    return {
+      ...state,
+      investiqDetailsLoading: { ...state.investiqDetailsLoading, [key]: true },
+      investiqDetailErrors: Object.fromEntries(
+        Object.entries(state.investiqDetailErrors).filter(([entry]) => entry !== key),
+      ),
+    };
+  }),
+  on(actions.loadInvestiqDetailsSuccess, (state, { response }) => {
+    const key = `${response.publicationId}:${response.row.instrumentKey}`;
+    const loading = { ...state.investiqDetailsLoading };
+    delete loading[key];
+    return {
+      ...state,
+      investiqDetails: { ...state.investiqDetails, [key]: response },
+      investiqDetailsLoading: loading,
+    };
+  }),
+  on(actions.loadInvestiqDetailsFailure, (state, { instrumentKey, publicationId, message }) => {
+    const key = `${publicationId}:${instrumentKey}`;
+    const loading = { ...state.investiqDetailsLoading };
+    delete loading[key];
+    return {
+      ...state,
+      investiqDetailsLoading: loading,
+      investiqDetailErrors: { ...state.investiqDetailErrors, [key]: message },
+    };
+  }),
+  on(actions.exportInvestiqCsv, (state) => ({
+    ...state,
+    investiqCsvExportLoading: true,
+    investiqCsvExport: null,
+    investiqCsvExportError: null,
+  })),
+  on(actions.exportInvestiqCsvSuccess, (state, { rows, requestId }) => ({
+    ...state,
+    investiqCsvExportLoading: false,
+    investiqCsvExport: { rows, requestId },
+    investiqCsvExportError: null,
+  })),
+  on(actions.exportInvestiqCsvFailure, (state, { message }) => ({
+    ...state,
+    investiqCsvExportLoading: false,
+    investiqCsvExport: null,
+    investiqCsvExportError: message,
+  })),
+  on(actions.clearInvestiqCsvExport, (state) => ({
+    ...state,
+    investiqCsvExportLoading: false,
+    investiqCsvExport: null,
+    investiqCsvExportError: null,
+  })),
+  on(actions.loadPublishedRows, (state, { instrumentKeys, jevSettings }) => ({
     ...state,
     snapshotLoading: true,
     snapshotError: null,
     thesisResults: [],
     thesisFailures: [],
     thesisError: null,
+    publishedRowsRequestedInstrumentKeys: [
+      ...new Set(
+        instrumentKeys.map((key) => key.trim().toUpperCase().replace(/:/g, '|')),
+      ),
+    ].sort(),
+    publishedRowsRequestedBatchId: state.catalog?.batchId ?? null,
+    publishedRowsRequestedJevSettings: { ...jevSettings },
   })),
   on(actions.updateJevSettings, (state, { settings }) => {
     if (JSON.stringify(state.jevSettings) === JSON.stringify(settings)) {
@@ -126,6 +249,9 @@ export const equityScannerReducer = createReducer(
       publishedRowsStatus: null,
       publishedRowsBatchId: null,
       publishedRowsMessage: null,
+      publishedRowsRequestedInstrumentKeys: [],
+      publishedRowsRequestedBatchId: null,
+      publishedRowsRequestedJevSettings: null,
       snapshotError: null,
       thesisResults: [],
       thesisFailures: [],
@@ -138,6 +264,9 @@ export const equityScannerReducer = createReducer(
     publishedRowsStatus: null,
     publishedRowsBatchId: null,
     publishedRowsMessage: null,
+    publishedRowsRequestedInstrumentKeys: [],
+    publishedRowsRequestedBatchId: null,
+    publishedRowsRequestedJevSettings: null,
     snapshotLoading: false,
     snapshotError: null,
     thesisResults: [],
@@ -147,7 +276,13 @@ export const equityScannerReducer = createReducer(
   on(actions.loadPublishedCatalogSuccess, (state, { catalog }) => ({
     ...state,
     catalog,
-    snapshotLoading: false,
+    catalogLoading: false,
+    catalogError: null,
+  })),
+  on(actions.loadPublishedCatalogFailure, (state, { message }) => ({
+    ...state,
+    catalogLoading: false,
+    catalogError: message,
   })),
   on(actions.loadPublishedRowsSuccess, (state, { response }) => {
     const sameBatch =

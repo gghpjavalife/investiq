@@ -341,6 +341,7 @@
 }
 
 
+
 .expansion-cell {
   width: 2.5rem;
   min-width: 2.5rem;
@@ -356,68 +357,42 @@
   font: inherit;
 }
 
-.expansion-toggle:focus-visible,
-.holding-detail-tabs button:focus-visible {
+.expansion-toggle:focus-visible {
   outline: 2px solid #e6b800;
   outline-offset: 2px;
 }
 
-.holding-details-row > td {
+.holding-detail {
+  position: sticky;
+  left: 0;
+  box-sizing: border-box;
+  width: 100cqi;
+  max-width: 100cqi;
+  min-width: 0;
   padding: 0.75rem;
-  background: #101827;
-  text-align: left;
-  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 0.85rem;
 }
 
-.holding-detail h3 {
-  margin: 0 0 0.55rem;
-  color: #f2c94c;
-  font-size: 0.95rem;
-}
-
-.holding-detail-tabs {
-  display: flex;
-  gap: 0.4rem;
-  overflow-x: auto;
-  margin-bottom: 0.55rem;
-}
-
-.holding-detail-tabs button {
-  min-height: 2.2rem;
-  padding: 0.35rem 0.55rem;
-  border: 1px solid rgb(201 162 39 / 32%);
-  border-radius: 0.55rem;
-  background: transparent;
-  color: #e6eaf2;
-  cursor: pointer;
-  font: inherit;
-  white-space: nowrap;
-}
-
-.holding-detail-tabs button[aria-selected="true"] {
-  border-color: #c9a227;
-  color: #e6b800;
-}
-
-.holding-detail-panel dl {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 0.65rem;
-  margin: 0;
-}
-
-.holding-detail-panel dl > div {
+.holding-detail-panel {
   min-width: 0;
 }
 
-.holding-detail-panel dt {
-  color: #b5bfce;
-  font-size: 0.75rem;
+.holding-detail dd[data-tone='positive'] {
+  color: var(--gghp-positive, #22c55e);
 }
 
-.holding-detail-panel dd {
-  margin: 0.2rem 0 0;
-  color: #e6eaf2;
+.holding-detail dd[data-tone='negative'] {
+  color: var(--gghp-negative, #f87171);
+}
+
+.holding-detail dd[data-tone='warning'] {
+  color: #eab308;
+}
+
+.holding-detail dd[data-tone='muted'],
+.holding-detail dd[data-tone='neutral'] {
+  color: #9ca3af;
 }
 
 dd.positive {
@@ -430,12 +405,6 @@ dd.negative {
 
 dd.unavailable {
   color: var(--mat-sys-on-surface-variant, #8b95a5);
-}
-
-.holding-detail-panel p {
-  margin: 0.7rem 0 0;
-  color: #b5bfce;
-  font-size: 0.75rem;
 }
 
 @media (max-width: 900px) {
@@ -468,10 +437,6 @@ dd.unavailable {
   .metric-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0.45rem;
-  }
-
-  .holding-detail-panel dl {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .holdings-table-footer {

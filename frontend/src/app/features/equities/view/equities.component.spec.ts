@@ -1,11 +1,17 @@
 import { of } from 'rxjs';
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { provideEffects } from '@ngrx/effects';
 import { Store, provideStore } from '@ngrx/store';
 import { provideRouter } from '@angular/router';
 import { EquitiesComponent } from './equities.component';
 import { equityScannerReducer } from '../store/equity-scanner.reducer';
 import {
+  loadEquityReadSourceSuccess,
+  loadInvestiqDetails,
+  loadInvestiqSummaries,
+  loadInvestiqSummariesSuccess,
+  exportInvestiqCsv,
   clearPublishedRows,
   loadPublishedCatalog,
   loadPublishedCatalogSuccess,
@@ -18,9 +24,18 @@ import {
 } from '../store/equity-scanner.actions';
 import { ResearchWorkspaceService } from '../../watchlists-cart/service/research-workspace.service';
 import { portfolioReducer } from '../../portfolio/store/portfolio.reducer';
-import { portfolioLoaded } from '../../portfolio/store/portfolio.actions';
+import { brokerSnapshotLoaded, portfolioLoaded } from '../../portfolio/store/portfolio.actions';
+import { type Holding, type PortfolioResponse } from '../../portfolio/model/portfolio.models';
 import { SettingsStorageService } from '../../settings/service/settings-storage.service';
 import { IntelligenceApiService } from '../../intelligence/service/intelligence-api.service';
+import { brokersReducer } from '../../brokers/store/brokers.reducer';
+import {
+  loadBrokersForSnapshotRestore,
+  loadBrokersSuccess,
+  setSelectedBroker,
+  syncBrokerSuccess,
+} from '../../brokers/store/brokers.actions';
+import { type BrokerSyncResponse } from '../../brokers/model/broker.models';
 import {
   DEFAULT_JEV_ELIGIBILITY_SETTINGS,
   EquityThesisBatchResult,
@@ -28,6 +43,7 @@ import {
   PublishedEquityScannerListing,
   PublishedEquityScannerRow,
 } from '../model/equity-scanner.models';
+import { GghpDataTableComponent } from '../../../shared/gghp-data-table/gghp-data-table.component';
 
 const listing = (ticker: string): PublishedEquityScannerListing => ({
   ticker,
@@ -69,6 +85,43 @@ const baseRow = (
   macroFetchedAt: null,
   ...fields,
 });
+
+const portfolioResponse = (holdings: Holding[]): PortfolioResponse => ({
+  grossExposure: 0,
+  netMarketValue: 0,
+  investedValue: 0,
+  profitLoss: 0,
+  returnPercentage: 0,
+  holdings: holdings.map((holding) => ({
+    ...holding,
+    marketValue: holding.quantity * holding.marketPrice,
+    profitLoss: 0,
+    returnPercentage: 0,
+    allocationPercentage: 0,
+  })),
+});
+
+const brokerResult = (
+  holdings: Holding[],
+  broker: BrokerSyncResponse['broker'] = 'UPSTOX',
+  accountIdentifier = 'upstox-test',
+): BrokerSyncResponse => {
+  const portfolio = portfolioResponse(holdings);
+  return {
+    broker,
+    availableCash: 0,
+    holdings: portfolio,
+    positions: { ...portfolio, holdings: [] },
+    mutualFunds: { ...portfolio, holdings: [] },
+    portfolio,
+    fetchedAt: '2026-12-20T10:00:00Z',
+    accountIdentity: { displayName: `Test ${broker} account`, identifier: accountIdentifier },
+    attemptedAt: '2026-12-20T10:00:00Z',
+    lastSuccessfulSyncAt: '2026-12-20T10:00:00Z',
+    nextAutoRefreshAt: '2026-12-21T10:00:00Z',
+    feedDiagnostics: {},
+  };
+};
 
 const profile = {
   id: '550e8400-e29b-41d4-a716-446655440000',
@@ -166,6 +219,7 @@ describe('EquitiesComponent', () => {
         provideStore({
           equityScanner: equityScannerReducer,
           portfolio: portfolioReducer,
+          brokers: brokersReducer,
         }),
         provideEffects([]),
         provideRouter([]),
@@ -174,6 +228,245 @@ describe('EquitiesComponent', () => {
         { provide: IntelligenceApiService, useValue: intelligenceApi },
       ],
     }).compileComponents();
+  });
+
+  it('restores the broker snapshot without loading the generic portfolio cache', () => {
+    const dispatch = vi.spyOn(TestBed.inject(Store), 'dispatch');
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+
+    expect(dispatch).toHaveBeenCalledWith(loadBrokersForSnapshotRestore());
+    expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({
+      type: '[Portfolio] Load',
+    }));
+    fixture.destroy();
+  });
+
+  it('uses one server-page request in InvestIQ mode and fetches details only on expansion', () => {
+    const store = TestBed.inject(Store);
+    const dispatch = vi.spyOn(store, 'dispatch');
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    component.selectUniverse('all');
+    expect(component.quickFilter()).toBe('passed');
+    store.dispatch(loadEquityReadSourceSuccess({ source: 'investiq' }));
+    dispatch.mockClear();
+
+    const query = {
+      page: 1,
+      size: 10,
+      sort: 'signal',
+      direction: 'desc' as const,
+      filters: {},
+    };
+    component.selectUniverse('all');
+    component.requestInvestiqSummary(query);
+    component.requestInvestiqSummary(query);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenLastCalledWith(
+      loadInvestiqSummaries({
+        query: {
+          universe: 'all',
+          page: 1,
+          size: 10,
+          sort: 'signal',
+          direction: 'desc',
+          filters: { quickFilter: 'all', columns: {} },
+        },
+      }),
+    );
+
+    const row = baseRow('DETAIL');
+    store.dispatch(loadInvestiqSummariesSuccess({
+      response: {
+        status: 'AVAILABLE',
+        universe: 'all',
+        publicationId: 'pub-1',
+        publishedAt: '2026-12-24T00:00:00Z',
+        dataFreshnessAt: '2026-12-24T00:00:00Z',
+        total: 1,
+        page: 1,
+        size: 10,
+        cacheStatus: 'MISS',
+        rows: [row],
+      },
+    }));
+    component.updateExpandedRows(new Set([row.instrumentKey]));
+    expect(dispatch).toHaveBeenLastCalledWith(
+      loadInvestiqDetails({
+        instrumentKey: row.instrumentKey,
+        publicationId: 'pub-1',
+      }),
+    );
+    const callsAfterDetailLoad = dispatch.mock.calls.length;
+    component.updateExpandedRows(new Set());
+    component.updateExpandedRows(new Set([row.instrumentKey]));
+    expect(dispatch).toHaveBeenCalledTimes(callsAfterDetailLoad);
+    fixture.destroy();
+  });
+
+  it('keeps the InvestIQ export to 13 standard columns and disables duplicate clicks', () => {
+    const store = TestBed.inject(Store);
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    const component = fixture.componentInstance;
+    store.dispatch(loadEquityReadSourceSuccess({ source: 'investiq' }));
+    component.selectUniverse('all');
+    fixture.detectChanges();
+
+    store.dispatch(
+      loadInvestiqSummariesSuccess({
+        response: {
+          status: 'AVAILABLE',
+          universe: 'all',
+          publicationId: 'pub-1',
+          publishedAt: '2026-12-24T00:00:00Z',
+          dataFreshnessAt: '2026-12-24T00:00:00Z',
+          total: 1,
+          page: 1,
+          size: 10,
+          cacheStatus: 'MISS',
+          rows: [baseRow('CSV')],
+        },
+      }),
+    );
+    fixture.detectChanges();
+    expect(component.scannerTableColumns().filter((column) => !column.optional)).toHaveLength(13);
+
+    store.dispatch(
+      exportInvestiqCsv({
+        query: {
+          universe: 'all',
+          page: 1,
+          size: 100,
+          sort: 'signal',
+          direction: 'desc',
+          filters: { quickFilter: 'all', columns: {} },
+        },
+        requestId: 1,
+      }),
+    );
+    fixture.detectChanges();
+
+    const download = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('button'),
+    ).find((button) => button.textContent?.trim() === 'Download CSV') as HTMLButtonElement;
+    expect(component.investiqCsvExportLoading()).toBe(true);
+    expect(download.disabled).toBe(true);
+    fixture.destroy();
+  });
+
+  it('refreshes the current InvestIQ page, sort, and column filters', () => {
+    const store = TestBed.inject(Store);
+    const dispatch = vi.spyOn(store, 'dispatch');
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    const component = fixture.componentInstance;
+    store.dispatch(loadEquityReadSourceSuccess({ source: 'investiq' }));
+    component.selectUniverse('all');
+    fixture.detectChanges();
+    store.dispatch(
+      loadInvestiqSummariesSuccess({
+        response: {
+          status: 'AVAILABLE',
+          universe: 'all',
+          publicationId: 'pub-1',
+          publishedAt: '2026-12-24T00:00:00Z',
+          dataFreshnessAt: '2026-12-24T00:00:00Z',
+          total: 100,
+          page: 1,
+          size: 10,
+          cacheStatus: 'MISS',
+          rows: [baseRow('REFRESH')],
+        },
+      }),
+    );
+    fixture.detectChanges();
+
+    const table = fixture.debugElement.query(By.directive(GghpDataTableComponent))
+      .componentInstance as GghpDataTableComponent<PublishedEquityScannerRow>;
+    table.page.set(3);
+    table.pageSize.set(25);
+    table.currentSort.set({ key: 'price', direction: 'desc' });
+    table.columnFilters.set({
+      symbol: { text: 'REFRESH', min: '', max: '', selected: '', operator: 'range', value: '' },
+    });
+    fixture.detectChanges();
+    const currentQuery = {
+      universe: 'all' as const,
+      page: 3,
+      size: 25,
+      sort: 'price',
+      direction: 'desc' as const,
+      filters: {
+        quickFilter: 'all' as const,
+        columns: {
+          symbol: {
+            text: 'REFRESH',
+            min: '',
+            max: '',
+            selected: '',
+            operator: 'range' as const,
+            value: '',
+          },
+        },
+      },
+    };
+    store.dispatch(
+      loadInvestiqSummariesSuccess({
+        response: {
+          status: 'AVAILABLE',
+          universe: 'all',
+          publicationId: 'pub-1',
+          publishedAt: '2026-12-24T00:00:00Z',
+          dataFreshnessAt: '2026-12-24T00:00:00Z',
+          total: 100,
+          page: 3,
+          size: 25,
+          cacheStatus: 'MISS',
+          rows: [baseRow('REFRESH')],
+        },
+      }),
+    );
+    fixture.detectChanges();
+    dispatch.mockClear();
+
+    component.reloadCatalog();
+
+    expect(dispatch).toHaveBeenCalledWith(loadPublishedCatalog());
+    expect(dispatch).toHaveBeenCalledWith(loadInvestiqSummaries({ query: currentQuery }));
+    expect(table.page()).toBe(3);
+    expect(table.pageSize()).toBe(25);
+    expect(table.columnFilters()['symbol']?.text).toBe('REFRESH');
+    fixture.destroy();
+  });
+
+  it('distinguishes no broker connection from an unavailable selected-account snapshot', () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    const store = TestBed.inject(Store);
+
+    store.dispatch(loadBrokersSuccess({ brokers: [] }));
+    expect(component.portfolioSourceStatus()).toBe('no-connection');
+
+    store.dispatch(loadBrokersSuccess({
+      brokers: [{
+        id: 'UPSTOX',
+        displayName: 'Upstox',
+        authMethod: 'UPSTOX_OAUTH2',
+        capabilities: ['ACCOUNT', 'HOLDINGS', 'POSITIONS'],
+        connectionStatus: 'CONNECTED',
+        connectionMessage: 'Connected.',
+        configurationSaved: true,
+        credentialStorageAvailable: true,
+        authorizationAvailable: true,
+      }],
+    }));
+    store.dispatch(setSelectedBroker({ broker: 'UPSTOX' }));
+    store.dispatch(portfolioLoaded({ holdings: [] }));
+
+    expect(component.portfolioSourceStatus()).toBe('unavailable');
+    fixture.destroy();
   });
 
   it('waits for a universe selection before loading published scanner rows', async () => {
@@ -277,6 +570,157 @@ describe('EquitiesComponent', () => {
     );
     expect(dispatch).toHaveBeenCalledTimes(2);
     expect(component.activeInstrumentKeys()).toHaveLength(10);
+    fixture.destroy();
+  });
+
+  it('keeps every selected broker equity visible and left-joins optional research', async () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    const store = TestBed.inject(Store);
+    const dispatch = vi.spyOn(store, 'dispatch');
+    dispatch.mockClear();
+
+    const tickers = [
+      'GRSE',
+      'FORCEMOT',
+      'BSE',
+      'UJJIVANSFB',
+      'SUZLON',
+      'SMLMAH',
+      'SBC',
+      'POLYCAB',
+      'COFORGE',
+    ];
+    const holdings: Holding[] = tickers.map((symbol) => ({
+      symbol,
+      exchange: 'NSE',
+      instrumentKey: `NSE|BROKER-${symbol}`,
+      quantity: 1,
+      averageCost: 100,
+      marketPrice: 110,
+    }));
+    const catalogListings = ['GRSE', 'BSE', 'COFORGE'].map((ticker) => ({
+      ...listing(ticker),
+      instrumentKey: `NSE_EQ|CATALOG-${ticker}`,
+    }));
+
+    component.selectUniverse('portfolio');
+    store.dispatch(loadBrokersSuccess({
+      brokers: [{
+        id: 'UPSTOX',
+        displayName: 'Upstox',
+        authMethod: 'UPSTOX_OAUTH2',
+        capabilities: ['ACCOUNT', 'HOLDINGS', 'POSITIONS'],
+        connectionStatus: 'CONNECTED',
+        connectionMessage: 'Connected.',
+        configurationSaved: true,
+        credentialStorageAvailable: true,
+        authorizationAvailable: true,
+      }],
+    }));
+    store.dispatch(setSelectedBroker({ broker: 'UPSTOX' }));
+    const selectedAccountResult = brokerResult(holdings);
+    store.dispatch(syncBrokerSuccess({ result: selectedAccountResult }));
+    store.dispatch(loadPublishedCatalogSuccess({ catalog: catalog(catalogListings) }));
+    store.dispatch(brokerSnapshotLoaded({
+      holdings,
+      portfolio: selectedAccountResult.portfolio,
+      broker: 'UPSTOX',
+      accountIdentifier: selectedAccountResult.accountIdentity?.identifier,
+    }));
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(component.quickFilter()).toBe('all');
+    expect(component.activeInstrumentKeys()).toHaveLength(9);
+    for (const ticker of tickers) {
+      expect(fixture.nativeElement.textContent).toContain(ticker);
+    }
+    expect(component.researchInstrumentKeys()).toEqual(
+      catalogListings.map((item) => item.instrumentKey),
+    );
+    expect(component.scannerRows().map((row) => row.ticker)).toEqual(tickers);
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: '[Equity Scanner] Load Published Rows',
+        instrumentKeys: catalogListings.map((item) => item.instrumentKey),
+      }),
+    );
+
+    store.dispatch(
+      publishRows(
+        baseRow('GRSE', {
+          instrumentKey: 'NSE_EQ|CATALOG-GRSE',
+          stage2Passed: false,
+          recommendation: 'REJECTED',
+          gateReason: 'ADX < 18',
+        }),
+        baseRow('BSE', { instrumentKey: 'NSE_EQ|CATALOG-BSE' }),
+      ),
+    );
+    fixture.detectChanges();
+
+    expect(component.scannerRows()).toHaveLength(9);
+    const failedGateRow = component.scannerRows().find((row) => row.ticker === 'GRSE');
+    expect(failedGateRow?.recommendation).toBe('REJECTED');
+    expect(failedGateRow?.stage2Passed).toBe(false);
+    expect(failedGateRow?.gateReason).toBe('ADX < 18');
+    expect(component.scannerRows().find((row) => row.ticker === 'FORCEMOT')?.recommendation)
+      .toBe('NOT EVALUATED');
+    expect(component.portfolioResearchCounts()).toEqual({
+      total: 9,
+      matched: 2,
+      unavailable: 7,
+    });
+
+    const replacement: Holding[] = [{
+      symbol: 'NEWSTOCK',
+      exchange: 'BSE',
+      instrumentKey: 'BSE|BROKER-NEWSTOCK',
+      quantity: 2,
+      averageCost: 50,
+      marketPrice: 55,
+    }];
+    store.dispatch(
+      brokerSnapshotLoaded({
+        holdings: replacement,
+        portfolio: portfolioResponse(replacement),
+        broker: 'UPSTOX',
+        accountIdentifier: selectedAccountResult.accountIdentity?.identifier,
+      }),
+    );
+    fixture.detectChanges();
+
+    expect(component.scannerRows().map((row) => row.ticker)).toEqual(['NEWSTOCK']);
+    expect(component.portfolioResearchCounts()).toEqual({
+      total: 1,
+      matched: 0,
+      unavailable: 1,
+    });
+
+    store.dispatch(loadBrokersSuccess({
+      brokers: ['UPSTOX', 'ZERODHA'].map((id) => ({
+        id: id as 'UPSTOX' | 'ZERODHA',
+        displayName: id,
+        authMethod: id === 'UPSTOX' ? 'UPSTOX_OAUTH2' as const : 'ZERODHA_REQUEST_TOKEN' as const,
+        capabilities: ['ACCOUNT', 'HOLDINGS', 'POSITIONS'] as const,
+        connectionStatus: 'CONNECTED' as const,
+        connectionMessage: 'Connected.',
+        configurationSaved: true,
+        credentialStorageAvailable: true,
+        authorizationAvailable: true,
+      })),
+    }));
+    store.dispatch(setSelectedBroker({ broker: 'ZERODHA' }));
+    store.dispatch(syncBrokerSuccess({
+      result: brokerResult([], 'ZERODHA', 'zerodha-test'),
+    }));
+
+    expect(component.portfolioRowsAvailable()).toBe(false);
+    expect(component.scannerRows()).toEqual([]);
+    expect(component.portfolioSourceStatus()).toBe('unavailable');
+    expect(intelligenceApi.equityThesisBatch).not.toHaveBeenCalled();
     fixture.destroy();
   });
 
@@ -1038,7 +1482,8 @@ describe('EquitiesComponent', () => {
     fixture.detectChanges();
     expect(displayedTickers()).toEqual(['BUY', 'WATCH', 'STRONG']);
 
-    (nativeElement.querySelector('summary[aria-label="Filter STOCK"]') as HTMLElement).click();
+    (nativeElement.querySelector('button[aria-label="Filter STOCK"]') as HTMLElement).click();
+    fixture.detectChanges();
     const stockFilter = nativeElement.querySelector(
       'input[aria-label="Filter STOCK"]',
     ) as HTMLInputElement;
@@ -1051,7 +1496,8 @@ describe('EquitiesComponent', () => {
       nativeElement.querySelector('button[aria-label="Clear filters"]') as HTMLButtonElement
     ).click();
     fixture.detectChanges();
-    (nativeElement.querySelector('summary[aria-label="Filter PRICE"]') as HTMLElement).click();
+    (nativeElement.querySelector('button[aria-label="Filter PRICE"]') as HTMLElement).click();
+    fixture.detectChanges();
     const maximumPrice = nativeElement.querySelector(
       'input[aria-label="Maximum PRICE"]',
     ) as HTMLInputElement;
@@ -1422,7 +1868,7 @@ describe('EquitiesComponent', () => {
     fixture.destroy();
   });
 
-  it('keeps selection while applying a searched optional scanner column', () => {
+  it('keeps selection while enabling a searched optional scanner column', () => {
     const fixture = TestBed.createComponent(EquitiesComponent);
     fixture.detectChanges();
     const row = baseRow('ABC', { features: { sma_50: 110 } });
@@ -1446,12 +1892,6 @@ describe('EquitiesComponent', () => {
     );
     expect(option).toBeDefined();
     (option?.querySelector('input') as HTMLInputElement).click();
-    fixture.detectChanges();
-    (
-      Array.from(nativeElement.querySelectorAll('button')).find((button) =>
-        button.textContent?.includes('Apply selected columns'),
-      ) as HTMLButtonElement
-    ).click();
     fixture.detectChanges();
 
     expect(nativeElement.querySelector('thead')?.textContent).toContain('Features · Sma 50');
@@ -1807,7 +2247,7 @@ describe('EquitiesComponent', () => {
 
     const nativeElement = fixture.nativeElement as HTMLElement;
     (
-      nativeElement.querySelector('summary[aria-label="Filter STOCK"]') as HTMLElement | null
+      nativeElement.querySelector('button[aria-label="Filter STOCK"]') as HTMLElement | null
     )?.click();
     fixture.detectChanges();
     const tickerFilter = nativeElement.querySelector(

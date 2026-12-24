@@ -6,6 +6,13 @@ export const selectPortfolioState =
 
 export const selectPortfolioHoldings =
   createSelector(selectPortfolioState, state => state.holdings);
+export const selectPortfolioSnapshotSource = createSelector(
+  selectPortfolioState,
+  state => ({
+    broker: state.sourceBroker,
+    accountIdentifier: state.sourceAccountIdentifier
+  })
+);
 export const selectCalculatedHoldings =
   createSelector(selectPortfolioState, state => state.calculatedHoldings);
 export const selectPortfolioLoading =

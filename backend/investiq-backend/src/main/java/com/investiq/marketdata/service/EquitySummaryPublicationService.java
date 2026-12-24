@@ -1,0 +1,938 @@
+package com.investiq.marketdata.service;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.investiq.equities.service.JevEligibilityPolicy;
+import com.investiq.marketdata.persistence.EquityPublicationStore;
+import com.investiq.marketdata.service.MarketDataCache.Kind;
+import com.investiq.scheduling.service.DurableJobLease;
+import com.investiq.scheduling.service.InMemoryJobExecutionRepository;
+import com.investiq.scheduling.service.JobExecutionRepository;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.UUID;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
+import org.springframework.stereotype.Service;
+
+@Service
+public class EquitySummaryPublicationService {
+    private static final String CATALOG_SOURCE = "UPSTOX+BSE";
+    private static final String HISTORY_SOURCE = "UPSTOX";
+    private static final String QUOTE_SOURCE = "UPSTOX";
+    private static final String FUNDAMENTALS_SOURCE = "YAHOO_QUERY";
+    private static final String UNIVERSE_VERSION = "jev-stage2-v1";
+    private static final int PAGE_SIZE = 25;
+    private static final Duration PUBLICATION_LEASE_DURATION = Duration.ofHours(1);
+    private static final Duration PUBLICATION_LEASE_HEARTBEAT = Duration.ofMinutes(5);
+
+    private record Candidate(
+        JsonNode input,
+        JsonNode instrument,
+        JsonNode quote,
+        JsonNode history,
+        JsonNode fundamentals,
+        JsonNode yahooEnrichment,
+        JsonNode optionsEnrichment,
+        JsonNode marketRegime,
+        Map<String, Object> quoteValues,
+        Map<String, Object> fundamentalValues,
+        Map<String, Object> features,
+        JevEligibilityPolicy.InvestmentClassification classification,
+        int historyBars,
+        Double changePct,
+        Double return1d,
+        Double return1m,
+        Double return3m,
+        Double spreadPct,
+        Double turnover20d,
+        boolean locked
+    ) { }
+
+    private final EquityPublicationStore publicationStore;
+    private final MarketDataPipelineStore pipelineStore;
+    private final TechnicalIndicatorCalculator indicators;
+    private final ObjectMapper objectMapper;
+    private final Clock clock;
+    private final MarketDataCache cache;
+    private final String universeKey;
+    private final int maxUniverseSize;
+    private final JobExecutionRepository leaseRepository;
+    private final boolean localProfile;
+    private final String executionStore;
+
+    @Autowired
+    public EquitySummaryPublicationService(
+        EquityPublicationStore publicationStore,
+        MarketDataPipelineStore pipelineStore,
+        TechnicalIndicatorCalculator indicators,
+        ObjectMapper objectMapper,
+        Clock clock,
+        @Value("${investiq.market-data.publication.universe-key:NSE_BSE_EQUITIES}")
+        String universeKey,
+        @Value("${investiq.market-data.publication.max-universe-size:2500}") int maxUniverseSize,
+        JobExecutionRepository leaseRepository,
+        @Value("${investiq.scheduling.execution-store:memory}") String executionStore,
+        MarketDataCache cache,
+        Environment environment
+    ) {
+        this(
+            publicationStore,
+            pipelineStore,
+            indicators,
+            objectMapper,
+            clock,
+            universeKey,
+            maxUniverseSize,
+            leaseRepository,
+            executionStore,
+            cache,
+            environment.acceptsProfiles(Profiles.of("local"))
+        );
+    }
+
+    public EquitySummaryPublicationService(
+        EquityPublicationStore publicationStore,
+        MarketDataPipelineStore pipelineStore,
+        TechnicalIndicatorCalculator indicators,
+        ObjectMapper objectMapper,
+        Clock clock,
+        String universeKey,
+        int maxUniverseSize
+    ) {
+        this(
+            publicationStore,
+            pipelineStore,
+            indicators,
+            objectMapper,
+            clock,
+            universeKey,
+            maxUniverseSize,
+            new InMemoryJobExecutionRepository(),
+            "memory",
+            new MarketDataCache(clock, 4096, 32L * 1024 * 1024),
+            true
+        );
+    }
+
+    private EquitySummaryPublicationService(
+        EquityPublicationStore publicationStore,
+        MarketDataPipelineStore pipelineStore,
+        TechnicalIndicatorCalculator indicators,
+        ObjectMapper objectMapper,
+        Clock clock,
+        String universeKey,
+        int maxUniverseSize,
+        JobExecutionRepository leaseRepository,
+        String executionStore,
+        MarketDataCache cache,
+        boolean localProfile
+    ) {
+        if (universeKey == null || universeKey.isBlank()
+            || maxUniverseSize < 1 || maxUniverseSize > 10_000
+            || leaseRepository == null
+            || cache == null
+            || executionStore == null || executionStore.isBlank()) {
+            throw new IllegalArgumentException("Equity publication limits are invalid.");
+        }
+        this.publicationStore = publicationStore;
+        this.pipelineStore = pipelineStore;
+        this.indicators = indicators;
+        this.objectMapper = objectMapper;
+        this.clock = clock;
+        this.cache = cache;
+        this.universeKey = universeKey;
+        this.maxUniverseSize = maxUniverseSize;
+        this.leaseRepository = leaseRepository;
+        this.localProfile = localProfile;
+        this.executionStore = executionStore;
+    }
+
+    public int publish() {
+        if (!localProfile && (!"turso".equalsIgnoreCase(executionStore)
+            || !leaseRepository.supportsCrossProcessLeases())) {
+            throw new IllegalStateException(
+                "Equity publication outside the local profile requires durable Turso leases."
+            );
+        }
+        String leaseKey = "equity-publication:" + universeKey;
+        String leaseOwner = UUID.randomUUID().toString();
+        DurableJobLease lease = DurableJobLease.tryAcquire(
+            leaseRepository,
+            clock,
+            leaseKey,
+            leaseOwner,
+            PUBLICATION_LEASE_DURATION,
+            PUBLICATION_LEASE_HEARTBEAT,
+            Thread.currentThread()
+        ).orElseThrow(() -> new IllegalStateException(
+            "Another process currently owns the equity publication lease."
+        ));
+        try (lease) {
+            lease.assertOwned();
+            return publishUnderLease(lease, leaseKey, leaseOwner);
+        }
+    }
+
+    private int publishUnderLease(
+        DurableJobLease lease,
+        String leaseKey,
+        String leaseOwner
+    ) {
+        String catalogVersion = requireFresh(
+            "catalog", CATALOG_SOURCE, MarketDataPipelineDataset.INSTRUMENT_CATALOG,
+            Duration.ofHours(12)
+        );
+        String historyVersion = requireFresh(
+            "history", HISTORY_SOURCE, MarketDataPipelineDataset.EQUITY_HISTORY,
+            Duration.ofHours(24)
+        );
+        String quoteVersion = requireFresh(
+            "quotes", QUOTE_SOURCE, MarketDataPipelineDataset.EQUITY_QUOTES,
+            Duration.ofHours(1)
+        );
+        String fundamentalsVersion = requireFresh(
+            "fundamentals", FUNDAMENTALS_SOURCE,
+            MarketDataPipelineDataset.EQUITY_FUNDAMENTALS, Duration.ofDays(7)
+        );
+
+        JsonNode macroCheckpoint = pipelineStore.loadCheckpoint(
+            "YAHOO_FINANCE",
+            MarketDataPipelineDataset.MACRO_CONTEXT
+        );
+        String macroVersion = macroCheckpoint == null
+            ? "legacy-migrated"
+            : macroCheckpoint.path("completed_at").asText("legacy-migrated");
+        JsonNode marketRegime = publicationStore.loadMarketRegime(macroVersion);
+        String snapshotVersion = hash(objectMapper.valueToTree(List.of(
+            catalogVersion,
+            historyVersion,
+            quoteVersion,
+            fundamentalsVersion,
+            hash(marketRegime)
+        )));
+        String technicalVersion = hash(objectMapper.valueToTree(
+            List.of(historyVersion, quoteVersion)
+        ));
+        List<Candidate> candidates = new ArrayList<>();
+        String cursor = "";
+        while (true) {
+            List<JsonNode> page = publicationStore.loadInputsAfter(
+                cursor,
+                PAGE_SIZE,
+                snapshotVersion
+            );
+            if (page.isEmpty()) {
+                break;
+            }
+            for (JsonNode input : page) {
+                candidates.add(candidate(input, marketRegime, technicalVersion));
+                if (candidates.size() > maxUniverseSize) {
+                    throw new IllegalStateException(
+                        "Equity publication exceeded its configured bounded universe size."
+                    );
+                }
+            }
+            cursor = page.get(page.size() - 1).path("instrument_key").asText("");
+        }
+        if (candidates.isEmpty()) {
+            throw new IllegalStateException("No active instruments are available to publish.");
+        }
+
+        List<JevEligibilityPolicy.Input> gateInputs = candidates.stream()
+            .map(this::gateInput)
+            .toList();
+        boolean skipSpreadGate = JevEligibilityPolicy.shouldSkipSpreadGate(gateInputs);
+        List<JsonNode> publicationRows = new ArrayList<>(candidates.size());
+        MessageDigest snapshotDigest = sha256Digest();
+        for (int index = 0; index < candidates.size(); index++) {
+            Candidate candidate = candidates.get(index);
+            JevEligibilityPolicy.Evaluation evaluation = JevEligibilityPolicy.evaluate(
+                gateInputs.get(index),
+                skipSpreadGate
+            );
+            JsonNode output = publicationRow(candidate, evaluation);
+            publicationRows.add(output);
+            snapshotDigest.update(candidate.input().path("instrument_key").asText()
+                .getBytes(StandardCharsets.UTF_8));
+            snapshotDigest.update((byte) 0);
+            snapshotDigest.update(output.path("decision").path("content_hash").asText()
+                .getBytes(StandardCharsets.UTF_8));
+            snapshotDigest.update((byte) 0);
+            snapshotDigest.update(output.path("summary").path("content_hash").asText()
+                .getBytes(StandardCharsets.UTF_8));
+            snapshotDigest.update((byte) '\n');
+        }
+        String snapshotHash = HexFormat.of().formatHex(snapshotDigest.digest());
+        if (snapshotHash.equals(publicationStore.activeContentHash(universeKey))) {
+            return 0;
+        }
+
+        lease.assertOwned();
+        String publicationId = UNIVERSE_VERSION + "-" + snapshotHash;
+        ObjectNode stats = objectMapper.createObjectNode();
+        stats.put("total_symbols", publicationRows.size());
+        stats.put("calculation_version", UNIVERSE_VERSION);
+        stats.put(
+            "configuration_hash",
+            publicationRows.get(0).path("decision").path("configuration_hash").asText()
+        );
+        stats.put("spread_gate_skipped", skipSpreadGate);
+        stats.put("rejected_symbols", publicationRows.stream()
+            .filter(row -> !row.path("summary").path("stage2_passed").asBoolean())
+            .count());
+        ObjectNode sourceVersions = stats.putObject("source_versions");
+        sourceVersions.put("catalog", catalogVersion);
+        sourceVersions.put("history", historyVersion);
+        sourceVersions.put("quotes", quoteVersion);
+        sourceVersions.put("fundamentals", fundamentalsVersion);
+        sourceVersions.put("macro", macroVersion);
+        publicationStore.createStagingPublication(
+            universeKey,
+            publicationId,
+            publicationRows.size(),
+            snapshotHash,
+            stats
+        );
+        publicationStore.writeRows(universeKey, publicationId, publicationRows);
+        if (!publicationStore.validate(universeKey, publicationId, publicationRows.size())) {
+            throw new IllegalStateException(
+                "Staged equity publication failed its row-count validation."
+            );
+        }
+        requireUnchanged(
+            "catalog", CATALOG_SOURCE, MarketDataPipelineDataset.INSTRUMENT_CATALOG,
+            Duration.ofHours(12), catalogVersion
+        );
+        requireUnchanged(
+            "history", HISTORY_SOURCE, MarketDataPipelineDataset.EQUITY_HISTORY,
+            Duration.ofHours(24), historyVersion
+        );
+        requireUnchanged(
+            "quotes", QUOTE_SOURCE, MarketDataPipelineDataset.EQUITY_QUOTES,
+            Duration.ofHours(1), quoteVersion
+        );
+        requireUnchanged(
+            "fundamentals", FUNDAMENTALS_SOURCE,
+            MarketDataPipelineDataset.EQUITY_FUNDAMENTALS, Duration.ofDays(7),
+            fundamentalsVersion
+        );
+        lease.assertOwned();
+        publicationStore.activate(universeKey, publicationId, leaseKey, leaseOwner);
+        cache.invalidate(Kind.EQUITY_SUMMARIES, "INVESTIQ_JAVA");
+        cache.invalidate(Kind.EQUITY_DETAILS, "INVESTIQ_JAVA");
+        cache.invalidate(Kind.INSTRUMENTS, "INVESTIQ_JAVA");
+        for (JsonNode row : publicationRows) {
+            cache.put(
+                new MarketDataCache.Key(
+                    Kind.EQUITY_SUMMARIES,
+                    text(row, "mic"),
+                    "INVESTIQ_JAVA",
+                    text(row, "instrument_key"),
+                    publicationId,
+                    "PUBLIC"
+                ),
+                row.path("summary"),
+                Duration.ofDays(1)
+            );
+        }
+        return publicationRows.size();
+    }
+
+    private Candidate candidate(
+        JsonNode input,
+        JsonNode marketRegime,
+        String technicalVersion
+    ) {
+        JsonNode instrument = parseJson(input, "instrument_json", true);
+        JsonNode quote = parseJson(input, "quote_json", true);
+        JsonNode history = parseJson(input, "history_json", false);
+        JsonNode fundamentals = parseJson(input, "fundamentals_json", true);
+        JsonNode yahooEnrichment = parseFreshJson(
+            input, "yahoo_enrichment_json", "yahoo_enrichment_expires_at"
+        );
+        JsonNode optionsEnrichment = parseFreshJson(
+            input, "options_enrichment_json", "options_enrichment_expires_at"
+        );
+        Map<String, Object> quoteValues = normalizedQuote(quote);
+        int barCount = indicators.historyBarCount(history, quote);
+        String instrumentKey = text(input, "instrument_key");
+        String market = text(input, "mic");
+        JsonNode cachedFeatures = cache.getOrLoad(
+            new MarketDataCache.Key(
+                Kind.TECHNICAL_INDICATORS,
+                market == null ? "UNKNOWN" : market,
+                HISTORY_SOURCE + "+" + QUOTE_SOURCE,
+                instrumentKey,
+                technicalVersion,
+                "PUBLIC"
+            ),
+            Duration.ofDays(1),
+            () -> objectMapper.valueToTree(indicators.calculate(history, quote))
+        );
+        Map<String, Object> features = new LinkedHashMap<>(toMap(cachedFeatures));
+        Double changePct = changePercent(quote, quoteValues);
+        List<Double> closes = validCloses(history);
+        Double return1d = changePct != null && changePct != 0
+            ? changePct
+            : historicalReturn(closes, quoteValues, 1, false);
+        Double return1m = historicalReturn(closes, quoteValues, 21, true);
+        Double return3m = historicalReturn(closes, quoteValues, 63, true);
+        putNullable(features, "return_1d_pct", return1d);
+        putNullable(features, "return_1m_pct", return1m);
+        putNullable(features, "return_3m_pct", return3m);
+        Map<String, Object> fundamentalValues = toMap(fundamentals);
+        JevEligibilityPolicy.InvestmentClassification classification =
+            JevEligibilityPolicy.classifyInvestment(
+                quoteValues,
+                features,
+                fundamentalValues,
+                toMap(marketRegime)
+            );
+        return new Candidate(
+            input.deepCopy(),
+            instrument,
+            quote,
+            history,
+            fundamentals,
+            yahooEnrichment,
+            optionsEnrichment,
+            marketRegime == null || marketRegime.isNull()
+                ? objectMapper.createObjectNode()
+                : marketRegime.deepCopy(),
+            quoteValues,
+            fundamentalValues,
+            java.util.Collections.unmodifiableMap(features),
+            classification,
+            barCount,
+            changePct,
+            return1d,
+            return1m,
+            return3m,
+            number(quoteValues.get("bid_ask_spread_pct")),
+            averageTurnover20(closes, history),
+            Boolean.TRUE.equals(quoteValues.get("is_circuit_locked"))
+        );
+    }
+
+    private JevEligibilityPolicy.Input gateInput(Candidate candidate) {
+        Double price = number(candidate.quoteValues().get("last_price"));
+        return new JevEligibilityPolicy.Input(
+            price,
+            candidate.spreadPct(),
+            number(candidate.quoteValues().get("volume")),
+            number(candidate.features().get("adx_14")),
+            number(candidate.features().get("choppiness_14")),
+            candidate.classification().piotroskiF(),
+            candidate.classification().altmanZ(),
+            candidate.classification().promoterPledgePct(),
+            candidate.historyBars(),
+            candidate.classification().investmentTag(),
+            candidate.locked(),
+            number(candidate.features().get("rvol_20")),
+            candidate.features(),
+            candidate.classification().failedShort(),
+            candidate.classification().failedLong(),
+            candidate.classification().lender()
+        );
+    }
+
+    private JsonNode publicationRow(
+        Candidate candidate,
+        JevEligibilityPolicy.Evaluation evaluation
+    ) {
+        String instrumentKey = text(candidate.input(), "instrument_key");
+        String ticker = text(candidate.input(), "ticker");
+        String exchange = text(candidate.input(), "exchange");
+        String mic = text(candidate.input(), "mic");
+        ObjectNode rowPayload = objectMapper.createObjectNode();
+        ObjectNode instrument = objectMapper.createObjectNode();
+        instrument.put("instrument_key", instrumentKey);
+        instrument.put("ticker", ticker);
+        instrument.put("exchange", exchange);
+        instrument.put("mic", mic);
+        instrument.put("segment", text(candidate.input(), "segment"));
+        instrument.put("instrument_type", text(candidate.input(), "instrument_type"));
+        instrument.set("source", candidate.instrument().deepCopy());
+        rowPayload.set("instrument", instrument);
+        rowPayload.set("quote", candidate.quote().deepCopy());
+        rowPayload.set("features", objectMapper.valueToTree(candidate.features()));
+        rowPayload.set("market_regime", candidate.marketRegime().deepCopy());
+
+        ObjectNode decision = objectMapper.createObjectNode();
+        decision.put("passed", evaluation.passed());
+        decision.put("signal_tier", evaluation.signal().replace(' ', '_'));
+        decision.put("score", evaluation.technicalScore());
+        decision.set("reject_reasons", objectMapper.valueToTree(evaluation.rejectReasons()));
+        decision.set("investment_classification",
+            classificationJson(candidate.classification()));
+        decision.put("pass_short", candidate.classification().passShort());
+        decision.put("pass_long", candidate.classification().passLong());
+        decision.set("failed_short",
+            objectMapper.valueToTree(candidate.classification().failedShort()));
+        decision.set("failed_long",
+            objectMapper.valueToTree(candidate.classification().failedLong()));
+        decision.set("missing_metrics",
+            objectMapper.valueToTree(candidate.classification().missingMetrics()));
+        decision.put("horizon_tag", candidate.classification().investmentTag());
+        rowPayload.set("decision", decision);
+        rowPayload.set("fundamentals", candidate.fundamentals().deepCopy());
+        rowPayload.put("history_bars", candidate.historyBars());
+        putNullable(rowPayload, "return_1d_pct", candidate.return1d());
+        putNullable(rowPayload, "return_1m_pct", candidate.return1m());
+        putNullable(rowPayload, "return_3m_pct", candidate.return3m());
+        rowPayload.put("fund_grade_label", JevEligibilityPolicy.fundamentalGradeLabel(
+            candidate.classification().piotroskiF(),
+            candidate.classification().altmanZ()
+        ));
+        rowPayload.put("gate_why_reason", evaluation.gateReason());
+        ObjectNode enrichment = objectMapper.createObjectNode();
+        if (candidate.yahooEnrichment().isObject()) {
+            enrichment.set("news_and_consensus", candidate.yahooEnrichment().deepCopy());
+        }
+        if (candidate.optionsEnrichment().isObject()) {
+            enrichment.set("options", candidate.optionsEnrichment().deepCopy());
+        }
+        rowPayload.set("enrichment", enrichment);
+
+        ObjectNode inputHashes = objectMapper.createObjectNode();
+        inputHashes.put("instrument", hash(candidate.instrument()));
+        inputHashes.put("quote", hash(candidate.quote()));
+        inputHashes.put("history", hash(candidate.history()));
+        inputHashes.put("fundamentals", hash(candidate.fundamentals()));
+        inputHashes.put("yahoo_enrichment", hash(candidate.yahooEnrichment()));
+        inputHashes.put("options_enrichment", hash(candidate.optionsEnrichment()));
+        inputHashes.put("market_regime", hash(candidate.marketRegime()));
+        String inputHash = hash(inputHashes);
+        String configurationHash = hashText(
+            "jev-stage2-v1|defaults|minimum-history-bars=50|positive-checks=8"
+        );
+        ObjectNode decisionRow = objectMapper.createObjectNode();
+        decisionRow.put("calculation_version", UNIVERSE_VERSION);
+        decisionRow.put("configuration_hash", configurationHash);
+        decisionRow.put("input_hash", inputHash);
+        decisionRow.put("score", evaluation.technicalScore());
+        decisionRow.put("verdict", evaluation.signal());
+        decisionRow.put("horizon", candidate.classification().investmentTag());
+        decisionRow.put("stage2_passed", evaluation.passed());
+        putDecimal(decisionRow, "last_price_decimal",
+            candidate.quoteValues().get("last_price"));
+        decisionRow.set("row_payload", rowPayload);
+        decisionRow.set("legacy_source_row",
+            candidate.instrument().isObject()
+                ? candidate.instrument().deepCopy()
+                : objectMapper.createObjectNode());
+        decisionRow.put("source_updated_at", text(candidate.input(), "quote_timestamp"));
+        decisionRow.put("content_hash", hash(decisionRow));
+
+        ObjectNode summary = objectMapper.createObjectNode();
+        summary.put("calculation_version", UNIVERSE_VERSION);
+        summary.put("configuration_hash", configurationHash);
+        summary.put("sector", firstText(
+            candidate.fundamentals().path("summaryProfile").path("sector").asText(null),
+            candidate.instrument().path("sector").asText(null)
+        ));
+        summary.set("indicators", objectMapper.valueToTree(candidate.features()));
+        summary.set("input_hashes", inputHashes);
+        summary.put("score", evaluation.technicalScore());
+        summary.put("verdict", evaluation.signal());
+        summary.put("horizon", candidate.classification().investmentTag());
+        summary.put("stage2_passed", evaluation.passed());
+        putDecimal(summary, "last_price_decimal", candidate.quoteValues().get("last_price"));
+        putDecimal(summary, "change_pct_decimal", candidate.changePct());
+        putDecimal(summary, "volume_decimal", candidate.quoteValues().get("volume"));
+        putDecimal(summary, "spread_pct_decimal", candidate.spreadPct());
+        putDecimal(summary, "turnover_20d_decimal", candidate.turnover20d());
+        putDecimal(summary, "adx_14", candidate.features().get("adx_14"));
+        putDecimal(summary, "choppiness_14", candidate.features().get("choppiness_14"));
+        putDecimal(summary, "piotroski_f", candidate.classification().piotroskiF());
+        putDecimal(summary, "altman_z", candidate.classification().altmanZ());
+        putDecimal(summary, "promoter_pledge_pct_decimal",
+            candidate.classification().promoterPledgePct());
+        summary.put("positive_checks", evaluation.positiveChecks());
+        putDecimal(summary, "return_1d_pct_decimal", candidate.return1d());
+        putDecimal(summary, "return_1m_pct_decimal", candidate.return1m());
+        putDecimal(summary, "return_3m_pct_decimal", candidate.return3m());
+        summary.put("is_fno", isFno(candidate.instrument()));
+        summary.put("is_locked", candidate.locked());
+        summary.put("source_updated_at", text(candidate.input(), "quote_timestamp"));
+        summary.put("content_hash", hash(summary));
+        summary.put("calculated_at", clock.instant().toString());
+
+        ObjectNode result = objectMapper.createObjectNode();
+        result.put("instrument_key", instrumentKey);
+        result.put("ticker", ticker);
+        result.put("exchange", exchange);
+        result.put("mic", mic);
+        result.set("decision", decisionRow);
+        result.set("summary", summary);
+        return result;
+    }
+
+    private ObjectNode classificationJson(
+        JevEligibilityPolicy.InvestmentClassification value
+    ) {
+        ObjectNode result = objectMapper.createObjectNode();
+        result.put("pass_short", value.passShort());
+        result.put("pass_long", value.passLong());
+        result.put("investment_tag", value.investmentTag());
+        result.set("failed_short", objectMapper.valueToTree(value.failedShort()));
+        result.set("failed_long", objectMapper.valueToTree(value.failedLong()));
+        result.set("missing_metrics", objectMapper.valueToTree(value.missingMetrics()));
+        result.put("partial_data_warning", value.partialDataWarning());
+        result.put("market_regime_warning", value.marketRegimeWarning());
+        putDecimal(result, "nifty_price", value.niftyPrice());
+        putDecimal(result, "nifty_dma_200", value.niftyDma200());
+        result.put("is_lender", value.lender());
+        result.put("short_checks_passed", value.shortChecksPassed());
+        result.put("short_checks_available", value.shortChecksAvailable());
+        result.put("long_checks_passed", value.longChecksPassed());
+        result.put("long_checks_available", value.longChecksAvailable());
+        putDecimal(result, "piotroski_f", value.piotroskiF());
+        putDecimal(result, "altman_z", value.altmanZ());
+        putDecimal(result, "promoter_pledge_pct", value.promoterPledgePct());
+        return result;
+    }
+
+    private String requireFresh(
+        String sourceName,
+        String source,
+        MarketDataPipelineDataset dataset,
+        Duration maximumAge
+    ) {
+        JsonNode checkpoint = pipelineStore.loadCheckpoint(source, dataset);
+        if (checkpoint == null || checkpoint.path("running").asBoolean()) {
+            throw new IllegalStateException(
+                "Equity publication is blocked: " + sourceName + " has no completed sync."
+            );
+        }
+        try {
+            Instant completed = Instant.parse(checkpoint.path("completed_at").asText());
+            Duration age = Duration.between(completed, clock.instant());
+            if (age.isNegative() || age.compareTo(maximumAge) > 0) {
+                throw new IllegalStateException(
+                    "Equity publication is blocked: " + sourceName + " data is stale."
+                );
+            }
+            return checkpoint.path("completed_at").asText();
+        } catch (RuntimeException failure) {
+            if (failure instanceof IllegalStateException stateFailure) {
+                throw stateFailure;
+            }
+            throw new IllegalStateException(
+                "Equity publication is blocked: " + sourceName + " checkpoint is invalid.",
+                failure
+            );
+        }
+    }
+
+    private void requireUnchanged(
+        String sourceName,
+        String source,
+        MarketDataPipelineDataset dataset,
+        Duration maximumAge,
+        String expectedVersion
+    ) {
+        String currentVersion = requireFresh(sourceName, source, dataset, maximumAge);
+        if (!expectedVersion.equals(currentVersion)) {
+            throw new IllegalStateException(
+                "Equity publication is blocked: " + sourceName
+                    + " changed during snapshot calculation."
+            );
+        }
+    }
+
+    private JsonNode parseJson(JsonNode row, String field, boolean object) {
+        String raw = text(row, field);
+        if (raw == null || raw.isBlank()) {
+            return object ? objectMapper.createObjectNode() : objectMapper.createArrayNode();
+        }
+        try {
+            JsonNode parsed = objectMapper.readTree(raw);
+            return parsed == null ? objectMapper.createObjectNode() : parsed;
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException("Source data contains invalid JSON: " + field, exception);
+        }
+    }
+
+    private JsonNode parseFreshJson(JsonNode row, String field, String expiresAtField) {
+        String expiresAt = text(row, expiresAtField);
+        if (expiresAt != null) {
+            try {
+                if (!Instant.parse(expiresAt).isAfter(clock.instant())) {
+                    return objectMapper.createObjectNode();
+                }
+            } catch (RuntimeException failure) {
+                throw new IllegalStateException(
+                    "Stored enrichment expiry is invalid: " + expiresAtField,
+                    failure
+                );
+            }
+        }
+        return parseJson(row, field, true);
+    }
+
+    private Map<String, Object> normalizedQuote(JsonNode quote) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        Double price = number(quote.path("last_price"));
+        Double volume = number(quote.path("volume"));
+        JsonNode ohlc = quote.path("ohlc");
+        putNullable(result, "last_price", price);
+        putNullable(result, "volume", volume);
+        putNullable(result, "open", number(ohlc.path("open")));
+        putNullable(result, "high", number(ohlc.path("high")));
+        putNullable(result, "low", number(ohlc.path("low")));
+        putNullable(result, "close", number(ohlc.path("close")));
+        putNullable(result, "vwap", first(
+            number(quote.path("vwap")),
+            number(quote.path("average_price"))
+        ));
+        putNullable(result, "timestamp", quote.path("timestamp").asText(null));
+        Double spread = spreadPct(quote);
+        putNullable(result, "bid_ask_spread_pct", spread);
+        putNullable(result, "change_pct", changePercent(quote, result));
+        result.put("is_circuit_locked", isLocked(quote, price));
+        return result;
+    }
+
+    private Double spreadPct(JsonNode quote) {
+        JsonNode depth = quote.path("depth");
+        Double bid = firstPrice(depth.path("buy"));
+        Double ask = firstPrice(depth.path("sell"));
+        if (bid == null || ask == null || bid <= 0 || ask < bid) {
+            return null;
+        }
+        return BigDecimal.valueOf(ask - bid)
+            .multiply(BigDecimal.valueOf(100))
+            .divide(BigDecimal.valueOf(bid), 8, RoundingMode.HALF_EVEN)
+            .doubleValue();
+    }
+
+    private Double firstPrice(JsonNode levels) {
+        return levels.isArray() && !levels.isEmpty()
+            ? number(levels.get(0).path("price"))
+            : null;
+    }
+
+    private Double changePercent(JsonNode quote, Map<String, Object> normalized) {
+        for (String field : List.of("change_pct", "change_percent", "net_change_pct")) {
+            Double value = number(quote.path(field));
+            if (value != null) {
+                return value;
+            }
+        }
+        Double last = number(normalized.get("last_price"));
+        Double close = number(normalized.get("close"));
+        return last != null && close != null && close > 0
+            ? (last - close) / close * 100
+            : null;
+    }
+
+    private boolean isLocked(JsonNode quote, Double price) {
+        if (quote.path("is_circuit_locked").isBoolean()) {
+            return quote.path("is_circuit_locked").asBoolean();
+        }
+        Double lower = number(quote.path("lower_circuit_limit"));
+        Double upper = number(quote.path("upper_circuit_limit"));
+        return price != null && (lower != null && lower > 0 && price <= lower
+            || upper != null && upper > 0 && price >= upper);
+    }
+
+    private List<Double> validCloses(JsonNode history) {
+        List<Double> closes = new ArrayList<>();
+        if (history == null || !history.isArray()) {
+            return closes;
+        }
+        for (JsonNode candle : history) {
+            Double open = number(candle.path("open"));
+            Double high = number(candle.path("high"));
+            Double low = number(candle.path("low"));
+            Double close = number(candle.path("close"));
+            Double volume = number(candle.path("volume"));
+            if (open != null && high != null && low != null && close != null
+                && open > 0 && high > 0 && low > 0 && close > 0
+                && high >= Math.max(open, Math.max(low, close))
+                && low <= Math.min(open, Math.min(high, close))
+                && (volume == null || volume >= 0)) {
+                closes.add(close);
+            }
+        }
+        return closes;
+    }
+
+    private Double historicalReturn(
+        List<Double> closes,
+        Map<String, Object> quote,
+        int barsBack,
+        boolean useLivePrice
+    ) {
+        int closeIndex = closes.size() - 1 - barsBack;
+        if (closeIndex < 0) {
+            return null;
+        }
+        Double base = closes.get(closeIndex);
+        Double current = useLivePrice ? number(quote.get("last_price")) : null;
+        if (current == null) {
+            current = closes.get(closes.size() - 1);
+        }
+        return base > 0 ? (current - base) / base * 100 : null;
+    }
+
+    private Double averageTurnover20(List<Double> closes, JsonNode history) {
+        if (history == null || !history.isArray() || closes.size() < 20) {
+            return null;
+        }
+        List<Double> turnovers = new ArrayList<>();
+        for (JsonNode candle : history) {
+            Double close = number(candle.path("close"));
+            Double volume = number(candle.path("volume"));
+            if (close != null && close > 0 && volume != null && volume >= 0) {
+                turnovers.add(close * volume);
+            }
+        }
+        if (turnovers.size() < 20) {
+            return null;
+        }
+        return turnovers.subList(turnovers.size() - 20, turnovers.size()).stream()
+            .mapToDouble(Double::doubleValue)
+            .average()
+            .orElse(Double.NaN);
+    }
+
+    private boolean isFno(JsonNode instrument) {
+        JsonNode value = instrument.path("is_fno");
+        return value.isBoolean() ? value.asBoolean() : value.asInt(0) == 1;
+    }
+
+    private Map<String, Object> toMap(JsonNode node) {
+        if (node == null || !node.isObject()) {
+            return Map.of();
+        }
+        return objectMapper.convertValue(node, new TypeReference<>() { });
+    }
+
+    private void putNullable(Map<String, Object> target, String key, Object value) {
+        target.put(key, value);
+    }
+
+    private void putNullable(ObjectNode target, String key, Double value) {
+        if (value == null || !Double.isFinite(value)) {
+            target.putNull(key);
+        } else {
+            target.put(key, value);
+        }
+    }
+
+    private void putDecimal(ObjectNode target, String key, Object value) {
+        Double numeric = number(value);
+        if (numeric == null) {
+            target.putNull(key);
+        } else {
+            target.put(key, BigDecimal.valueOf(numeric).stripTrailingZeros().toPlainString());
+        }
+    }
+
+    private Double number(Object value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            double parsed = value instanceof Number number
+                ? number.doubleValue()
+                : Double.parseDouble(String.valueOf(value));
+            return Double.isFinite(parsed) ? parsed : null;
+        } catch (NumberFormatException exception) {
+            return null;
+        }
+    }
+
+    private Double number(JsonNode value) {
+        return value == null || value.isMissingNode() || value.isNull()
+            ? null
+            : number(value.isNumber() ? value.doubleValue() : value.asText());
+    }
+
+    private Double first(Double left, Double right) {
+        return left == null ? right : left;
+    }
+
+    private void putNullable(Map<String, Object> target, String key, Double value) {
+        target.put(key, value);
+    }
+
+    private String firstText(String first, String second) {
+        return first == null || first.isBlank() ? second : first;
+    }
+
+    private String text(JsonNode node, String field) {
+        JsonNode value = node.path(field);
+        return value.isMissingNode() || value.isNull() ? null : value.asText();
+    }
+
+    private String hash(JsonNode node) {
+        return hashText(canonical(node));
+    }
+
+    private String canonical(JsonNode node) {
+        if (node == null || node.isNull() || node.isMissingNode()) {
+            return "null";
+        }
+        if (node.isObject()) {
+            TreeMap<String, JsonNode> sorted = new TreeMap<>();
+            node.fields().forEachRemaining(field -> sorted.put(field.getKey(), field.getValue()));
+            StringBuilder result = new StringBuilder("{");
+            sorted.forEach((key, value) -> {
+                if (result.length() > 1) {
+                    result.append(',');
+                }
+                try {
+                    result.append(objectMapper.writeValueAsString(key))
+                        .append(':').append(canonical(value));
+                } catch (JsonProcessingException exception) {
+                    throw new IllegalStateException("Could not canonicalize publication JSON.", exception);
+                }
+            });
+            return result.append('}').toString();
+        }
+        if (node.isArray()) {
+            StringBuilder result = new StringBuilder("[");
+            for (JsonNode item : node) {
+                if (result.length() > 1) {
+                    result.append(',');
+                }
+                result.append(canonical(item));
+            }
+            return result.append(']').toString();
+        }
+        return node.toString();
+    }
+
+    private String hashText(String value) {
+        return HexFormat.of().formatHex(sha256Digest().digest(value.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private MessageDigest sha256Digest() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("SHA-256 is not available.", exception);
+        }
+    }
+}

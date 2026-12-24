@@ -61,7 +61,6 @@ const row = (item: (typeof listings)[number], recommendation: string) => ({
   macro: {},
   macroFetchedAt: null,
 });
-
 test('Explore loads only the selected source universe and keeps table scrolling inside its panel', async ({
   page,
 }, testInfo) => {
@@ -150,7 +149,7 @@ test('Explore loads only the selected source universe and keeps table scrolling 
     'Pick individual stocks',
   ]);
   await universe.selectOption('portfolio');
-  await expect(page.getByRole('heading', { name: 'No matching portfolio equities' })).toBeVisible();
+  await expect(page.getByText('Connect a broker to view your portfolio.')).toBeVisible();
   expect(rowsRequests).toEqual([]);
 
   await universe.selectOption('nse');

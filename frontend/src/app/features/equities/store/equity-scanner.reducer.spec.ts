@@ -2,6 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { equityScannerReducer, initialEquityScannerState } from './equity-scanner.reducer';
 import {
   clearPublishedRows,
+  loadEquityReadSourceSuccess,
+  loadInvestiqDetails,
+  loadInvestiqDetailsSuccess,
+  loadInvestiqSummaries,
+  loadInvestiqSummariesFailure,
+  loadInvestiqSummariesSuccess,
+  loadPublishedCatalog,
+  loadPublishedCatalogFailure,
+  loadPublishedCatalogSuccess,
   loadPublishedRows,
   loadPublishedRowsSuccess,
   publishedSnapshotFailure,
@@ -17,6 +26,7 @@ import {
   JevEligibilitySettings,
   PublishedEquityScannerRow,
 } from '../model/equity-scanner.models';
+import { selectSnapshotError, selectSnapshotLoading } from './equity-scanner.selectors';
 
 const thesisResult = (symbol: string, confidence: number): EquityThesisBatchResult => ({
   instrumentKey: `NSE_EQ|${symbol}`,
@@ -178,6 +188,128 @@ describe('equityScannerReducer', () => {
     expect(cleared.publishedRowsStatus).toBeNull();
     expect(cleared.publishedRowsBatchId).toBeNull();
     expect(cleared.snapshotLoading).toBe(false);
+  });
+
+  it('stores the active read source and replaces legacy rows with one server page', () => {
+    const investiq = equityScannerReducer(
+      initialEquityScannerState,
+      loadEquityReadSourceSuccess({ source: 'investiq' }),
+    );
+    const query = {
+      universe: 'nse' as const,
+      page: 2,
+      size: 10,
+      sort: 'signal',
+      direction: 'desc' as const,
+      filters: { quickFilter: 'passed' as const, columns: {} },
+    };
+    const loading = equityScannerReducer(investiq, loadInvestiqSummaries({ query }));
+    const row = publishedRow('PAGE_TWO');
+    const loaded = equityScannerReducer(
+      loading,
+      loadInvestiqSummariesSuccess({
+        response: {
+          status: 'AVAILABLE',
+          universe: 'nse',
+          publicationId: 'pub-1',
+          publishedAt: '2026-12-24T00:00:00Z',
+          dataFreshnessAt: '2026-12-24T00:00:00Z',
+          total: 26,
+          page: 2,
+          size: 10,
+          cacheStatus: 'MISS',
+          rows: [row],
+        },
+      }),
+    );
+
+    expect(loaded.readSource).toBe('investiq');
+    expect(loaded.publishedRows).toEqual([row]);
+    expect(loaded.investiqSummary?.total).toBe(26);
+    expect(loaded.snapshotLoading).toBe(false);
+  });
+
+  it('keeps catalog and summary loading and errors independent during refresh', () => {
+    const query = {
+      universe: 'all' as const,
+      page: 2,
+      size: 25,
+      sort: 'signal',
+      direction: 'desc' as const,
+      filters: { quickFilter: 'all' as const, columns: {} },
+    };
+    const bothLoading = equityScannerReducer(
+      equityScannerReducer(initialEquityScannerState, loadPublishedCatalog()),
+      loadInvestiqSummaries({ query }),
+    );
+    const catalogLoaded = equityScannerReducer(
+      bothLoading,
+      loadPublishedCatalogSuccess({
+        catalog: {
+          status: 'AVAILABLE',
+          batchId: 'snapshot-1',
+          publishedAt: '2026-12-24T00:00:00Z',
+          totalSymbols: 1,
+          stats: {},
+          listings: [],
+          message: null,
+        },
+      }),
+    );
+
+    expect(selectSnapshotLoading.projector(catalogLoaded)).toBe(true);
+    const summaryFailed = equityScannerReducer(
+      catalogLoaded,
+      loadInvestiqSummariesFailure({ message: 'Summary refresh failed.' }),
+    );
+    expect(selectSnapshotLoading.projector(summaryFailed)).toBe(false);
+    expect(selectSnapshotError.projector(summaryFailed)).toBe('Summary refresh failed.');
+
+    const catalogFailed = equityScannerReducer(
+      initialEquityScannerState,
+      loadPublishedCatalogFailure({ message: 'Catalog refresh failed.' }),
+    );
+    const summaryLoaded = equityScannerReducer(
+      equityScannerReducer(catalogFailed, loadInvestiqSummaries({ query })),
+      loadInvestiqSummariesSuccess({
+        response: {
+          status: 'AVAILABLE',
+          universe: 'all',
+          publicationId: 'pub-1',
+          publishedAt: '2026-12-24T00:00:00Z',
+          dataFreshnessAt: '2026-12-24T00:00:00Z',
+          total: 0,
+          page: 2,
+          size: 25,
+          cacheStatus: 'MISS',
+          rows: [],
+        },
+      }),
+    );
+    expect(selectSnapshotError.projector(summaryLoaded)).toBe('Catalog refresh failed.');
+  });
+
+  it('scopes detail cache entries by active publication version', () => {
+    const row = publishedRow('DETAIL');
+    const loading = equityScannerReducer(
+      initialEquityScannerState,
+      loadInvestiqDetails({ instrumentKey: row.instrumentKey, publicationId: 'pub-1' }),
+    );
+    const loaded = equityScannerReducer(
+      loading,
+      loadInvestiqDetailsSuccess({
+        response: {
+          publicationId: 'pub-1',
+          dataFreshnessAt: '2026-12-24T00:00:00Z',
+          cacheStatus: 'MISS',
+          row,
+          sourceRecords: {},
+        },
+      }),
+    );
+
+    expect(loaded.investiqDetails[`pub-1:${row.instrumentKey}`]?.row).toEqual(row);
+    expect(loaded.investiqDetails[`pub-2:${row.instrumentKey}`]).toBeUndefined();
   });
 
   it('completes loading and exposes the provider failure message', () => {

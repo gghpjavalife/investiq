@@ -2,6 +2,18 @@ server:
   address: 127.0.0.1
 
 investiq:
+  equities:
+    read-source: investiq
+  market-data:
+    publication:
+      universe-key: ALL_NSE_BSE
+  migration:
+    enabled: false
+  scheduling:
+    enabled: false
+  research:
+    turso:
+      read-only: true
   security:
     mode: local
     oidc-enabled: false
@@ -9,6 +21,8 @@ investiq:
       - http://localhost:4200
       - http://127.0.0.1:4200
   brokers:
+    read-only:
+      enabled: false
     vault:
       enabled: true
       database-path: ${INVESTIQ_BROKER_VAULT_DATABASE_PATH:${user.home}/.investiq/broker-vault.sqlite3}

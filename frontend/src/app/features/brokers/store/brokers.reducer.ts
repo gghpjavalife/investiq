@@ -27,6 +27,11 @@ export const initialBrokersState: BrokersState = {
 export const brokersReducer = createReducer(
   initialBrokersState,
   on(actions.loadBrokers, state => ({ ...state, loading: true, error: null })),
+  on(actions.loadBrokersForSnapshotRestore, state => ({
+    ...state,
+    loading: true,
+    error: null
+  })),
   on(actions.loadBrokersSuccess, (state, { brokers }) => ({
     ...state,
     brokers,

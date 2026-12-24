@@ -72,7 +72,7 @@ class ExpandableHostComponent implements OnInit {
 
   readonly rows: readonly TestRow[] = [{ id: 'alpha', name: 'Alpha', score: 2, action: 'BUY' }];
   readonly columns: readonly GghpDataTableColumn<TestRow>[] = [
-    { key: 'name', label: 'Name', value: (row) => row.name },
+    { key: 'symbol', label: 'TICKER', value: (row) => row.name },
   ];
   readonly rowIdentity = (row: TestRow): string => row.id;
   readonly selectionConfig = {
@@ -138,7 +138,7 @@ describe('GghpDataTableComponent', () => {
     },
   ];
 
-  async function createTable() {
+  async function createTable(columnPreferenceKey?: string) {
     await TestBed.configureTestingModule({
       imports: [GghpDataTableComponent],
     }).compileComponents();
@@ -149,6 +149,9 @@ describe('GghpDataTableComponent', () => {
     fixture.componentRef.setInput('defaultSort', { key: 'score', direction: 'asc' });
     fixture.componentRef.setInput('pageSizeOptions', [2, 3]);
     fixture.componentRef.setInput('initialPageSize', 2);
+    if (columnPreferenceKey) {
+      fixture.componentRef.setInput('columnPreferenceKey', columnPreferenceKey);
+    }
     fixture.detectChanges();
     return fixture;
   }
@@ -283,16 +286,19 @@ describe('GghpDataTableComponent', () => {
     fixture.destroy();
   });
 
-  it('applies text, numeric, and select filters through the filter popover', async () => {
+  it('applies text, numeric, and select filters through inline editors', async () => {
     const fixture = await createTable();
     const nativeElement = fixture.nativeElement as HTMLElement;
 
-    (nativeElement.querySelector('[aria-label="Filter Name"]') as HTMLButtonElement).click();
+    const nameTrigger = nativeElement.querySelector(
+      '[aria-label="Filter Name"]',
+    ) as HTMLButtonElement;
+    nameTrigger.click();
     fixture.detectChanges();
-    expect(nativeElement.querySelector('.column-filter-popover')).not.toBeNull();
     const nameFilter = nativeElement.querySelector(
       'input[aria-label="Filter Name"]',
     ) as HTMLInputElement;
+    expect(nameFilter.closest('th')).toBe(nameTrigger.closest('th'));
     nameFilter.value = 'alpha';
     nameFilter.dispatchEvent(new Event('input'));
     fixture.detectChanges();
@@ -325,8 +331,6 @@ describe('GghpDataTableComponent', () => {
 
     actionFilter.value = '';
     actionFilter.dispatchEvent(new Event('change', { bubbles: true }));
-    (nativeElement.querySelector('[aria-label="Filter Score"]') as HTMLButtonElement).click();
-    fixture.detectChanges();
     minimumScore = nativeElement.querySelector('[aria-label="Minimum Score"]') as HTMLInputElement;
     minimumScore.value = '';
     minimumScore.dispatchEvent(new Event('input', { bubbles: true }));
@@ -423,7 +427,7 @@ describe('GghpDataTableComponent', () => {
     expect(nativeElement.querySelectorAll('.column-filter-trigger')).toHaveLength(7);
     expect(nativeElement.querySelectorAll('[aria-label="Clear filters"]')).toHaveLength(1);
     expect(nativeElement.querySelector('.clear-column-filter')).toBeNull();
-    expect(nativeElement.querySelector('.column-filter-popover')).toBeNull();
+    expect(nativeElement.querySelector('.column-filter')).toBeNull();
     expect(nativeElement.querySelector('[aria-label="Sort by Status"]')).toBeNull();
     expect(nativeElement.querySelector('[aria-label="Sort by Score"]')).not.toBeNull();
     expect(
@@ -438,7 +442,9 @@ describe('GghpDataTableComponent', () => {
       'input[aria-label="Filter TICKER"]',
     ) as HTMLInputElement;
     expect(nameFilter.type).toBe('text');
-    expect(nativeElement.querySelector('.filter-popover-close')).toBeNull();
+    expect(nameFilter.closest('th')).toBe(
+      nativeElement.querySelector('[aria-label="Filter TICKER"]')?.closest('th'),
+    );
     nameFilter.value = 'gam';
     nameFilter.dispatchEvent(new Event('input', { bubbles: true }));
     fixture.detectChanges();
@@ -460,12 +466,7 @@ describe('GghpDataTableComponent', () => {
     actionFilter.value = 'WATCH';
     actionFilter.dispatchEvent(new Event('change', { bubbles: true }));
     fixture.detectChanges();
-    expect(nativeElement.querySelectorAll('.column-filter-popover')).toHaveLength(1);
-    expect(
-      Array.from(nativeElement.querySelectorAll('.column-filter-popover button')).some((button) =>
-        button.textContent?.includes('Clear'),
-      ),
-    ).toBe(false);
+    expect(nativeElement.querySelectorAll('.column-filter')).toHaveLength(2);
     expect(nativeElement.querySelector('tbody')?.textContent).toContain('Beta');
     expect(nativeElement.querySelector('tbody')?.textContent).not.toContain('Gamma');
 
@@ -473,6 +474,7 @@ describe('GghpDataTableComponent', () => {
     actionFilter.dispatchEvent(new Event('change', { bubbles: true }));
     (nativeElement.querySelector('[aria-label="Filter Score"]') as HTMLButtonElement).click();
     fixture.detectChanges();
+    expect(nativeElement.querySelectorAll('.column-filter')).toHaveLength(3);
     const minimumScore = nativeElement.querySelector(
       '[aria-label="Minimum Score"]',
     ) as HTMLInputElement;
@@ -485,31 +487,25 @@ describe('GghpDataTableComponent', () => {
     fixture.destroy();
   });
 
-  it('keeps the popover below its trigger and within the viewport', async () => {
+  it('keeps simultaneously expanded editors inside their filter cells', async () => {
     const fixture = await createTable();
-    const trigger = fixture.nativeElement.querySelector(
+    const nativeElement = fixture.nativeElement as HTMLElement;
+    const nameTrigger = nativeElement.querySelector(
       '[aria-label="Filter Name"]',
     ) as HTMLButtonElement;
-    const triggerRect = {
-      left: window.innerWidth - 40,
-      top: window.innerHeight - 70,
-      right: window.innerWidth,
-      bottom: window.innerHeight - 38,
-      width: 40,
-      height: 32,
-      x: window.innerWidth - 40,
-      y: window.innerHeight - 70,
-      toJSON: () => ({}),
-    } as DOMRect;
-    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(triggerRect);
-
-    trigger.click();
+    const actionTrigger = nativeElement.querySelector(
+      '[aria-label="Filter Action"]',
+    ) as HTMLButtonElement;
+    nameTrigger.click();
+    actionTrigger.click();
     fixture.detectChanges();
 
-    const position = fixture.componentInstance.filterPopoverPosition();
-    expect(position.top).toBe(triggerRect.bottom + 4);
-    expect(position.maxHeight).toBe(window.innerHeight - position.top - 8);
-    expect(position.left + 320).toBeLessThanOrEqual(window.innerWidth - 8);
+    expect(nameTrigger.getAttribute('aria-expanded')).toBe('true');
+    expect(actionTrigger.getAttribute('aria-expanded')).toBe('true');
+    expect(nameTrigger.closest('th')?.querySelector('.column-filter')).not.toBeNull();
+    expect(actionTrigger.closest('th')?.querySelector('.column-filter')).not.toBeNull();
+    expect(nativeElement.querySelectorAll('.column-filter')).toHaveLength(2);
+    expect(nativeElement.querySelector('.column-filter-popover')).toBeNull();
     fixture.destroy();
   });
 
@@ -562,7 +558,14 @@ describe('GghpDataTableComponent', () => {
     expect(fixture.componentInstance.page()).toBe(1);
     expect(fixture.componentInstance.filteredRows()).toHaveLength(3);
     expect(nativeElement.querySelector('tbody')?.textContent).toContain('Alpha');
-    expect(nativeElement.querySelectorAll('.column-filter-popover')).toHaveLength(0);
+    expect(nativeElement.querySelectorAll('.column-filter')).toHaveLength(3);
+    expect(
+      (nativeElement.querySelector('input[aria-label="Filter Name"]') as HTMLInputElement).value,
+    ).toBe('');
+    expect(
+      (nativeElement.querySelector('select[aria-label="Filter Action"]') as HTMLSelectElement)
+        .value,
+    ).toBe('');
     fixture.destroy();
   });
 
@@ -641,8 +644,10 @@ describe('GghpDataTableComponent', () => {
     fixture.destroy();
   });
 
-  it('stages optional columns in the searchable chooser until applied', async () => {
-    const fixture = await createTable();
+  it('shows and hides optional columns immediately and restores saved visibility', async () => {
+    const preferenceKey = 'gghp-data-table-test-columns';
+    localStorage.removeItem(preferenceKey);
+    const fixture = await createTable(preferenceKey);
     const nativeElement = fixture.nativeElement as HTMLElement;
 
     expect(nativeElement.querySelector('th')?.textContent).not.toContain('Identifier');
@@ -655,23 +660,66 @@ describe('GghpDataTableComponent', () => {
     expect(
       nativeElement.querySelector('[role="dialog"][aria-label="Choose columns"]'),
     ).not.toBeNull();
+    expect(nativeElement.textContent).not.toContain('Advanced filters');
+    expect(nativeElement.textContent).toContain('Reset columns');
+    expect(nativeElement.textContent).not.toContain('Done');
 
     const search = nativeElement.querySelector('[aria-label="Search fields"]') as HTMLInputElement;
     search.value = 'identifier';
     search.dispatchEvent(new Event('input'));
     fixture.detectChanges();
-    const checkbox = nativeElement.querySelector('.column-options input') as HTMLInputElement;
-    checkbox.click();
-    fixture.detectChanges();
-    expect(nativeElement.querySelector('th')?.textContent).not.toContain('Identifier');
-
-    (
-      Array.from(nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>).find(
-        (button) => button.textContent?.includes('Apply selected columns'),
-      ) as HTMLButtonElement
-    ).click();
+    (nativeElement.querySelector('.column-options input') as HTMLInputElement).click();
     fixture.detectChanges();
     expect(nativeElement.querySelector('thead')?.textContent).toContain('Identifier');
+    expect(localStorage.getItem(preferenceKey)).toContain('id');
+
+    (nativeElement.querySelector('.column-options label') as HTMLLabelElement).click();
+    fixture.detectChanges();
+    expect(nativeElement.querySelector('thead')?.textContent).not.toContain('Identifier');
+    (nativeElement.querySelector('.column-options input') as HTMLInputElement).click();
+    fixture.detectChanges();
+    fixture.destroy();
+
+    TestBed.resetTestingModule();
+    const restoredFixture = await createTable(preferenceKey);
+    expect(restoredFixture.nativeElement.querySelector('thead')?.textContent).toContain(
+      'Identifier',
+    );
+    restoredFixture.destroy();
+    localStorage.removeItem(preferenceKey);
+  });
+
+  it('closes the column chooser on outside click and Escape', async () => {
+    const fixture = await createTable();
+    const nativeElement = fixture.nativeElement as HTMLElement;
+    const toggle = nativeElement.querySelector(
+      'button[aria-controls^="gghp-data-table-columns"]',
+    ) as HTMLButtonElement;
+
+    toggle.click();
+    fixture.detectChanges();
+    expect(nativeElement.querySelector('.column-chooser')).not.toBeNull();
+    expect(getComputedStyle(nativeElement.querySelector('.column-chooser')!).overflowY)
+      .toBe('auto');
+    expect(Number.parseFloat(
+      getComputedStyle(nativeElement.querySelector('.column-chooser')!).maxHeight,
+    )).toBeLessThanOrEqual(520);
+
+    toggle.click();
+    fixture.detectChanges();
+    expect(nativeElement.querySelector('.column-chooser')).toBeNull();
+
+    toggle.click();
+    fixture.detectChanges();
+    document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    fixture.detectChanges();
+    expect(nativeElement.querySelector('.column-chooser')).toBeNull();
+
+    toggle.click();
+    fixture.detectChanges();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    fixture.detectChanges();
+    expect(nativeElement.querySelector('.column-chooser')).toBeNull();
     fixture.destroy();
   });
 
@@ -706,14 +754,10 @@ describe('GghpDataTableComponent', () => {
     search.value = 'identifier';
     search.dispatchEvent(new Event('input', { bubbles: true }));
     fixture.detectChanges();
-    (
-      Array.from(nativeElement.querySelectorAll('button')).find((button) =>
-        button.textContent?.includes('Apply selected columns'),
-      ) as HTMLButtonElement
-    ).click();
+    (nativeElement.querySelector('.column-options input') as HTMLInputElement).click();
     fixture.detectChanges();
 
-    expect(nativeElement.querySelectorAll('thead th[scope="col"]')).toHaveLength(4);
+    expect(nativeElement.querySelectorAll('thead th[scope="col"]')).toHaveLength(5);
     expect(nativeElement.querySelector('tbody')?.textContent).toContain('Alpha');
     expect(nativeElement.querySelector('tbody')?.textContent).not.toContain('Beta');
     expect(
@@ -755,6 +799,12 @@ describe('GghpDataTableComponent', () => {
     ]);
     expect(utilityColumns[0].classList.contains('expansion-column')).toBe(true);
     expect(utilityColumns[1].classList.contains('selection-column')).toBe(true);
+    const table = nativeElement.querySelector('.holdings-table') as HTMLTableElement;
+    expect(table.style.getPropertyValue('--expansion-sticky-offset')).toBe('2.5rem');
+    expect(table.style.getPropertyValue('--selection-sticky-offset')).toBe('2.5rem');
+    expect(nativeElement.querySelector('thead .ticker-cell')).not.toBeNull();
+    expect(nativeElement.querySelector('.column-filter-row .ticker-cell')).not.toBeNull();
+    expect(row.querySelector('.ticker-cell')).not.toBeNull();
     expect(row.getAttribute('data-expanded')).toBeNull();
     (row.querySelector('input[type="checkbox"]') as HTMLInputElement).click();
     fixture.detectChanges();
@@ -832,6 +882,30 @@ describe('GghpDataTableComponent', () => {
     expect(nativeElement.querySelector('.column-filter-row')).toBeNull();
     expect(nativeElement.querySelector('.pagination')).toBeNull();
     expect(nativeElement.textContent).toContain('Alpha');
+    fixture.destroy();
+  });
+
+  it('emits server-side pagination state without slicing the loaded page', async () => {
+    const fixture = await createTable();
+    const querySpy = vi.fn();
+    fixture.componentRef.setInput('serverMode', true);
+    fixture.componentRef.setInput('totalRows', 31);
+    fixture.componentInstance.serverQueryChange.subscribe(querySpy);
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.pageRows()).toHaveLength(3);
+    expect(fixture.componentInstance.pageCount()).toBe(16);
+    expect(querySpy).toHaveBeenLastCalledWith({
+      page: 1,
+      size: 2,
+      sort: 'score',
+      direction: 'asc',
+      filters: {},
+    });
+
+    fixture.componentInstance.nextPage();
+    fixture.detectChanges();
+    expect(querySpy).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2 }));
     fixture.destroy();
   });
 

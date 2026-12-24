@@ -1,0 +1,551 @@
+package com.investiq.marketdata.persistence;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.investiq.marketdata.service.MarketDataInstrument;
+import com.investiq.marketdata.service.MarketDataCache;
+import com.investiq.marketdata.service.MarketDataCache.Kind;
+import com.investiq.marketdata.service.MarketDataPipelineDataset;
+import com.investiq.marketdata.service.MarketDataPipelineRecord;
+import com.investiq.marketdata.service.MarketDataPipelineStore;
+import com.investiq.portfolio.repository.HttpTursoResearchRepository;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
+import java.time.Clock;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Repository;
+
+@Repository
+public class TursoMarketDataPipelineStore implements MarketDataPipelineStore {
+    private final HttpTursoResearchRepository turso;
+    private final ObjectMapper objectMapper;
+    private final int batchSize;
+    private final int maxBatchBytes;
+    private final MarketDataCache cache;
+
+    @Autowired
+    public TursoMarketDataPipelineStore(
+        HttpTursoResearchRepository turso,
+        ObjectMapper objectMapper,
+        @Value("${investiq.market-data.write-batch-size:100}") int batchSize,
+        @Value("${investiq.market-data.max-batch-bytes:4194304}") int maxBatchBytes,
+        MarketDataCache cache
+    ) {
+        if (batchSize < 1 || maxBatchBytes < 1 || cache == null) {
+            throw new IllegalArgumentException("Pipeline batch limits must be positive.");
+        }
+        this.turso = turso;
+        this.objectMapper = objectMapper;
+        this.batchSize = batchSize;
+        this.maxBatchBytes = maxBatchBytes;
+        this.cache = cache;
+    }
+
+    public TursoMarketDataPipelineStore(
+        HttpTursoResearchRepository turso,
+        ObjectMapper objectMapper,
+        int batchSize,
+        int maxBatchBytes
+    ) {
+        this(
+            turso,
+            objectMapper,
+            batchSize,
+            maxBatchBytes,
+            new MarketDataCache(Clock.systemUTC(), 256, 16L * 1024 * 1024)
+        );
+    }
+
+    @Override
+    public List<MarketDataInstrument> loadInstrumentsAfter(String cursor, int limit) {
+        if (limit < 1) {
+            throw new IllegalArgumentException("Instrument page size must be positive.");
+        }
+        JsonNode rows = turso.executeScheduledJobStatement(
+            "SELECT instrument_key, ticker, exchange, mic, source_payload_json, "
+                + "provider_ids_json FROM investiq_instruments "
+                + "WHERE is_active = 1 AND instrument_key > ? "
+                + "ORDER BY instrument_key LIMIT ?",
+            List.of(cursor == null ? "" : cursor, limit)
+        );
+        List<MarketDataInstrument> instruments = new ArrayList<>();
+        for (JsonNode row : rows) {
+            instruments.add(new MarketDataInstrument(
+                row.path("instrument_key").asText(),
+                row.path("ticker").asText(),
+                row.path("exchange").asText(),
+                row.path("mic").asText(),
+                row.path("source_payload_json").asText(),
+                row.path("provider_ids_json").asText()
+            ));
+        }
+        return List.copyOf(instruments);
+    }
+
+    @Override
+    public JsonNode loadCheckpoint(
+        String source,
+        MarketDataPipelineDataset dataset
+    ) {
+        JsonNode rows = turso.executeScheduledJobStatement(
+            "SELECT checkpoint_json FROM investiq_source_sync_state "
+                + "WHERE source = ? AND dataset = ? LIMIT 1",
+            List.of(source, dataset.name())
+        );
+        if (!rows.isArray() || rows.isEmpty()
+            || rows.get(0).path("checkpoint_json").isNull()) {
+            return null;
+        }
+        try {
+            return objectMapper.readTree(rows.get(0).path("checkpoint_json").asText());
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException(
+                "Stored market-data checkpoint is invalid JSON.",
+                exception
+            );
+        }
+    }
+
+    @Override
+    public Map<String, JsonNode> loadHistories(
+        String source,
+        List<String> instrumentKeys
+    ) {
+        if (instrumentKeys == null || instrumentKeys.isEmpty()) {
+            return Map.of();
+        }
+        String placeholders = String.join(
+            ", ",
+            java.util.Collections.nCopies(instrumentKeys.size(), "?")
+        );
+        List<Object> args = new ArrayList<>(instrumentKeys.size() + 1);
+        args.add(source);
+        args.addAll(instrumentKeys);
+        JsonNode rows = turso.executeScheduledJobStatement(
+            "SELECT instrument_key, candles_json FROM investiq_equity_history "
+                + "WHERE source = ? AND instrument_key IN (" + placeholders + ")",
+            args
+        );
+        Map<String, JsonNode> histories = new java.util.LinkedHashMap<>();
+        for (JsonNode row : rows) {
+            try {
+                histories.put(
+                    row.path("instrument_key").asText(),
+                    objectMapper.readTree(row.path("candles_json").asText())
+                );
+            } catch (JsonProcessingException exception) {
+                throw new IllegalStateException(
+                    "Stored equity history contains invalid JSON.",
+                    exception
+                );
+            }
+        }
+        return Map.copyOf(histories);
+    }
+
+    @Override
+    public int upsert(
+        MarketDataPipelineDataset dataset,
+        String source,
+        List<MarketDataPipelineRecord> records
+    ) {
+        if (records == null || records.isEmpty()) {
+            return 0;
+        }
+        int maxRowsForSqliteParameters = Math.max(1, 900 / columns(dataset).size());
+        int effectiveBatchSize = Math.min(batchSize, maxRowsForSqliteParameters);
+        int changed = 0;
+        List<MarketDataPipelineRecord> batch = new ArrayList<>();
+        int bytes = 0;
+        for (MarketDataPipelineRecord record : records) {
+            int recordBytes = record.payload().toString().getBytes(StandardCharsets.UTF_8).length;
+            if (recordBytes > maxBatchBytes) {
+                throw new IllegalArgumentException(
+                    "A source record exceeds the configured Turso batch byte limit."
+                );
+            }
+            if (!batch.isEmpty()
+                && (batch.size() >= effectiveBatchSize
+                    || bytes + recordBytes > maxBatchBytes)) {
+                changed += writeBatch(dataset, source, batch);
+                batch.clear();
+                bytes = 0;
+            }
+            batch.add(record);
+            bytes += recordBytes;
+        }
+        if (!batch.isEmpty()) {
+            changed += writeBatch(dataset, source, batch);
+        }
+        return changed;
+    }
+
+    @Override
+    public void saveCheckpoint(
+        String source,
+        MarketDataPipelineDataset dataset,
+        String status,
+        JsonNode checkpoint,
+        String sourceVersion,
+        String contentHash
+    ) {
+        String checkpointJson = checkpoint == null ? null : checkpoint.toString();
+        Instant now = Instant.now();
+        turso.executeScheduledJobStatement(
+            "INSERT INTO investiq_source_sync_state "
+                + "(source, dataset, status, checkpoint_json, source_version, "
+                + "last_attempted_at, last_succeeded_at, content_hash, updated_at) "
+                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                + "ON CONFLICT(source, dataset) DO UPDATE SET "
+                + "status = excluded.status, checkpoint_json = excluded.checkpoint_json, "
+                + "source_version = CASE WHEN excluded.status = 'SUCCEEDED' "
+                + "THEN excluded.source_version "
+                + "ELSE investiq_source_sync_state.source_version END, "
+                + "last_attempted_at = excluded.last_attempted_at, "
+                + "last_succeeded_at = CASE WHEN excluded.status = 'SUCCEEDED' "
+                + "THEN excluded.last_succeeded_at "
+                + "ELSE investiq_source_sync_state.last_succeeded_at END, "
+                + "content_hash = excluded.content_hash, updated_at = excluded.updated_at "
+                + "WHERE investiq_source_sync_state.status IS NOT excluded.status "
+                + "OR investiq_source_sync_state.checkpoint_json "
+                + "IS NOT excluded.checkpoint_json "
+                + "OR investiq_source_sync_state.source_version "
+                + "IS NOT excluded.source_version "
+                + "OR investiq_source_sync_state.content_hash "
+                + "IS NOT excluded.content_hash "
+                + "OR excluded.status = 'SUCCEEDED'",
+            args(
+                source,
+                dataset.name(),
+                status,
+                checkpointJson,
+                sourceVersion,
+                timestamp(now),
+                "SUCCEEDED".equals(status) ? timestamp(now) : null,
+                contentHash,
+                timestamp(now)
+            )
+        );
+    }
+
+    private int writeBatch(
+        MarketDataPipelineDataset dataset,
+        String source,
+        List<MarketDataPipelineRecord> records
+    ) {
+        List<String> columns = columns(dataset);
+        String keyColumns = keyColumns(dataset);
+        String updateSet = updateColumns(dataset).stream()
+            .map(column -> column + " = excluded." + column)
+            .reduce((left, right) -> left + ", " + right)
+            .orElseThrow();
+        String rowPlaceholders = "(" + String.join(
+            ", ",
+            java.util.Collections.nCopies(columns.size(), "?")
+        ) + ")";
+        String valuesSql = String.join(
+            ", ",
+            java.util.Collections.nCopies(records.size(), rowPlaceholders)
+        );
+        String sql = "INSERT INTO " + table(dataset) + " (" + String.join(", ", columns)
+            + ") VALUES " + valuesSql + " ON CONFLICT(" + keyColumns + ") DO UPDATE SET "
+            + updateSet + " WHERE " + table(dataset) + ".content_hash "
+            + "IS NOT excluded.content_hash RETURNING 1 AS changed";
+        List<Object> values = new ArrayList<>(records.size() * columns.size());
+        String now = timestamp(Instant.now());
+        for (MarketDataPipelineRecord record : records) {
+            values.addAll(values(dataset, source, record, now));
+        }
+        JsonNode rows = turso.executeScheduledJobStatement(sql, values);
+        int changed = rows.isArray() ? rows.size() : 0;
+        if (changed > 0) {
+            invalidateAfterCommit(dataset, source);
+        }
+        return changed;
+    }
+
+    private void invalidateAfterCommit(
+        MarketDataPipelineDataset dataset,
+        String source
+    ) {
+        switch (dataset) {
+            case INSTRUMENT_CATALOG -> {
+                cache.invalidate(Kind.INSTRUMENTS, source);
+                invalidateDerived();
+            }
+            case EQUITY_QUOTES -> {
+                cache.invalidate(Kind.EQUITY_PRICES, source);
+                invalidateDerived();
+            }
+            case EQUITY_HISTORY -> {
+                cache.invalidate(Kind.EQUITY_HISTORY, source);
+                cache.invalidate(Kind.TECHNICAL_INDICATORS, null);
+                invalidatePublishedInputs();
+            }
+            case EQUITY_FUNDAMENTALS -> {
+                cache.invalidate(Kind.FUNDAMENTALS, source);
+                invalidatePublishedInputs();
+            }
+            case RESEARCH_ENRICHMENT -> {
+                cache.invalidate(Kind.ENRICHMENT, source);
+                invalidatePublishedInputs();
+            }
+            case MACRO_CONTEXT -> {
+                cache.invalidate(Kind.MARKET_CONTEXT, source);
+                invalidateDerived();
+            }
+        }
+    }
+
+    private void invalidateDerived() {
+        cache.invalidate(Kind.TECHNICAL_INDICATORS, null);
+        invalidatePublishedInputs();
+    }
+
+    private void invalidatePublishedInputs() {
+        cache.invalidate(Kind.PUBLICATION_INPUTS, null);
+        cache.invalidate(Kind.EQUITY_SUMMARIES, "INVESTIQ_JAVA");
+    }
+
+    private List<String> columns(MarketDataPipelineDataset dataset) {
+        return switch (dataset) {
+            case INSTRUMENT_CATALOG -> List.of(
+                "instrument_key", "mic", "exchange", "identity_scheme", "ticker",
+                "trading_symbol", "isin", "display_name", "segment", "instrument_type",
+                "is_active", "identity_source", "provider_ids_json", "source_version",
+                "source_payload_json", "content_hash", "source_updated_at", "synced_at"
+            );
+            case EQUITY_QUOTES -> List.of(
+                "instrument_key", "source", "quote_timestamp", "last_price_decimal",
+                "change_pct_decimal", "volume_decimal", "quote_payload_json",
+                "content_hash", "source_version", "synced_at"
+            );
+            case EQUITY_HISTORY -> List.of(
+                "instrument_key", "source", "candles_json", "last_synced_date",
+                "latest_candle_at", "bar_count", "content_hash", "source_version",
+                "source_updated_at", "synced_at"
+            );
+            case EQUITY_FUNDAMENTALS -> List.of(
+                "source", "provider_symbol", "instrument_key", "status", "last_success_at",
+                "payload_json", "content_hash", "source_version", "source_updated_at",
+                "record_updated_at", "synced_at"
+            );
+            case MACRO_CONTEXT -> List.of(
+                "source", "context_key", "observed_at", "payload_json", "content_hash",
+                "source_version", "source_updated_at", "synced_at"
+            );
+            case RESEARCH_ENRICHMENT -> List.of(
+                "source", "cache_key", "instrument_key", "source_context_hash",
+                "payload_json", "fetched_at", "expires_at", "content_hash",
+                "source_version", "synced_at"
+            );
+        };
+    }
+
+    private List<String> updateColumns(MarketDataPipelineDataset dataset) {
+        return switch (dataset) {
+            case INSTRUMENT_CATALOG -> List.of(
+                "mic", "exchange", "identity_scheme", "ticker", "trading_symbol",
+                "isin", "display_name", "segment", "instrument_type", "is_active",
+                "identity_source", "provider_ids_json", "source_version",
+                "source_payload_json", "content_hash", "source_updated_at", "synced_at"
+            );
+            case EQUITY_QUOTES -> List.of(
+                "quote_timestamp", "last_price_decimal", "change_pct_decimal",
+                "volume_decimal", "quote_payload_json", "content_hash",
+                "source_version", "synced_at"
+            );
+            case EQUITY_HISTORY -> List.of(
+                "candles_json", "last_synced_date", "latest_candle_at", "bar_count",
+                "content_hash", "source_version", "source_updated_at", "synced_at"
+            );
+            case EQUITY_FUNDAMENTALS -> List.of(
+                "instrument_key", "status", "last_success_at", "payload_json",
+                "content_hash", "source_version", "source_updated_at",
+                "record_updated_at", "synced_at"
+            );
+            case MACRO_CONTEXT -> List.of(
+                "observed_at", "payload_json", "content_hash", "source_version",
+                "source_updated_at", "synced_at"
+            );
+            case RESEARCH_ENRICHMENT -> List.of(
+                "instrument_key", "source_context_hash", "payload_json", "fetched_at",
+                "expires_at", "content_hash", "source_version", "synced_at"
+            );
+        };
+    }
+
+    private String keyColumns(MarketDataPipelineDataset dataset) {
+        return switch (dataset) {
+            case INSTRUMENT_CATALOG -> "instrument_key";
+            case EQUITY_QUOTES, EQUITY_HISTORY -> "instrument_key, source";
+            case EQUITY_FUNDAMENTALS -> "source, provider_symbol";
+            case MACRO_CONTEXT -> "source, context_key";
+            case RESEARCH_ENRICHMENT -> "source, cache_key";
+        };
+    }
+
+    private String table(MarketDataPipelineDataset dataset) {
+        return switch (dataset) {
+            case INSTRUMENT_CATALOG -> "investiq_instruments";
+            case EQUITY_QUOTES -> "investiq_equity_prices";
+            case EQUITY_HISTORY -> "investiq_equity_history";
+            case EQUITY_FUNDAMENTALS -> "investiq_equity_fundamentals";
+            case MACRO_CONTEXT -> "investiq_market_context";
+            case RESEARCH_ENRICHMENT -> "investiq_equity_enrichment";
+        };
+    }
+
+    private List<Object> values(
+        MarketDataPipelineDataset dataset,
+        String source,
+        MarketDataPipelineRecord record,
+        String now
+    ) {
+        String payload = record.payload().toString();
+        String hash = contentHash(record.payload());
+        String observed = record.observedAt() == null ? now : timestamp(record.observedAt());
+        String sourceVersion = record.sourceVersion();
+        return switch (dataset) {
+            case INSTRUMENT_CATALOG -> {
+                String segment = text(record.payload(), "segment");
+                String isin = text(record.payload(), "isin");
+                String identitySource = first(
+                    text(record.payload(), "investiq_identity_source"),
+                    source
+                );
+                var providerIds = objectMapper.createObjectNode();
+                if (identitySource.equals("BSE_LISTING")) {
+                    providerIds.put("bse_scrip_code", text(record.payload(), "exchange_token"));
+                } else {
+                    providerIds.put("upstox_instrument_key", record.key());
+                    String exchangeToken = text(record.payload(), "exchange_token");
+                    if (exchangeToken != null) {
+                        providerIds.put("exchange_token", exchangeToken);
+                    }
+                }
+                yield args(
+                    record.key(), record.mic(), record.exchange(),
+                    isin == null ? "MIC_PROVIDER_KEY" : "MIC_ISIN",
+                    record.ticker(), text(record.payload(), "trading_symbol"), isin,
+                    first(text(record.payload(), "name"), record.ticker()), segment,
+                    text(record.payload(), "instrument_type"), 1, identitySource,
+                    providerIds.toString(),
+                    sourceVersion, payload, hash, observed, now
+                );
+            }
+            case EQUITY_QUOTES -> args(
+                record.instrumentKey(), source, observed,
+                decimal(record.payload(), "last_price"),
+                first(text(record.payload(), "change_pct"), text(record.payload(), "change_percent")),
+                decimal(record.payload(), "volume"), payload, hash, sourceVersion, now
+            );
+            case EQUITY_HISTORY -> args(
+                record.instrumentKey(), source, payload,
+                latestDate(record.payload()), latestTimestamp(record.payload()),
+                record.payload().size(), hash, sourceVersion, observed, now
+            );
+            case EQUITY_FUNDAMENTALS -> args(
+                source, record.key(), record.instrumentKey(),
+                text(record.payload(), "status"), observed, payload, hash,
+                sourceVersion, observed, now, now
+            );
+            case MACRO_CONTEXT -> args(
+                source, record.key(), observed, payload, hash, sourceVersion, observed, now
+            );
+            case RESEARCH_ENRICHMENT -> args(
+                source, record.key(), record.instrumentKey(), "",
+                payload, observed, record.expiresAt() == null
+                    ? null : timestamp(record.expiresAt()),
+                hash, sourceVersion, now
+            );
+        };
+    }
+
+    private String latestDate(JsonNode candles) {
+        if (!candles.isArray() || candles.isEmpty()) {
+            return null;
+        }
+        JsonNode last = candles.get(candles.size() - 1);
+        return first(text(last, "trade_date"), text(last, "date"));
+    }
+
+    private String latestTimestamp(JsonNode candles) {
+        if (!candles.isArray() || candles.isEmpty()) {
+            return null;
+        }
+        JsonNode last = candles.get(candles.size() - 1);
+        return first(
+            text(last, "timestamp"),
+            first(text(last, "date"), text(last, "trade_date"))
+        );
+    }
+
+    private String decimal(JsonNode payload, String field) {
+        JsonNode value = payload.path(field);
+        return value.isMissingNode() || value.isNull() ? null : value.asText();
+    }
+
+    private String text(JsonNode payload, String field) {
+        JsonNode value = payload.path(field);
+        return value.isMissingNode() || value.isNull() ? null : value.asText();
+    }
+
+    private String first(String first, String second) {
+        return first == null || first.isBlank() ? second : first;
+    }
+
+    private String timestamp(Instant instant) {
+        return instant.toString();
+    }
+
+    private String contentHash(JsonNode payload) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            digest.update(canonical(payload).getBytes(StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException | JsonProcessingException exception) {
+            throw new IllegalStateException("Could not calculate the source content hash.", exception);
+        }
+    }
+
+    private String canonical(JsonNode node) throws JsonProcessingException {
+        if (node.isObject()) {
+            Map<String, JsonNode> sorted = new TreeMap<>();
+            node.fields().forEachRemaining(entry -> sorted.put(entry.getKey(), entry.getValue()));
+            StringBuilder output = new StringBuilder("{");
+            for (Map.Entry<String, JsonNode> entry : sorted.entrySet()) {
+                if (output.length() > 1) {
+                    output.append(',');
+                }
+                output.append(objectMapper.writeValueAsString(entry.getKey()))
+                    .append(':')
+                    .append(canonical(entry.getValue()));
+            }
+            return output.append('}').toString();
+        }
+        if (node.isArray()) {
+            StringBuilder output = new StringBuilder("[");
+            for (JsonNode value : node) {
+                if (output.length() > 1) {
+                    output.append(',');
+                }
+                output.append(canonical(value));
+            }
+            return output.append(']').toString();
+        }
+        return node.toString();
+    }
+
+    private List<Object> args(Object... values) {
+        return java.util.Arrays.asList(values);
+    }
+}

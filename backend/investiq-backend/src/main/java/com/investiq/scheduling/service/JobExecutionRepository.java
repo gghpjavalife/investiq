@@ -1,6 +1,7 @@
 package com.investiq.scheduling.service;
 
 import com.investiq.scheduling.model.JobExecution;
+import java.time.Instant;
 import java.util.Optional;
 
 public interface JobExecutionRepository {
@@ -9,6 +10,14 @@ public interface JobExecutionRepository {
     Optional<JobExecution> findLatest(String jobKey);
 
     boolean tryAcquire(String jobKey, String executionId);
+
+    default boolean supportsCrossProcessLeases() {
+        return false;
+    }
+
+    default boolean renew(String jobKey, String executionId, Instant expiresAt) {
+        return true;
+    }
 
     void save(JobExecution execution);
 

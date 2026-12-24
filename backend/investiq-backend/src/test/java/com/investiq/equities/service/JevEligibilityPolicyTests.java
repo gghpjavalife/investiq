@@ -70,6 +70,111 @@ class JevEligibilityPolicyTests {
     }
 
     @Test
+    void classifiesIndependentPythonInvestmentHorizonsFromNestedFinancialData() {
+        JevEligibilityPolicy.InvestmentClassification result =
+            JevEligibilityPolicy.classifyInvestment(
+                Map.of("last_price", 120.0, "volume", 100_000.0),
+                Map.of("sma_200", 100.0),
+                Map.ofEntries(
+                    Map.entry("sector", "Technology"),
+                    Map.entry("industry", "Software"),
+                    Map.entry("quarterly_yoy_sales_growth_pct", 15.0),
+                    Map.entry("quarterly_yoy_net_profit_growth_pct", 22.0),
+                    Map.entry("quarterly_yoy_operating_profit_growth_pct", 12.0),
+                    Map.entry("peg_ratio", 1.2),
+                    Map.entry("promoter_pledge_pct", 4.0),
+                    Map.entry("sales_cagr_3y_pct", 11.0),
+                    Map.entry("profit_cagr_3y_pct", 13.0),
+                    Map.entry("roce_pct", 20.0),
+                    Map.entry("debt_to_equity", 0.5),
+                    Map.entry("ocf_to_pat_3y", 1.0),
+                    Map.entry("trailing_pe", 15.0),
+                    Map.entry("five_year_median_pe", 15.0)
+                )
+            );
+
+        assertThat(result.passShort()).isTrue();
+        assertThat(result.passLong()).isTrue();
+        assertThat(result.investmentTag()).isEqualTo("SHORT + LONG");
+        assertThat(result.failedShort()).isEmpty();
+        assertThat(result.failedLong()).isEmpty();
+        assertThat(result.partialDataWarning()).isTrue();
+        assertThat(result.missingMetrics()).containsExactly("broad_market_regime");
+        assertThat(result.shortChecksPassed()).isEqualTo(7);
+        assertThat(result.longChecksPassed()).isEqualTo(7);
+    }
+
+    @Test
+    void appliesPythonBroadMarketRegimeToShortHorizonOnly() {
+        Map<String, Object> quote = Map.of("last_price", 120.0, "volume", 100_000.0);
+        Map<String, Object> features = Map.of("sma_200", 100.0);
+        Map<String, Object> fundamentals = Map.ofEntries(
+            Map.entry("sector", "Technology"),
+            Map.entry("industry", "Software"),
+            Map.entry("quarterly_yoy_sales_growth_pct", 15.0),
+            Map.entry("quarterly_yoy_net_profit_growth_pct", 22.0),
+            Map.entry("quarterly_yoy_operating_profit_growth_pct", 12.0),
+            Map.entry("peg_ratio", 1.2),
+            Map.entry("promoter_pledge_pct", 4.0),
+            Map.entry("sales_cagr_3y_pct", 11.0),
+            Map.entry("profit_cagr_3y_pct", 13.0),
+            Map.entry("roce_pct", 20.0),
+            Map.entry("debt_to_equity", 0.5),
+            Map.entry("ocf_to_pat_3y", 1.0),
+            Map.entry("trailing_pe", 15.0),
+            Map.entry("five_year_median_pe", 15.0)
+        );
+
+        JevEligibilityPolicy.InvestmentClassification bullish =
+            JevEligibilityPolicy.classifyInvestment(
+                quote, features, fundamentals, Map.of("close", 120.0, "dma_200", 100.0)
+            );
+        JevEligibilityPolicy.InvestmentClassification bearish =
+            JevEligibilityPolicy.classifyInvestment(
+                quote, features, fundamentals, Map.of("close", 80.0, "dma_200", 100.0)
+            );
+
+        assertThat(bullish.passShort()).isTrue();
+        assertThat(bullish.missingMetrics()).doesNotContain("broad_market_regime");
+        assertThat(bullish.niftyPrice()).isEqualTo(120.0);
+        assertThat(bearish.passShort()).isFalse();
+        assertThat(bearish.passLong()).isTrue();
+        assertThat(bearish.investmentTag()).isEqualTo("LONG-TERM");
+        assertThat(bearish.marketRegimeWarning()).isTrue();
+        assertThat(bearish.failedShort()).contains("broad_market_regime");
+    }
+
+    @Test
+    void classifiesYahooWrappedPercentagesAndUsesLenderSpecificGates() {
+        JevEligibilityPolicy.InvestmentClassification result =
+            JevEligibilityPolicy.classifyInvestment(
+                Map.of("last_price", 100.0, "volume", 100_000.0),
+                Map.of("sma_200", 90.0),
+                Map.ofEntries(
+                    Map.entry("sector", "Financial Services"),
+                    Map.entry("industry", "Commercial Banks"),
+                    Map.entry("quarterlyRevenueGrowth", Map.of("raw", 0.15)),
+                    Map.entry("quarterlyEarningsGrowth", Map.of("raw", 0.25)),
+                    Map.entry("capitalAdequacyRatio", Map.of("raw", 0.18)),
+                    Map.entry("returnOnAssets", Map.of("raw", 0.02)),
+                    Map.entry("netNpa", 1.0),
+                    Map.entry("pegRatio", 1.1),
+                    Map.entry("promoterPledgePct", 3.0),
+                    Map.entry("salesCagr3yPct", 12.0),
+                    Map.entry("profitCagr3yPct", 14.0),
+                    Map.entry("priceToBook", 1.1),
+                    Map.entry("fiveYearMedianPb", 1.0),
+                    Map.entry("piotroskiFScore", Map.of("raw", 1)),
+                    Map.entry("altmanZScore", 0.1)
+                )
+            );
+
+        assertThat(result.lender()).isTrue();
+        assertThat(result.passShort()).isTrue();
+        assertThat(result.passLong()).isTrue();
+    }
+
+    @Test
     void appliesEditableThresholdsAndDisabledRulesToTheSameCachedInputs() {
         JevEligibilityPolicy.Input input =
             eligibleInput("SHORT + LONG", eligibleFeatures(), 0.1);
@@ -103,7 +208,7 @@ class JevEligibilityPolicyTests {
 
         assertThat(stricterPrice.passed()).isFalse();
         assertThat(stricterPrice.gateReason()).isEqualTo("Price < \u20B9101");
-        assertThat(stricterPrice.technicalScore()).isEqualTo(93);
+        assertThat(stricterPrice.technicalScore()).isZero();
         assertThat(stricterPrice.rejectReasons()).contains("Last price below Rs 101");
         assertThat(disabledRules.passed()).isTrue();
     }
@@ -138,9 +243,12 @@ class JevEligibilityPolicyTests {
 
             assertThat(enabled.passed()).as(names[gateIndex] + " enabled").isFalse();
             assertThat(disabled.passed()).as(names[gateIndex] + " disabled").isTrue();
+            assertThat(enabled.technicalScore())
+                .as(names[gateIndex] + " gate failure matches the Python zero-score result")
+                .isZero();
             assertThat(disabled.technicalScore())
-                .as(names[gateIndex] + " leaves technical score unchanged")
-                .isEqualTo(enabled.technicalScore());
+                .as(names[gateIndex] + " disabled permits the technical score")
+                .isEqualTo(93);
             assertThat(disabled.positiveChecks())
                 .as(names[gateIndex] + " leaves positive-check count unchanged")
                 .isEqualTo(enabled.positiveChecks());

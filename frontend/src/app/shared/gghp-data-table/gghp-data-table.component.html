@@ -71,6 +71,7 @@
           [id]="chooserId()"
           role="dialog"
           aria-label="Choose columns"
+          tabindex="0"
         >
           <div class="column-chooser-heading">
             <strong>Choose columns</strong>
@@ -91,13 +92,13 @@
             [value]="columnSearch()"
             (input)="searchColumns($event)"
           />
-          <strong class="available-fields">Available fields</strong>
+          <strong class="available-fields">Columns</strong>
           <div class="column-options">
             @for (column of searchableOptionalColumns(); track column.key) {
               <label>
                 <input
                   type="checkbox"
-                  [checked]="isOptionalColumnStaged(column.key)"
+                  [checked]="isOptionalColumnVisible(column.key)"
                   (change)="setOptionalColumnVisible(column.key, $event)"
                 />
                 <span>{{ column.label }}</span>
@@ -106,17 +107,23 @@
               <span class="no-column-options">No optional columns match.</span>
             }
           </div>
-          <div class="column-chooser-actions">
-            <button type="button" (click)="closeColumnChooser()">Cancel</button>
-            <button class="primary-action" type="button" (click)="applyColumnChoices()">
-              Apply selected columns
-            </button>
-          </div>
+          <button
+            type="button"
+            class="reset-columns"
+            (click)="resetColumnsToDefaults()"
+          >
+            Reset columns
+          </button>
         </section>
       }
 
-      <div class="table-container" (scroll)="closeFilterPopover()">
-        <table class="holdings-table" [attr.aria-label]="ariaLabel()">
+      <div class="table-container">
+        <table
+          class="holdings-table"
+          [attr.aria-label]="ariaLabel()"
+          [style.--expansion-sticky-offset]="expandableConfig() ? '2.5rem' : '0px'"
+          [style.--selection-sticky-offset]="selectionConfig() ? '2.5rem' : '0px'"
+        >
           <colgroup>
             @if (expandableConfig()) {
               <col class="expansion-column" style="width: 2.5rem; min-width: 2.5rem" />
@@ -154,6 +161,7 @@
                   scope="col"
                   [attr.aria-sort]="sortIndicator(column)"
                   class="column-align-left"
+                  [class.ticker-cell]="column.key === 'symbol'"
                   [class.financial-column]="
                     ['currency', 'percent', 'number'].includes(column.kind ?? '')
                   "
@@ -189,35 +197,27 @@
                 @for (column of visibleColumns(); track column.key) {
                   <th
                     class="column-align-left"
+                    [class.ticker-cell]="column.key === 'symbol'"
                     [class.financial-column]="
                       ['currency', 'percent', 'number'].includes(column.kind ?? '')
                     "
                   >
                     @if (filterFor(column); as filter) {
-                      <button
-                        class="column-filter-trigger"
-                        type="button"
-                        [attr.aria-expanded]="activeFilterKey() === column.key"
-                        [attr.aria-controls]="filterPopoverId()"
-                        [attr.aria-label]="'Filter ' + column.label"
-                        (click)="toggleFilterPopover(column, $event)"
-                      >
-                        ▶ Filter
-                      </button>
-                      @if (activeFilterKey() === column.key) {
-                        <section
-                          class="column-filter-popover"
-                          [id]="filterPopoverId()"
-                          role="dialog"
+                      <div class="column-filter-cell">
+                        <button
+                          class="column-filter-trigger"
+                          type="button"
+                          [attr.aria-expanded]="isFilterExpanded(column)"
+                          [attr.aria-controls]="
+                            isFilterExpanded(column) ? filterEditorId(column) : null
+                          "
                           [attr.aria-label]="'Filter ' + column.label"
-                          [style.left.px]="filterPopoverPosition().left"
-                          [style.top.px]="filterPopoverPosition().top"
-                          [style.max-height.px]="filterPopoverPosition().maxHeight"
+                          (click)="toggleFilterEditor(column)"
                         >
-                          <div class="column-filter-popover-heading">
-                            <strong>{{ column.label }}</strong>
-                          </div>
-                          <div class="column-filter">
+                          ▶ Filter
+                        </button>
+                        @if (isFilterExpanded(column)) {
+                          <div class="column-filter" [id]="filterEditorId(column)">
                             @if (filter.type === 'text') {
                               @if (filter.options?.length) {
                                 <select
@@ -298,8 +298,8 @@
                               }
                             }
                           </div>
-                        </section>
-                      }
+                        }
+                      </div>
                     }
                   </th>
                 }
@@ -514,7 +514,8 @@
               </select>
             </label>
             <span class="pagination-range">
-              Showing {{ pageRangeStart() }}–{{ pageRangeEnd() }} of {{ sortedRows().length }}
+              Showing {{ pageRangeStart() }}–{{ pageRangeEnd() }} of
+              {{ serverMode() ? totalRows() : sortedRows().length }}
             </span>
           }
           <div class="table-footer-export">

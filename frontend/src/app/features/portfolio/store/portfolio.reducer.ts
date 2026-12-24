@@ -1,4 +1,5 @@
 import { createReducer, on } from '@ngrx/store';
+import type { BrokerId } from '../../brokers/model/broker.models';
 import { CalculatedHolding, Holding } from '../model/portfolio.models';
 import * as actions from './portfolio.actions';
 
@@ -10,6 +11,8 @@ export interface PortfolioState {
   investedValue: number;
   profitLoss: number;
   returnPercentage: number;
+  sourceBroker: BrokerId | null;
+  sourceAccountIdentifier: string | null;
   loading: boolean;
   error: string | null;
 }
@@ -22,6 +25,8 @@ export const initialPortfolioState: PortfolioState = {
   investedValue: 0,
   profitLoss: 0,
   returnPercentage: 0,
+  sourceBroker: null,
+  sourceAccountIdentifier: null,
   loading: false,
   error: null
 };
@@ -33,6 +38,8 @@ export const portfolioReducer = createReducer(
   on(actions.portfolioLoaded, (state, { holdings }) => ({
     ...state,
     holdings,
+    sourceBroker: null,
+    sourceAccountIdentifier: null,
     loading: false
   })),
   on(actions.calculatePortfolio, state => ({ ...state, loading: true, error: null })),
@@ -46,7 +53,12 @@ export const portfolioReducer = createReducer(
     returnPercentage: portfolio.returnPercentage,
     loading: false
   })),
-  on(actions.brokerSnapshotLoaded, (state, { holdings, portfolio }) => ({
+  on(actions.brokerSnapshotLoaded, (state, {
+    holdings,
+    portfolio,
+    broker,
+    accountIdentifier
+  }) => ({
     ...state,
     holdings,
     calculatedHoldings: portfolio.holdings,
@@ -55,7 +67,14 @@ export const portfolioReducer = createReducer(
     investedValue: portfolio.investedValue,
     profitLoss: portfolio.profitLoss,
     returnPercentage: portfolio.returnPercentage,
+    sourceBroker: broker ?? null,
+    sourceAccountIdentifier: accountIdentifier ?? null,
     loading: false,
+    error: null
+  })),
+  on(actions.brokerSnapshotRestoreStarted, state => ({
+    ...state,
+    loading: true,
     error: null
   })),
   on(actions.portfolioFailure, (state, { message }) => ({

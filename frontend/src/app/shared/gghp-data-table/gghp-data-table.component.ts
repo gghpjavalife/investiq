@@ -1,10 +1,12 @@
 import { NgTemplateOutlet } from '@angular/common';
 import {
   Component,
+  ElementRef,
   HostListener,
   OnChanges,
   SimpleChanges,
   computed,
+  effect,
   input,
   output,
   signal,
@@ -18,6 +20,7 @@ import {
   type GghpDataTableMeter,
   type GghpDataTableNumberOperator,
   type GghpDataTableSelection,
+  type GghpDataTableServerQuery,
   type GghpDataTableSort,
 } from './gghp-data-table.models';
 
@@ -58,11 +61,14 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
     Extract<GghpDataTableFilter<T>, { type: 'number' }>
   >();
   private knownColumnKeys = new Set<string>();
+  private lastServerQueryKey = '';
 
   readonly rows = input.required<readonly T[]>();
   readonly columns = input.required<readonly GghpDataTableColumn<T>[]>();
   readonly rowIdentity = input.required<(row: T) => string>();
   readonly defaultSort = input<GghpDataTableSort | null>(null);
+  readonly serverMode = input(false);
+  readonly totalRows = input(0);
   readonly pageSizeOptions = input<readonly number[]>([10, 25, 50, 100]);
   readonly initialPageSize = input(10);
   readonly selectionConfig = input<GghpDataTableSelection<T> | null>(null);
@@ -82,23 +88,30 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
   readonly showColumnControls = input(true);
   readonly showFilterRow = input(true);
   readonly showPagination = input(true);
+  readonly columnPreferenceKey = input<string | null>(null);
 
   readonly action = output<GghpDataTableActionEvent<T>>();
   readonly selectionChange = output<ReadonlySet<string>>();
   readonly expandedChange = output<ReadonlySet<string>>();
   readonly visibleColumnsChange = output<readonly string[]>();
+  readonly serverQueryChange = output<GghpDataTableServerQuery>();
 
   readonly page = signal(1);
   readonly pageSize = signal(10);
   readonly inputsReady = signal(false);
   readonly columnFilters = signal<Readonly<Record<string, ColumnFilterState>>>({});
   readonly visibleColumnKeys = signal<ReadonlySet<string>>(new Set());
-  readonly stagedColumnKeys = signal<ReadonlySet<string>>(new Set());
   readonly chooserOpen = signal(false);
   readonly columnSearch = signal('');
   readonly currentSort = signal<GghpDataTableSort | null>(null);
-  readonly activeFilterKey = signal<string | null>(null);
-  readonly filterPopoverPosition = signal({ left: 8, top: 8, maxHeight: 288 });
+  readonly expandedFilterKeys = signal<ReadonlySet<string>>(new Set());
+  readonly serverQuery = computed<GghpDataTableServerQuery>(() => ({
+    page: this.displayedPage(),
+    size: this.pageSize(),
+    sort: this.sortState()?.key ?? '',
+    direction: this.sortState()?.direction ?? 'asc',
+    filters: this.columnFilters(),
+  }));
 
   readonly configuredColumns = computed(() => {
     const seen = new Set<string>();
@@ -109,6 +122,7 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
       seen.add(column.key);
       return true;
     });
+
   });
 
   readonly visibleColumns = computed(() => {
@@ -124,8 +138,10 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
       (column) => column.optional && (!query || column.label.toLocaleLowerCase().includes(query)),
     );
   });
-
   readonly filteredRows = computed(() => {
+    if (this.serverMode()) {
+      return [...this.rows()];
+    }
     const filters = this.columnFilters();
     const columns = this.configuredColumns();
     return this.rows().filter((row) =>
@@ -154,6 +170,9 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
   });
 
   readonly sortedRows = computed(() => {
+    if (this.serverMode()) {
+      return [...this.rows()];
+    }
     const rows = [...this.filteredRows()];
     const sort = this.sortState();
     const column = sort ? this.visibleColumns().find((item) => item.key === sort.key) : null;
@@ -164,19 +183,30 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
     return rows.sort((left, right) => this.compareRows(left, right, column, direction));
   });
 
-  readonly pageCount = computed(() =>
-    Math.max(1, Math.ceil(this.sortedRows().length / this.pageSize())),
-  );
+  readonly pageCount = computed(() => Math.max(
+    1,
+    Math.ceil(
+      (this.serverMode() ? this.totalRows() : this.sortedRows().length) / this.pageSize(),
+    ),
+  ));
   readonly displayedPage = computed(() => Math.min(Math.max(1, this.page()), this.pageCount()));
   readonly pageRows = computed(() => {
+    if (this.serverMode()) {
+      return [...this.rows()];
+    }
     const start = (this.displayedPage() - 1) * this.pageSize();
     return this.sortedRows().slice(start, start + this.pageSize());
   });
   readonly pageRangeStart = computed(() =>
-    this.sortedRows().length === 0 ? 0 : (this.displayedPage() - 1) * this.pageSize() + 1,
+    (this.serverMode() ? this.totalRows() : this.sortedRows().length) === 0
+      ? 0
+      : (this.displayedPage() - 1) * this.pageSize() + 1,
   );
   readonly pageRangeEnd = computed(() =>
-    Math.min(this.displayedPage() * this.pageSize(), this.sortedRows().length),
+    Math.min(
+      this.displayedPage() * this.pageSize(),
+      this.serverMode() ? this.totalRows() : this.sortedRows().length,
+    ),
   );
   readonly allFilteredSelected = computed(() => {
     const rows = this.filteredRows();
@@ -195,36 +225,66 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
     );
   });
 
+  constructor(private readonly elementRef: ElementRef<HTMLElement>) {
+    effect(() => {
+      if (this.serverMode() && this.inputsReady()) {
+        const query = this.serverQuery();
+        const key = JSON.stringify(query);
+        if (key !== this.lastServerQueryKey) {
+          this.lastServerQueryKey = key;
+          this.serverQueryChange.emit(query);
+        }
+      }
+    });
+  }
+
   ngOnChanges(changes: SimpleChanges): void {
     if (changes['rows'] || changes['columns']) {
       this.inferredFilters.clear();
       this.inferredNumericFilters.clear();
     }
     if (changes['rows']) {
-      this.page.set(1);
+      if (!this.serverMode()) {
+        this.page.set(1);
+      }
     }
     if (changes['columns']) {
       const columns = this.configuredColumns();
       const current = this.visibleColumnKeys();
       const next = new Set<string>();
+      let persistedOptionalKeys: ReadonlySet<string> | null = null;
+      const preferenceKey = this.columnPreferenceKey();
+      if (preferenceKey) {
+        try {
+          const raw = localStorage.getItem(preferenceKey);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) {
+              persistedOptionalKeys = new Set(
+                parsed.filter((key): key is string => typeof key === 'string'),
+              );
+            }
+          }
+        } catch {
+          persistedOptionalKeys = null;
+        }
+      }
       for (const column of columns) {
-        if (
-          !column.optional ||
-          (this.knownColumnKeys.has(column.key)
-            ? current.has(column.key)
-            : column.defaultVisible === true)
-        ) {
+        const visible = !column.optional
+          || (persistedOptionalKeys
+            ? persistedOptionalKeys.has(column.key)
+            : this.knownColumnKeys.has(column.key)
+              ? current.has(column.key)
+              : column.defaultVisible === true);
+        if (visible) {
           next.add(column.key);
         }
       }
       this.knownColumnKeys = new Set(columns.map((column) => column.key));
       this.visibleColumnKeys.set(next);
-      this.stagedColumnKeys.set(
-        new Set(
-          columns
-            .filter((column) => column.optional && next.has(column.key))
-            .map((column) => column.key),
-        ),
+      this.expandedFilterKeys.update(
+        (expanded) =>
+          new Set([...expanded].filter((key) => this.knownColumnKeys.has(key))),
       );
     }
     if (changes['initialPageSize']) {
@@ -244,6 +304,10 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
     return `gghp-data-table-columns-${this.instanceId}`;
   }
 
+  filterEditorId(column: GghpDataTableColumn<T>): string {
+    return `${this.filtersId()}-${encodeURIComponent(column.key)}-editor`;
+  }
+
   filterState(key: string): ColumnFilterState {
     return this.columnFilters()[key] ?? EMPTY_FILTER;
   }
@@ -252,58 +316,20 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
     return (this.selectionConfig()?.selectedKeys.size ?? 0) > 0;
   }
 
-  filterPopoverId(): string {
-    return `${this.filtersId()}-popover`;
+  isFilterExpanded(column: GghpDataTableColumn<T>): boolean {
+    return this.expandedFilterKeys().has(column.key);
   }
 
-  toggleFilterPopover(column: GghpDataTableColumn<T>, event: Event): void {
-    if (this.activeFilterKey() === column.key) {
-      this.closeFilterPopover();
-      return;
-    }
-    const trigger = event.currentTarget;
-    if (!(trigger instanceof HTMLElement)) {
-      return;
-    }
-    const rect = trigger.getBoundingClientRect();
-    const margin = 8;
-    const popoverWidth = Math.min(320, window.innerWidth - margin * 2);
-    const left = Math.max(
-      margin,
-      Math.min(rect.left, window.innerWidth - popoverWidth - margin),
-    );
-    const top = rect.bottom + 4;
-    const maxHeight = Math.max(0, window.innerHeight - top - margin);
-    this.filterPopoverPosition.set({ left, top, maxHeight });
-    this.activeFilterKey.set(column.key);
-  }
-
-  closeFilterPopover(): void {
-    this.activeFilterKey.set(null);
-  }
-
-  @HostListener('document:click', ['$event'])
-  closeFilterPopoverOnOutsideClick(event: MouseEvent): void {
-    if (!this.activeFilterKey()) {
-      return;
-    }
-    const target = event.target;
-    if (
-      !(target instanceof Element) ||
-      !target.closest('.column-filter-trigger, .column-filter-popover')
-    ) {
-      this.closeFilterPopover();
-    }
-  }
-
-  @HostListener('document:keydown.escape')
-  closeFilterPopoverOnEscape(): void {
-    this.closeFilterPopover();
-  }
-
-  @HostListener('window:scroll')
-  closeFilterPopoverOnScroll(): void {
-    this.closeFilterPopover();
+  toggleFilterEditor(column: GghpDataTableColumn<T>): void {
+    this.expandedFilterKeys.update((expanded) => {
+      const next = new Set(expanded);
+      if (next.has(column.key)) {
+        next.delete(column.key);
+      } else {
+        next.add(column.key);
+      }
+      return next;
+    });
   }
 
   sortIndicator(column: GghpDataTableColumn<T>): string | null {
@@ -446,17 +472,36 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
   clearFilters(): void {
     this.columnFilters.set({});
     this.page.set(1);
-    this.closeFilterPopover();
+  }
+
+  refreshServerQuery(): void {
+    if (this.serverMode()) {
+      this.serverQueryChange.emit(this.serverQuery());
+    }
+  }
+
+  @HostListener('document:click', ['$event'])
+  closeChooserOnOutsideClick(event: Event): void {
+    if (!this.chooserOpen() || !(event.target instanceof Node)) {
+      return;
+    }
+    const target = event.target;
+    const popup = this.elementRef.nativeElement.querySelector('.column-chooser');
+    const toggle = this.elementRef.nativeElement.querySelector(
+      'button[aria-label="Add filters"], button[aria-label="Close column chooser"]',
+    );
+    if (popup?.contains(target) || toggle?.contains(target)) {
+      return;
+    }
+    this.closeColumnChooser();
+  }
+
+  @HostListener('document:keydown.escape')
+  closeChooserOnEscape(): void {
+    this.closeColumnChooser();
   }
 
   openColumnChooser(): void {
-    this.stagedColumnKeys.set(
-      new Set(
-        this.configuredColumns()
-          .filter((column) => column.optional && this.visibleColumnKeys().has(column.key))
-          .map((column) => column.key),
-      ),
-    );
     this.columnSearch.set('');
     this.chooserOpen.set(true);
   }
@@ -481,36 +526,50 @@ export class GghpDataTableComponent<T = unknown> implements OnChanges {
     if (!column?.optional) {
       return;
     }
-    const next = new Set(this.stagedColumnKeys());
+    const next = new Set(this.visibleColumnKeys());
     if (target.checked) {
       next.add(key);
     } else {
       next.delete(key);
     }
-    this.stagedColumnKeys.set(next);
+    this.commitVisibleOptionalColumns(next);
   }
 
-  isOptionalColumnStaged(key: string): boolean {
-    return this.stagedColumnKeys().has(key);
+  resetColumnsToDefaults(): void {
+    const defaultOptionalKeys = new Set(
+      this.configuredColumns()
+        .filter((column) => column.optional && column.defaultVisible === true)
+        .map((column) => column.key),
+    );
+    this.commitVisibleOptionalColumns(defaultOptionalKeys);
   }
 
-  applyColumnChoices(): void {
-    const optionalKeys = this.stagedColumnKeys();
-    const visible = new Set(
+  private commitVisibleOptionalColumns(visible: ReadonlySet<string>): void {
+    const optionalKeys = new Set(
+      this.configuredColumns()
+        .filter((column) => column.optional && visible.has(column.key))
+        .map((column) => column.key),
+    );
+    const nextVisible = new Set(
       this.configuredColumns()
         .filter((column) => !column.optional || optionalKeys.has(column.key))
         .map((column) => column.key),
     );
-    this.visibleColumnKeys.set(visible);
-    if (!visible.has(this.currentSort()?.key ?? '')) {
-      this.currentSort.set(null);
+    const preferenceKey = this.columnPreferenceKey();
+    if (preferenceKey) {
+      try {
+        localStorage.setItem(preferenceKey, JSON.stringify([...optionalKeys]));
+      } catch {
+        // Column preferences remain usable for the current session.
+      }
     }
+    this.visibleColumnKeys.set(nextVisible);
     this.visibleColumnsChange.emit(this.visibleColumns().map((column) => column.key));
-    if (!visible.has(this.activeFilterKey() ?? '')) {
-      this.closeFilterPopover();
-    }
     this.page.set(1);
-    this.closeColumnChooser();
+  }
+
+  isOptionalColumnVisible(key: string): boolean {
+    return this.visibleColumnKeys().has(key);
   }
 
   isRowSelected(row: T): boolean {

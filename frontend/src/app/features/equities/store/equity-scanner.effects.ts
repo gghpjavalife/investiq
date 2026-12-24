@@ -1,6 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { Actions, createEffect, ofType } from '@ngrx/effects';
-import { catchError, EMPTY, map, switchMap } from 'rxjs';
+import { catchError, EMPTY, exhaustMap, map, mergeMap, switchMap } from 'rxjs';
 import { EquityScannerApiService } from '../service/equity-scanner-api.service';
 import { IntelligenceApiService } from '../../intelligence/service/intelligence-api.service';
 import * as actions from './equity-scanner.actions';
@@ -10,6 +10,80 @@ export class EquityScannerEffects {
   private readonly actions$ = inject(Actions);
   private readonly api = inject(EquityScannerApiService);
   private readonly intelligenceApi = inject(IntelligenceApiService);
+
+  readonly readSource$ = createEffect(() =>
+    this.actions$.pipe(
+      ofType(actions.loadEquityReadSource),
+      switchMap(() =>
+        this.api.readSource().pipe(
+          map((source) => actions.loadEquityReadSourceSuccess({ source })),
+          catchError((error) => [
+            actions.publishedSnapshotFailure({
+              message: error?.message ?? 'Could not determine the equity read source',
+            }),
+          ]),
+        ),
+      ),
+    ),
+  );
+
+  readonly catalogAfterReadSource$ = createEffect(() =>
+    this.actions$.pipe(
+      ofType(actions.loadEquityReadSourceSuccess),
+      map(() => actions.loadPublishedCatalog()),
+    ),
+  );
+
+  readonly investiqSummaries$ = createEffect(() =>
+    this.actions$.pipe(
+      ofType(actions.loadInvestiqSummaries),
+      switchMap(({ query }) =>
+        this.api.summaries(query).pipe(
+          map((response) => actions.loadInvestiqSummariesSuccess({ response })),
+          catchError((error) => [
+            actions.loadInvestiqSummariesFailure({
+              message: error?.message ?? 'Could not load InvestIQ equity summaries',
+            }),
+          ]),
+        ),
+      ),
+    ),
+  );
+
+  readonly investiqDetails$ = createEffect(() =>
+    this.actions$.pipe(
+      ofType(actions.loadInvestiqDetails),
+      mergeMap(({ instrumentKey, publicationId }) =>
+        this.api.details(instrumentKey).pipe(
+          map((response) => actions.loadInvestiqDetailsSuccess({ response })),
+          catchError((error) => [
+            actions.loadInvestiqDetailsFailure({
+              instrumentKey,
+              publicationId,
+              message: error?.message ?? 'Could not load equity details',
+            }),
+          ]),
+        ),
+      ),
+    ),
+  );
+
+  readonly investiqCsvExport$ = createEffect(() =>
+    this.actions$.pipe(
+      ofType(actions.exportInvestiqCsv),
+      exhaustMap(({ query, requestId }) =>
+        this.api.allSummaries(query).pipe(
+          map((rows) => actions.exportInvestiqCsvSuccess({ rows, requestId })),
+          catchError((error) => [
+            actions.exportInvestiqCsvFailure({
+              requestId,
+              message: error?.message ?? 'Could not download the filtered equity CSV',
+            }),
+          ]),
+        ),
+      ),
+    ),
+  );
 
   readonly scan$ = createEffect(() =>
     this.actions$.pipe(
@@ -46,11 +120,11 @@ export class EquityScannerEffects {
   readonly catalog$ = createEffect(() =>
     this.actions$.pipe(
       ofType(actions.loadPublishedCatalog),
-      switchMap(() =>
+      exhaustMap(() =>
         this.api.publishedCatalog().pipe(
           map((catalog) => actions.loadPublishedCatalogSuccess({ catalog })),
           catchError((error) => [
-            actions.publishedSnapshotFailure({
+            actions.loadPublishedCatalogFailure({
               message: error?.message ?? 'Could not load the published equity catalog',
             }),
           ]),

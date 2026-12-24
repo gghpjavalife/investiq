@@ -78,6 +78,21 @@ export interface GghpDataTableSort {
   direction: 'asc' | 'desc';
 }
 
+export interface GghpDataTableServerQuery {
+  page: number;
+  size: number;
+  sort: string;
+  direction: 'asc' | 'desc';
+  filters: Readonly<Record<string, {
+    text: string;
+    min: string;
+    max: string;
+    selected: string;
+    operator: GghpDataTableNumberOperator;
+    value: string;
+  }>>;
+}
+
 export interface GghpDataTableSelection<T> {
   selectedKeys: ReadonlySet<string>;
   selectAllLabel?: string;

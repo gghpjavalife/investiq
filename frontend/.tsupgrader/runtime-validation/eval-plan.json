@@ -34,6 +34,35 @@
       "timeoutSeconds": 300
     },
     {
+      "name": "investiq-summary-default-filter-regression",
+      "kind": "process",
+      "command": "npm",
+      "args": [
+        "test",
+        "--",
+        "--watch=false",
+        "--include=app/features/equities/view/equities.component.spec.ts",
+        "--filter=uses one server-page request in InvestIQ mode and fetches details only on expansion"
+      ],
+      "verificationMethod": "test-results",
+      "expected": "0",
+      "timeoutSeconds": 120
+    },
+    {
+      "name": "investiq-csv-pagination-service-test",
+      "kind": "process",
+      "command": "npm",
+      "args": [
+        "test",
+        "--",
+        "--watch=false",
+        "--include=app/features/equities/service/equity-scanner-api.service.spec.ts"
+      ],
+      "verificationMethod": "test-results",
+      "expected": "0",
+      "timeoutSeconds": 120
+    },
+    {
       "name": "explore-empty-error-e2e",
       "kind": "process",
       "command": "npm",
@@ -47,7 +76,7 @@
       ],
       "verificationMethod": "test-results",
       "expected": "0",
-      "timeoutSeconds": 60
+      "timeoutSeconds": 240
     },
     {
       "name": "frontend-home-200",

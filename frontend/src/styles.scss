@@ -1,5 +1,8 @@
 @use '@angular/material/prebuilt-themes/azure-blue.css';
 @use 'tailwindcss';
+@use './app/features/equities/view/equity-research-details.shared' as equityResearchDetails;
+
+@include equityResearchDetails.styles;
 
 html {
   color-scheme: dark;
@@ -402,6 +405,81 @@ app-dashboard .refresh-status[data-status="unavailable"] {
   color: #cbd5e1;
 }
 
+app-dashboard .history-popover-shell {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+app-dashboard .history-trigger {
+  display: inline-grid;
+  width: 2rem;
+  min-width: 2rem;
+  min-height: 1.8rem;
+  place-items: center;
+  padding: 0.15rem;
+  border: 1px solid rgb(201 162 39 / 38%);
+  border-radius: 0.35rem;
+  background: transparent;
+  color: #e6b800;
+  cursor: pointer;
+}
+
+app-dashboard .history-trigger svg {
+  width: 1rem;
+  height: 1rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+app-dashboard .history-trigger:focus-visible {
+  outline: 2px solid #e6b800;
+  outline-offset: 2px;
+}
+
+app-dashboard .history-popover {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 0.35rem);
+  right: 0;
+  display: grid;
+  width: max-content;
+  max-width: 16rem;
+  grid-template-columns: repeat(2, minmax(5.5rem, 1fr));
+  gap: 0.25rem 0.55rem;
+  padding: 0.45rem;
+  border: 1px solid rgb(201 162 39 / 58%);
+  border-radius: 0.45rem;
+  background: #101827;
+  box-shadow: 0 0.5rem 1.25rem rgb(0 0 0 / 45%);
+  color: #e6eaf2;
+}
+
+app-dashboard .history-period {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.55rem;
+  font-size: 0.72rem;
+}
+
+app-dashboard .history-period.positive,
+app-dashboard .history-period strong.positive {
+  color: #22c55e;
+}
+
+app-dashboard .history-period.negative,
+app-dashboard .history-period strong.negative {
+  color: #f87171;
+}
+
+app-dashboard .history-period.neutral,
+app-dashboard .muted-value {
+  color: #9ca3af;
+}
+
 app-dashboard .holdings-table-card {
   min-width: 0;
   max-width: 100%;
@@ -489,6 +567,73 @@ app-dashboard .table-toolbar button:disabled,
 app-dashboard .table-footer-export button:disabled,
 app-dashboard .pagination-controls button:disabled {
   opacity: 0.35;
+}
+
+app-gghp-data-table .advanced-filter-options {
+  display: grid;
+  gap: 0.4rem;
+}
+
+app-gghp-data-table .advanced-filter-option {
+  min-width: 0;
+  padding: 0.35rem;
+  border: 1px solid rgb(201 162 39 / 24%);
+  border-radius: 6px;
+}
+
+app-gghp-data-table .advanced-filter-option > label {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.45rem;
+  color: #e6eaf2;
+  cursor: pointer;
+  font-size: 0.85rem;
+}
+
+app-gghp-data-table .advanced-filter-editor {
+  display: grid;
+  min-width: 0;
+  gap: 0.35rem;
+  padding: 0.4rem 0.1rem 0.1rem;
+}
+
+app-gghp-data-table .advanced-filter-editor input:not([type='checkbox']),
+app-gghp-data-table .advanced-filter-editor select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 2rem;
+  padding: 0.3rem 0.45rem;
+  border: 1px solid rgb(201 162 39 / 32%);
+  border-radius: 6px;
+  background: #101827;
+  color: #e6eaf2;
+  font: inherit;
+}
+
+app-gghp-data-table .advanced-filter-editor .numeric-filter-range {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.35rem;
+}
+
+app-gghp-data-table .reset-columns {
+  justify-self: start;
+  min-height: 2rem;
+  padding: 0.25rem 0.65rem;
+  border: 1px solid rgb(201 162 39 / 45%);
+  border-radius: 8px;
+  background: transparent;
+  color: #e6eaf2;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.875rem;
+}
+
+app-gghp-data-table .advanced-filter-option > label:hover,
+app-gghp-data-table .reset-columns:hover {
+  background: rgb(201 162 39 / 12%);
 }
 
 app-dashboard .table-container {
@@ -945,132 +1090,6 @@ app-dashboard .credential-visibility-toggle:focus-visible {
   font-size: 0.95rem;
 }
 
-.equities .scanner-detail-groups {
-  display: flex;
-  flex-direction: column;
-  gap: 0.6rem;
-}
-
-.equities .scanner-detail-group {
-  min-width: 0;
-  padding: 0.6rem 0.8rem;
-  border: 1px solid rgb(128 128 128 / 28%);
-  border-radius: 10px;
-  background: #20232a;
-  color: #e5e7eb;
-}
-
-.equities .scanner-detail-group > summary,
-.equities .scanner-detail-value-details > summary {
-  color: #d4af37;
-  cursor: pointer;
-}
-
-.equities .scanner-detail-group > summary {
-  font-size: 0.8rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  overflow-wrap: anywhere;
-}
-
-.equities .scanner-detail-group[open] > summary {
-  margin-bottom: 0.55rem;
-}
-
-.equities .scanner-detail-rating {
-  display: inline;
-  margin-left: 0.5rem;
-  font-weight: 600;
-  letter-spacing: normal;
-  text-transform: none;
-}
-
-.equities .scanner-detail-rating.detail-positive,
-.equities .scanner-detail-fields .detail-positive {
-  color: #22c55e;
-}
-
-.equities .scanner-detail-rating.detail-negative,
-.equities .scanner-detail-fields .detail-negative {
-  color: #f87171;
-}
-
-.equities .scanner-detail-subgroup + .scanner-detail-subgroup {
-  margin-top: 0.8rem;
-  padding-top: 0.6rem;
-  border-top: 1px solid rgb(128 128 128 / 28%);
-}
-
-.equities .scanner-detail-subgroup-title,
-.equities .scanner-detail-fields dt {
-  color: rgba(128, 128, 128, 0.95);
-}
-
-.equities .scanner-detail-subgroup-title {
-  margin: 0 0 0.4rem;
-  font-size: 0.77rem;
-  font-weight: 700;
-}
-
-.equities .scanner-detail-fields {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.3rem 1.4rem;
-  margin: 0;
-}
-
-.equities .scanner-detail-fields > div {
-  display: flex;
-  flex: 0 1 auto;
-  align-items: baseline;
-  gap: 0.5rem;
-  min-width: 0;
-  max-width: 100%;
-  padding: 0.12rem 0;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-
-.equities .scanner-detail-fields > .full-width {
-  flex-basis: 100%;
-}
-
-.equities .scanner-detail-fields dt {
-  min-width: 0;
-}
-
-.equities .scanner-detail-fields dd {
-  margin: 0;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-
-.equities .scanner-detail-fields .detail-warning {
-  color: #eab308;
-}
-
-.equities .scanner-detail-info {
-  display: inline-flex;
-  width: 0.95rem;
-  height: 0.95rem;
-  align-items: center;
-  justify-content: center;
-  margin-left: 0.3rem;
-  border: 1px solid #d4af37;
-  border-radius: 50%;
-  color: #d4af37;
-  font-size: 0.62rem;
-  font-weight: 700;
-  line-height: 1;
-  vertical-align: middle;
-}
-
-.equities .scanner-detail-value-details {
-  max-width: 70%;
-}
-
 .gghp-data-table .table-toolbar {
   gap: 0.6rem 0.9rem;
   padding: 0.7rem 0.9rem;
@@ -1290,13 +1309,15 @@ app-dashboard .credential-visibility-toggle:focus-visible {
   outline-offset: 2px;
 }
 
-.gghp-data-table .holdings-table tbody tr:not(.holding-details-row):hover > td {
-  background: rgb(201 162 39 / 4%);
+.gghp-data-table .holdings-table tbody
+  tr:not(.holding-details-row):not([data-selected='true']):hover
+  > td {
+  background: #0b1220;
 }
 
 .gghp-data-table .holdings-table tbody tr[data-selected='true'] > td,
 .gghp-data-table .holdings-table tbody tr[data-selected='true']:hover > td {
-  background: rgb(201 162 39 / 18%);
+  background: #2d2c21;
 }
 
 .gghp-data-table .technical-score-meter {

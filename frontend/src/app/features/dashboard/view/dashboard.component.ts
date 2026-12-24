@@ -1,10 +1,13 @@
 import {
   Component,
+  HostListener,
   OnInit,
   computed,
   effect,
   inject,
-  signal
+  signal,
+  ViewChild,
+  type TemplateRef
 } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
 import {
@@ -45,6 +48,7 @@ import {
   type BrokerConfigurationDefinition,
   type BrokerDescriptor,
   type BrokerId,
+  type BrokerMutualFundHolding,
   type BrokerSyncResponse,
   type ConfigurableBrokerId
 } from '../../brokers/model/broker.models';
@@ -64,7 +68,9 @@ import { GghpDataTableComponent } from '../../../shared/gghp-data-table/gghp-dat
 import {
   type GghpDataTableAction,
   type GghpDataTableActionEvent,
+  type GghpDataTableCellContext,
   type GghpDataTableColumn,
+  type GghpDataTableDetailContext,
   type GghpDataTableFilter,
   type GghpDataTableSelection,
   type GghpDataTableSort
@@ -80,6 +86,35 @@ import {
   PortfolioThesisResponse
 } from '../../intelligence/model/intelligence.models';
 import { type PortfolioThesisCartSuggestion } from '../../watchlists-cart/model/research-workspace.models';
+import {
+  loadPublishedCatalog,
+  loadPublishedRows
+} from '../../equities/store/equity-scanner.actions';
+import {
+  selectJevSettings,
+  selectPublishedCatalog,
+  selectPublishedRows,
+  selectPublishedRowsBatchId,
+  selectPublishedRowsRequestedBatchId,
+  selectPublishedRowsRequestedInstrumentKeys,
+  selectPublishedRowsRequestedJevSettings,
+  selectSnapshotError,
+  selectSnapshotLoading
+} from '../../equities/store/equity-scanner.selectors';
+import {
+  type PublishedEquityScannerRow
+} from '../../equities/model/equity-scanner.models';
+import {
+  findPublishedResearchForHolding,
+  normalizeResearchInstrumentKey,
+  portfolioListingForHolding
+} from '../../equities/utils/portfolio-research.utils';
+import {
+  EQUITY_JEV_RULE_CONTROLS,
+  EquityResearchDetailService,
+  type ScannerDetailGroup,
+} from '../../equities/utils/equity-research-detail.service';
+import { EquityResearchDetailsComponent } from '../../equities/view/equity-research-details.component';
 
 type HoldingsTab = 'Equities' | 'Trading' | 'Mutual Funds' | 'F&O' | 'AI Thesis';
 type ReturnTint =
@@ -91,11 +126,6 @@ type ReturnTint =
   | 'loss'
   | 'strong-loss'
   | null;
-type HoldingDetailTab =
-  | 'Position & Risk'
-  | 'Technicals & Gate'
-  | 'Fundamentals'
-  | 'Options & News';
 type PortfolioPresentationState =
   | 'loading'
   | 'disconnected'
@@ -104,19 +134,30 @@ type PortfolioPresentationState =
 type PortfolioColumnKey =
   | 'symbol'
   | 'action'
+  | 'gateReason'
   | 'allocationPercentage'
   | 'profitLoss'
   | 'returnPercentage'
   | 'dailyChange'
+  | 'history'
   | 'oneMonthChange'
   | 'threeMonthChange'
+  | 'sixMonthChange'
+  | 'oneYearChange'
+  | 'threeYearChange'
+  | 'fiveYearChange'
   | 'marketPrice'
   | 'averageCost'
   | 'marketValue'
+  | 'quantity'
+  | 'investedValue'
+  | 'exchange'
+  | 'isin'
   | 'horizon'
   | 'technicalScore'
-  | 'gateReason'
   | 'aiReview'
+  | 'relativeVolume'
+  | 'adx'
   | 'dayChange'
   | 'rsi'
   | 'volume'
@@ -132,6 +173,18 @@ type PortfolioColumnKey =
   | 'currentValue'
   | 'navDate'
   | 'signal';
+const SIGNED_PERFORMANCE_COLUMNS: ReadonlySet<PortfolioColumnKey> = new Set([
+  'profitLoss',
+  'returnPercentage',
+  'dailyChange',
+  'dayChange',
+  'oneMonthChange',
+  'threeMonthChange',
+  'sixMonthChange',
+  'oneYearChange',
+  'threeYearChange',
+  'fiveYearChange'
+]);
 type PortfolioColumnKind = 'text' | 'currency' | 'percent' | 'number' | 'action' | 'badge';
 type FilterBound = 'min' | 'max';
 
@@ -142,43 +195,16 @@ interface PortfolioColumn {
   sortable?: boolean;
   filterable?: boolean;
   signed?: boolean;
+  optional?: boolean;
+  defaultVisible?: boolean;
 }
 
 interface HoldingDetailField {
   label: string;
-  key: PortfolioColumnKey | null;
+  key: PortfolioColumnKey;
   kind: PortfolioColumnKind;
-  source?: 'features' | 'fundamentals' | 'derivatives' | 'news' | 'missingEnrichment';
-  aliases?: readonly string[];
-  indicatorKey?: string;
-  headlineIndex?: number;
   signed?: boolean;
 }
-
-const TECHNICAL_INDICATOR_FIELDS: readonly { key: string; label: string }[] = [
-  { key: 'sma_20', label: 'SMA 20' },
-  { key: 'sma_50', label: 'SMA 50' },
-  { key: 'sma_200', label: 'SMA 200' },
-  { key: 'ema_21', label: 'EMA 21' },
-  { key: 'macd_line', label: 'MACD line' },
-  { key: 'macd_signal', label: 'MACD signal' },
-  { key: 'macd_hist', label: 'MACD histogram' },
-  { key: 'rsi_14', label: 'RSI 14' },
-  { key: 'bb_upper', label: 'Bollinger upper' },
-  { key: 'bb_lower', label: 'Bollinger lower' },
-  { key: 'bb_width_pct', label: 'Bollinger width %' },
-  { key: 'atr_14', label: 'ATR 14' },
-  { key: 'atr_percentile', label: 'ATR percentile' },
-  { key: 'squeeze_alert', label: 'Bollinger/Keltner squeeze' },
-  { key: 'adx_14', label: 'ADX 14' },
-  { key: 'choppiness_14', label: 'Choppiness 14' },
-  { key: 'mfi_14', label: 'MFI 14' },
-  { key: 'vpt', label: 'Volume-price trend' },
-  { key: 'rvol_20', label: 'Relative volume 20' },
-  { key: 'stoch_k', label: 'Stochastic %K' },
-  { key: 'roc_10', label: 'Rate of change 10' },
-  { key: 'dist_52w_high_pct', label: 'Distance from 52-week high %' }
-];
 
 interface ColumnFilter {
   text: string;
@@ -195,6 +221,7 @@ const ACTION_SORT_RANK: Readonly<Record<string, number>> = {
   SELL: 1,
   'STRONG SELL': 0,
   'NOT RATED': -1,
+  'NOT EVALUATED': -1,
   REJECTED: -2,
   'TRIM / EXIT': -2
 };
@@ -207,113 +234,43 @@ interface PortfolioThesisExecutionContext {
   storageScope: string;
 }
 
-const HOLDING_DETAIL_FIELDS: Readonly<Record<HoldingDetailTab, readonly HoldingDetailField[]>> = {
-  'Position & Risk': [
-    { label: 'Qty', key: 'quantity', kind: 'number' },
-    { label: 'Invested Value', key: 'investedValue', kind: 'currency' },
-    { label: 'Market Value', key: 'marketValue', kind: 'currency' },
-    { label: 'Portfolio Weight %', key: 'allocationPercentage', kind: 'percent', signed: true },
-    { label: 'Unrealized P&L', key: 'profitLoss', kind: 'currency' },
-    { label: '1D %', key: 'dailyChange', kind: 'percent', signed: true },
-    { label: '1M %', key: 'oneMonthChange', kind: 'percent', signed: true },
-    { label: '3M %', key: 'threeMonthChange', kind: 'percent', signed: true },
-    {
-      label: 'ATR Trailing Stop',
-      key: null,
-      kind: 'currency',
-      source: 'features',
-      aliases: ['atr_14']
-    }
-  ],
-  'Technicals & Gate': [
-    { label: 'TECH SCORE (X/22)', key: 'technicalScore', kind: 'text' },
-    { label: 'GATE WHY', key: 'gateReason', kind: 'text' }
-  ],
-  Fundamentals: [
-    {
-      label: 'Piotroski F-Score',
-      key: null,
-      kind: 'number',
-      source: 'fundamentals',
-      aliases: ['piotroski_f', 'piotroski_f_score']
-    },
-    {
-      label: 'Altman Z-Score',
-      key: null,
-      kind: 'number',
-      source: 'fundamentals',
-      aliases: ['altman_z', 'altman_z_score']
-    },
-    {
-      label: 'ROE',
-      key: null,
-      kind: 'percent',
-      source: 'fundamentals',
-      aliases: ['roe', 'return_on_equity']
-    },
-    {
-      label: 'ROCE',
-      key: null,
-      kind: 'percent',
-      source: 'fundamentals',
-      aliases: ['roce', 'return_on_capital_employed']
-    },
-    {
-      label: 'Promoter Pledging %',
-      key: null,
-      kind: 'percent',
-      source: 'fundamentals',
-      aliases: ['promoter_pledge_pct']
-    }
-  ],
-  'Options & News': [
-    {
-      label: 'PCR',
-      key: null,
-      kind: 'number',
-      source: 'derivatives',
-      aliases: ['pcr', 'pcr_oi', 'pcr_volume', 'put_call_ratio']
-    },
-    {
-      label: 'Max Pain',
-      key: null,
-      kind: 'number',
-      source: 'derivatives',
-      aliases: ['max_pain']
-    },
-    {
-      label: 'ATM IV',
-      key: null,
-      kind: 'percent',
-      source: 'derivatives',
-      aliases: ['atm_iv', 'atm_iv_pct', 'atm_implied_volatility']
-    },
-    {
-      label: 'Analyst consensus',
-      key: null,
-      kind: 'text',
-      source: 'news',
-      aliases: ['analyst_consensus', 'consensus', 'consensus_label']
-    }
-  ]
-};
+const MY_HOLDING_DETAIL_FIELDS: readonly HoldingDetailField[] = [
+  { label: 'Quantity', key: 'quantity', kind: 'number' },
+  { label: 'Average cost', key: 'averageCost', kind: 'currency' },
+  { label: 'Invested value', key: 'investedValue', kind: 'currency' },
+  { label: 'Market value', key: 'marketValue', kind: 'currency' },
+  { label: 'P&L', key: 'profitLoss', kind: 'currency', signed: true },
+  { label: 'Return %', key: 'returnPercentage', kind: 'percent', signed: true },
+  { label: 'Portfolio weight', key: 'allocationPercentage', kind: 'percent' },
+];
 
 const EQUITY_COLUMNS: readonly PortfolioColumn[] = [
-  { key: 'symbol', label: 'TICKER', kind: 'text', filterable: true },
-  { key: 'action', label: 'ACTION', kind: 'action', filterable: true },
-  { key: 'allocationPercentage', label: 'WEIGHT %', kind: 'percent', filterable: true },
-  { key: 'profitLoss', label: 'P&L', kind: 'currency', filterable: true, signed: true },
-  { key: 'returnPercentage', label: 'RETURN %', kind: 'percent', filterable: true, signed: true },
-  { key: 'dailyChange', label: '1D %', kind: 'percent', filterable: true, signed: true },
-  { key: 'oneMonthChange', label: '1M %', kind: 'percent', filterable: true, signed: true },
-  { key: 'threeMonthChange', label: '3M %', kind: 'percent', filterable: true, signed: true },
-  { key: 'marketPrice', label: 'LTP', kind: 'currency', filterable: true },
-  { key: 'averageCost', label: 'AVG COST', kind: 'currency', filterable: true },
-  { key: 'marketValue', label: 'MKT VALUE', kind: 'currency', filterable: true },
-  { key: 'horizon', label: 'HORIZON', kind: 'text', filterable: true },
-  { key: 'technicalScore', label: 'TECH SCORE', kind: 'text', filterable: true },
-  { key: 'gateReason', label: 'GATE WHY', kind: 'badge', filterable: true },
-  { key: 'aiReview', label: 'AI REVIEW', kind: 'text' }
+  { key: 'symbol', label: 'TICKER', kind: 'text', filterable: true, defaultVisible: true },
+  { key: 'action', label: 'ACTION', kind: 'action', filterable: true, defaultVisible: true },
+  { key: 'gateReason', label: 'GATE WHY', kind: 'badge', filterable: true, defaultVisible: true },
+  { key: 'allocationPercentage', label: 'WEIGHT %', kind: 'percent', filterable: true, defaultVisible: true },
+  { key: 'profitLoss', label: 'P&L', kind: 'currency', filterable: true, signed: true, defaultVisible: true },
+  { key: 'returnPercentage', label: 'RETURN %', kind: 'percent', filterable: true, signed: true, defaultVisible: true },
+  { key: 'dailyChange', label: '1D %', kind: 'percent', filterable: true, signed: true, defaultVisible: true },
+  { key: 'history', label: 'HISTORY', kind: 'text', filterable: true, sortable: false, defaultVisible: true },
+  { key: 'technicalScore', label: 'TECH SCORE', kind: 'text', filterable: true, defaultVisible: true },
+  { key: 'aiReview', label: 'AI THESIS', kind: 'text', filterable: true, defaultVisible: true },
+  { key: 'quantity', label: 'QUANTITY', kind: 'number', filterable: true, optional: true },
+  { key: 'averageCost', label: 'AVERAGE COST', kind: 'currency', filterable: true, optional: true },
+  { key: 'investedValue', label: 'INVESTED VALUE', kind: 'currency', filterable: true, optional: true },
+  { key: 'marketValue', label: 'MARKET VALUE', kind: 'currency', filterable: true, optional: true },
+  { key: 'marketPrice', label: 'LTP', kind: 'currency', filterable: true, optional: true },
+  { key: 'exchange', label: 'EXCHANGE', kind: 'text', filterable: true, optional: true },
+  { key: 'isin', label: 'ISIN', kind: 'text', filterable: true, optional: true },
+  { key: 'oneMonthChange', label: '1M %', kind: 'percent', filterable: true, signed: true, optional: true },
+  { key: 'threeMonthChange', label: '3M %', kind: 'percent', filterable: true, signed: true, optional: true },
+  { key: 'sixMonthChange', label: '6M %', kind: 'percent', filterable: true, signed: true, optional: true },
+  { key: 'oneYearChange', label: '1Y %', kind: 'percent', filterable: true, signed: true, optional: true },
+  { key: 'threeYearChange', label: '3Y %', kind: 'percent', filterable: true, signed: true, optional: true },
+  { key: 'fiveYearChange', label: '5Y %', kind: 'percent', filterable: true, signed: true, optional: true },
+  { key: 'horizon', label: 'INVESTMENT HORIZON', kind: 'text', filterable: true, optional: true },
+  { key: 'relativeVolume', label: 'RELATIVE VOLUME', kind: 'number', filterable: true, optional: true },
+  { key: 'adx', label: 'ADX', kind: 'number', filterable: true, optional: true }
 ];
 
 const TRADING_COLUMNS: readonly PortfolioColumn[] = [
@@ -333,19 +290,15 @@ const TRADING_COLUMNS: readonly PortfolioColumn[] = [
 ];
 
 const MUTUAL_FUND_COLUMNS: readonly PortfolioColumn[] = [
-  { key: 'fund', label: 'Fund', kind: 'text', filterable: true },
-  { key: 'folio', label: 'Folio', kind: 'text', sortable: false },
-  { key: 'isin', label: 'ISIN', kind: 'text', sortable: false },
-  { key: 'units', label: 'Units', kind: 'number', filterable: true },
+  { key: 'fund', label: 'Fund name', kind: 'text', filterable: true },
+  { key: 'units', label: 'Quantity', kind: 'number', filterable: true },
   { key: 'averageNav', label: 'Average NAV', kind: 'currency', filterable: true },
   { key: 'latestNav', label: 'Latest NAV', kind: 'currency', filterable: true },
-  { key: 'investedValue', label: 'Invested value', kind: 'currency', sortable: false },
-  { key: 'currentValue', label: 'Current value', kind: 'currency', filterable: true },
-  { key: 'profitLoss', label: 'P&L', kind: 'currency', filterable: true },
-  { key: 'returnPercentage', label: 'Return', kind: 'percent', filterable: true, signed: true },
-  { key: 'allocationPercentage', label: 'Allocation %', kind: 'percent', filterable: true },
-  { key: 'navDate', label: 'NAV date', kind: 'text', sortable: false },
-  { key: 'signal', label: 'Signal', kind: 'text' }
+  { key: 'investedValue', label: 'Invested value', kind: 'currency', filterable: true },
+  { key: 'currentValue', label: 'Market value', kind: 'currency', filterable: true },
+  { key: 'profitLoss', label: 'P&L', kind: 'currency', filterable: true, signed: true },
+  { key: 'returnPercentage', label: 'Return %', kind: 'percent', filterable: true, signed: true },
+  { key: 'allocationPercentage', label: 'Allocation %', kind: 'percent', filterable: true }
 ];
 
 @Component({
@@ -359,13 +312,15 @@ const MUTUAL_FUND_COLUMNS: readonly PortfolioColumn[] = [
     MetricCardComponent,
     LoadingComponent,
     ErrorMessageComponent,
-    GghpDataTableComponent
+    GghpDataTableComponent,
+    EquityResearchDetailsComponent
   ],
   templateUrl: './dashboard.component.html',
   styleUrl: './dashboard.component.scss'
 })
 export class DashboardComponent implements OnInit {
   private readonly store = inject(Store);
+  private readonly researchDetailBuilder = inject(EquityResearchDetailService);
   private readonly researchWorkspace = inject(ResearchWorkspaceService);
   private readonly authentication = inject(AUTHENTICATION);
   private readonly settingsStorage = inject(SettingsStorageService);
@@ -385,6 +340,41 @@ export class DashboardComponent implements OnInit {
   ));
   readonly summary = this.store.selectSignal(selectPortfolioSummary);
   readonly holdings = this.store.selectSignal(selectCalculatedHoldings);
+  readonly portfolioEquityHoldings = computed(() =>
+    this.holdings().filter(holding => (holding.assetType ?? 'Equity') === 'Equity')
+  );
+  readonly publishedCatalog = this.store.selectSignal(selectPublishedCatalog);
+  readonly publishedRows = this.store.selectSignal(selectPublishedRows);
+  readonly publishedRowsBatchId = this.store.selectSignal(selectPublishedRowsBatchId);
+  readonly publishedRowsRequestedBatchId =
+    this.store.selectSignal(selectPublishedRowsRequestedBatchId);
+  readonly publishedRowsRequestedInstrumentKeys =
+    this.store.selectSignal(selectPublishedRowsRequestedInstrumentKeys);
+  readonly publishedRowsRequestedJevSettings =
+    this.store.selectSignal(selectPublishedRowsRequestedJevSettings);
+  readonly jevSettings = this.store.selectSignal(selectJevSettings);
+  readonly publishedSnapshotLoading = this.store.selectSignal(selectSnapshotLoading);
+  readonly publishedSnapshotError = this.store.selectSignal(selectSnapshotError);
+  readonly currentPublishedRows = computed(() => {
+    const catalogBatchId = this.publishedCatalog()?.batchId;
+    const rowsBatchId = this.publishedRowsBatchId();
+    return catalogBatchId && rowsBatchId && catalogBatchId !== rowsBatchId
+      ? []
+      : this.publishedRows();
+  });
+  readonly portfolioResearchPublishedAt = computed(() => {
+    const timestamps = this.holdings()
+      .map(holding =>
+        holding.researchPublishedAt
+        ?? holding.enrichment?.researchPublishedAt
+        ?? null
+      )
+      .filter((value): value is string => !!value && value.trim().length > 0);
+    if (timestamps.length === 0) {
+      return null;
+    }
+    return timestamps.sort((left, right) => right.localeCompare(left))[0];
+  });
   readonly portfolioTotalValue = computed(() => {
     const sync = this.selectedBrokerSync();
     return sync?.availableCash == null
@@ -415,6 +405,8 @@ export class DashboardComponent implements OnInit {
     DHAN: this.createBrokerCredentialForm(BROKER_CONFIGURATION_DEFINITIONS.DHAN)
   };
   private activeBrokerConsentScope: string | null = null;
+  private publishedCatalogRequested = false;
+  private lastPortfolioResearchRequest = '';
   private brokerConsentGeneration = 0;
   readonly selectedHoldingsTab = signal<HoldingsTab>('Equities');
   readonly holdingsTabs: readonly HoldingsTab[] = [
@@ -489,7 +481,8 @@ export class DashboardComponent implements OnInit {
       case 'Trading':
         return 'The broker returned no open trading positions.';
       case 'Mutual Funds':
-        return 'No mutual-fund holdings were returned by the connected broker. Check the Mutual Funds tab to import a statement.';
+        return this.mutualFundStatusMessage()
+          ?? 'Mutual-fund holdings have not been synchronized yet.';
       case 'F&O':
         return 'Options and futures are not separately classified by the connected broker yet.';
       case 'AI Thesis':
@@ -499,19 +492,37 @@ export class DashboardComponent implements OnInit {
   readonly tableColumns = computed(() =>
     this.columnsForTab(this.selectedHoldingsTab())
   );
-  readonly equityTableColumns: readonly GghpDataTableColumn<CalculatedHolding>[] =
-    EQUITY_COLUMNS.map(column => ({
+  private readonly historyCellRenderer =
+    signal<TemplateRef<GghpDataTableCellContext<CalculatedHolding>> | null>(null);
+  private readonly mutualFundDetailsRenderer =
+    signal<TemplateRef<GghpDataTableDetailContext<BrokerMutualFundHolding>> | null>(null);
+  @ViewChild('historyCellTemplate')
+  set historyCellTemplate(
+    template: TemplateRef<GghpDataTableCellContext<CalculatedHolding>> | undefined
+  ) {
+    this.historyCellRenderer.set(template ?? null);
+  }
+  @ViewChild('mutualFundDetailsTemplate')
+  set mutualFundDetailsTemplate(
+    template: TemplateRef<GghpDataTableDetailContext<BrokerMutualFundHolding>> | undefined
+  ) {
+    this.mutualFundDetailsRenderer.set(template ?? null);
+  }
+  readonly equityTableColumns = computed<readonly GghpDataTableColumn<CalculatedHolding>[]>(() => {
+    const historyCellTemplate = this.historyCellRenderer();
+    return EQUITY_COLUMNS.map(column => ({
       key: column.key,
       label: column.label,
       kind: column.kind,
+      optional: column.optional,
+      defaultVisible: column.defaultVisible ?? (column.optional ? false : true),
       value: holding => this.valueFor(holding, column.key),
       formatter: (_value, holding) => this.formatEquityPortfolioValue(holding, column),
+      renderer: column.key === 'history' ? historyCellTemplate ?? undefined : undefined,
       sortable: column.sortable,
       sortValue: column.key === 'technicalScore'
         ? holding => {
-            const score = holding.positiveChecks
-              ?? holding.enrichment?.positiveChecks
-              ?? null;
+            const score = this.holdingPositiveChecks(holding);
             return score === null ? null : score / 22;
           }
         : column.key === 'horizon'
@@ -529,18 +540,22 @@ export class DashboardComponent implements OnInit {
         ? 'action'
         : column.key === 'gateReason'
           ? 'gate'
-          : ['profitLoss', 'returnPercentage'].includes(column.key)
+          : SIGNED_PERFORMANCE_COLUMNS.has(column.key)
             ? 'financial-sign'
             : undefined,
       tone: column.key === 'action'
         ? holding => this.actionTone(holding)
+        : column.key === 'allocationPercentage'
+          ? holding => this.portfolioWeightPercentage(holding) > 20
+            ? 'warning'
+            : 'muted'
         : column.key === 'gateReason'
           ? holding => this.gateTone(holding)
           : column.key === 'horizon'
             ? holding => this.actionTone(holding)
             : column.key === 'aiReview'
               ? holding => this.aiReviewTone(holding)
-          : ['profitLoss', 'returnPercentage'].includes(column.key)
+          : SIGNED_PERFORMANCE_COLUMNS.has(column.key)
             ? holding => this.financialSign(holding, column.key)
             : undefined,
       badges: column.key === 'symbol'
@@ -555,19 +570,24 @@ export class DashboardComponent implements OnInit {
         : undefined,
       meter: column.key === 'technicalScore'
         ? holding => {
-            const score = holding.positiveChecks
-              ?? holding.enrichment?.positiveChecks
-              ?? null;
+            const score = this.holdingPositiveChecks(holding);
             return score === null
               ? null
               : { value: score, max: 22, label: 'Technical score' };
           }
         : undefined
     }));
+  });
   readonly equityDefaultSort: GghpDataTableSort = {
     key: 'action',
     direction: 'desc'
   };
+  readonly mutualFundDefaultSort: GghpDataTableSort = {
+    key: 'fund',
+    direction: 'asc'
+  };
+  readonly mutualFundPageSizeOptions = [10, 25, 50, 100] as const;
+  readonly expandedMutualFundKeys = signal<ReadonlySet<string>>(new Set());
   readonly equityPageSizeOptions = [10, 25, 50, 100] as const;
   readonly equityToolbarActions = computed<readonly GghpDataTableAction<CalculatedHolding>[]>(() => [
     {
@@ -612,13 +632,8 @@ export class DashboardComponent implements OnInit {
   readonly columnFilters = signal<Partial<Record<PortfolioColumnKey, ColumnFilter>>>({});
   readonly selectedHoldingKeys = signal<ReadonlySet<string>>(new Set());
   readonly expandedHoldingKeys = signal<ReadonlySet<string>>(new Set());
-  readonly selectedHoldingDetailTabs = signal<ReadonlyMap<string, HoldingDetailTab>>(new Map());
-  readonly holdingDetailTabs: readonly HoldingDetailTab[] = [
-    'Position & Risk',
-    'Technicals & Gate',
-    'Fundamentals',
-    'Options & News'
-  ];
+  readonly openHistoryKey = signal<string | null>(null);
+  readonly myHoldingDetailFields = MY_HOLDING_DETAIL_FIELDS;
   readonly cartMessage = signal<string | null>(null);
   readonly cartError = signal<string | null>(null);
   readonly emptyCartSelectionNotice = signal(false);
@@ -670,6 +685,109 @@ export class DashboardComponent implements OnInit {
     const broker = this.selectedBroker();
     return broker ? this.brokerSyncResults()[broker.id] ?? null : null;
   });
+  readonly mutualFundHoldings = computed<BrokerMutualFundHolding[]>(() => {
+    const sync = this.selectedBrokerSync();
+    const holdings = sync?.mutualFundHoldings;
+    const summaryHoldings = sync?.mutualFunds.holdings ?? [];
+    if (holdings?.length
+      || (holdings !== undefined
+        && sync?.feedDiagnostics.MUTUAL_FUNDS?.status === 'SUCCESS'
+        && summaryHoldings.length === 0)) {
+      return holdings ?? [];
+    }
+    return summaryHoldings.map(holding => ({
+      instrumentKey: holding.instrumentKey ?? holding.enrichment?.instrumentKey ?? null,
+      folio: null,
+      fund: holding.symbol,
+      quantity: holding.quantity,
+      averagePrice: holding.averageCost,
+      lastPrice: holding.marketPrice,
+      lastPriceDate: null,
+      pnl: holding.profitLoss,
+      pledgedQuantity: null,
+      investedValue: Math.abs(holding.quantity * holding.averageCost),
+      marketValue: holding.marketValue,
+      returnPercentage: holding.returnPercentage,
+      allocationPercentage: holding.allocationPercentage
+    }));
+  });
+  readonly mutualFundStatusMessage = computed(() => {
+    const sync = this.selectedBrokerSync();
+    const status = sync?.feedDiagnostics.MUTUAL_FUNDS?.status;
+    const hasSavedRows = this.mutualFundHoldings().length > 0;
+    if (status === 'SUCCESS') {
+      if (!Array.isArray(sync?.mutualFundHoldings) && !hasSavedRows) {
+        return 'Mutual-fund holdings temporarily unavailable.';
+      }
+      return hasSavedRows
+        ? 'Mutual-fund holdings refreshed.'
+        : sync?.broker === 'UPSTOX'
+          ? 'No mutual-fund holdings in this Upstox account.'
+          : 'No mutual-fund holdings in this account.';
+    }
+    if (status === 'ERROR' || status === 'UNAVAILABLE') {
+      return hasSavedRows
+        ? 'Showing previously saved mutual-fund holdings.'
+        : 'Mutual-fund holdings temporarily unavailable.';
+    }
+    if (status === 'UNSUPPORTED') {
+      return 'Mutual-fund holdings are unsupported by this broker.';
+    }
+    return null;
+  });
+  readonly mutualFundStatusRole = computed(() => {
+    const status = this.selectedBrokerSync()?.feedDiagnostics.MUTUAL_FUNDS?.status;
+    return (status === 'ERROR' || status === 'UNAVAILABLE')
+      && this.mutualFundHoldings().length === 0
+      ? 'alert'
+      : 'status';
+  });
+  readonly mutualFundTableColumns =
+    computed<readonly GghpDataTableColumn<BrokerMutualFundHolding>[]>(() =>
+      MUTUAL_FUND_COLUMNS.map(column => {
+        const value = (holding: BrokerMutualFundHolding) =>
+          this.mutualFundValue(holding, column.key);
+        const isText = column.kind === 'text';
+        return {
+          key: column.key,
+          label: column.label,
+          kind: column.kind,
+          value,
+          formatter: cell => this.formatMutualFundValue(cell, column.kind),
+          sortValue: holding => this.sortableValue(value(holding)),
+          filter: column.filterable
+            ? isText
+              ? { type: 'text' as const, value: holding => value(holding) as string | null }
+              : {
+                  type: 'number' as const,
+                  value: holding => this.numericValue(value(holding))
+                }
+            : undefined,
+          dataAttribute: column.signed ? 'financial-sign' as const : undefined,
+          tone: column.signed
+            ? holding => this.mutualFundTone(this.mutualFundValue(holding, column.key))
+            : undefined
+        };
+      })
+    );
+  readonly mutualFundExpandableConfig = computed(() => {
+    const template = this.mutualFundDetailsRenderer();
+    return template
+      ? {
+          template,
+          expandedKeys: this.expandedMutualFundKeys(),
+          rowLabel: (holding: BrokerMutualFundHolding) =>
+            holding.fund ?? holding.instrumentKey ?? 'Mutual fund',
+          detailsId: (holding: BrokerMutualFundHolding) =>
+            `mutual-fund-details-${encodeURIComponent(this.mutualFundRowIdentity(holding))}`
+        }
+      : null;
+  });
+  readonly mutualFundRowIdentity = (holding: BrokerMutualFundHolding): string =>
+    [holding.instrumentKey, holding.folio, holding.fund]
+      .filter((value): value is string => !!value)
+      .join('|')
+      || JSON.stringify(holding);
   readonly selectedBrokerSyncError = computed(() => {
     const broker = this.selectedBroker();
     return broker ? this.brokerSyncErrors()[broker.id] ?? null : null;
@@ -743,6 +861,59 @@ export class DashboardComponent implements OnInit {
   private portfolioThesisCartPreviewGeneration = 0;
 
   constructor() {
+    effect(() => {
+      const holdings = this.portfolioEquityHoldings();
+      if (this.loading() || holdings.length === 0) {
+        return;
+      }
+
+      const rows = this.currentPublishedRows();
+      if (holdings.every(holding => this.findHoldingResearchRow(holding, rows))) {
+        return;
+      }
+
+      const catalog = this.publishedCatalog();
+      if (!catalog) {
+        if (!this.publishedCatalogRequested && !this.publishedSnapshotLoading()) {
+          this.publishedCatalogRequested = true;
+          this.store.dispatch(loadPublishedCatalog());
+        }
+        return;
+      }
+      if (!['AVAILABLE', 'PARTIAL'].includes(catalog.status)) {
+        return;
+      }
+
+      const instrumentKeys = [
+        ...new Set(
+          holdings
+            .map(holding =>
+              portfolioListingForHolding(holding, catalog.listings)?.instrumentKey ?? ''
+            )
+            .filter(Boolean)
+            .map(normalizeResearchInstrumentKey)
+        )
+      ].sort();
+      if (instrumentKeys.length === 0) {
+        return;
+      }
+      const settings = this.jevSettings();
+      const requestMatchesCachedState =
+        this.publishedRowsRequestedBatchId() === catalog.batchId &&
+        JSON.stringify(this.publishedRowsRequestedInstrumentKeys()) ===
+          JSON.stringify(instrumentKeys) &&
+        JSON.stringify(this.publishedRowsRequestedJevSettings()) === JSON.stringify(settings);
+      if (requestMatchesCachedState || this.publishedSnapshotLoading()) {
+        return;
+      }
+
+      const requestKey = JSON.stringify([catalog.batchId, instrumentKeys, settings]);
+      if (requestKey === this.lastPortfolioResearchRequest) {
+        return;
+      }
+      this.lastPortfolioResearchRequest = requestKey;
+      this.store.dispatch(loadPublishedRows({ instrumentKeys, jevSettings: settings }));
+    });
     effect(() => {
       const scopeKey = this.authenticatedStorageScopeKey();
       if (scopeKey === this.activeBrokerConsentScope) {
@@ -1064,13 +1235,12 @@ export class DashboardComponent implements OnInit {
     if (key === 'volume') {
       return this.valueFor(holding, key) === null ? null : 'neutral';
     }
-    const value = key === 'profitLoss'
-      ? holding.profitLoss
-      : key === 'returnPercentage'
-        ? holding.returnPercentage
-        : null;
-    if (value === null || !Number.isFinite(value)) {
+    if (!SIGNED_PERFORMANCE_COLUMNS.has(key)) {
       return null;
+    }
+    const value = this.valueFor(holding, key);
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      return 'neutral';
     }
     return value > 0 ? 'positive' : value < 0 ? 'negative' : 'neutral';
   }
@@ -1188,238 +1358,92 @@ export class DashboardComponent implements OnInit {
     });
   }
 
-  selectedHoldingDetailTab(holding: CalculatedHolding): HoldingDetailTab {
-    return this.selectedHoldingDetailTabs().get(this.holdingKey(holding))
-      ?? 'Position & Risk';
+  holdingResearchDetailGroups(holding: CalculatedHolding): readonly ScannerDetailGroup[] | null {
+    const publishedRow = this.holdingPublishedResearch(holding);
+    return publishedRow
+      ? this.researchDetailBuilder.scannerDetailGroups(
+          publishedRow,
+          this.jevSettings(),
+          EQUITY_JEV_RULE_CONTROLS,
+        )
+      : null;
   }
 
-  selectHoldingDetailTab(
-    holding: CalculatedHolding,
-    tab: HoldingDetailTab
-  ): void {
-    const key = this.holdingKey(holding);
-    this.selectedHoldingDetailTabs.update(current => {
-      const next = new Map(current);
-      next.set(key, tab);
-      return next;
-    });
-  }
-
-  holdingDetailFields(
-    tab: HoldingDetailTab,
-    holding: CalculatedHolding
-  ): readonly HoldingDetailField[] {
-    if (tab === 'Technicals & Gate') {
-      return [
-        ...HOLDING_DETAIL_FIELDS[tab],
-        ...TECHNICAL_INDICATOR_FIELDS.map(({ key, label }) => ({
-          label,
-          key: null,
-          kind: 'text' as const,
-          source: 'features' as const,
-          aliases: [key],
-          indicatorKey: key
-        }))
-      ];
-    }
-    if (tab === 'Options & News') {
-      const enrichment = holding.enrichment?.details?.stage3Enrichment;
-      if (!enrichment) {
-        return [{
-          label: 'Options & News',
-          key: null,
-          kind: 'text',
-          source: 'missingEnrichment'
-        }];
-      }
-      const news = this.researchSection(enrichment, 'news_and_consensus');
-      const headlines = this.researchList(news, 'recent_headlines', 'headlines');
-      const headlineFields = headlines.slice(0, 7).flatMap((article, index) => {
-        const title = this.researchHeadlineTitle(article);
-        return title === null || title === undefined || title === ''
-          ? []
-          : [{
-              label: `Headline ${index + 1}`,
-              key: null,
-              kind: 'text' as const,
-              source: 'news' as const,
-              headlineIndex: index
-            }];
-      });
-      return [
-        ...HOLDING_DETAIL_FIELDS[tab],
-        ...(headlineFields.length > 0
-          ? headlineFields
-          : [{
-              label: '7-day headlines',
-              key: null,
-              kind: 'text' as const,
-              source: 'news' as const
-            }])
-      ];
-    }
-    return HOLDING_DETAIL_FIELDS[tab];
-  }
-
-  formatHoldingDetailValue(
+  holdingDetailTone(
     holding: CalculatedHolding,
     field: HoldingDetailField
-  ): string {
-    if (field.source === 'missingEnrichment') {
-      return 'Not enriched in DB yet';
+  ): string | null {
+    if (field.key === 'action') {
+      return this.actionTone(holding);
     }
-    if (field.indicatorKey) {
-      const features = holding.enrichment?.details?.features;
-      const value = this.researchValue(features, [field.indicatorKey]);
-      return `${this.formatTechnicalValue(value)} · ${this.holdingDetailIndicatorStatus(holding, field.indicatorKey)}`;
+    if (field.key === 'gateReason') {
+      return this.gateTone(holding);
     }
-    if (field.label === 'ATR Trailing Stop') {
-      const atr = this.researchNumber(
-        holding.enrichment?.details?.features,
-        ['atr_14']
-      );
-      return atr === null || holding.marketPrice <= 0
-        ? '—'
-        : this.formatDetailCurrency(holding.marketPrice - 2 * atr);
+    if (field.key === 'allocationPercentage') {
+      return this.portfolioWeightPercentage(holding) > 20 ? 'warning' : 'muted';
     }
-    if (field.key !== null) {
-      const value = this.valueFor(holding, field.key);
-      if (value === null) {
-        return '—';
-      }
-      if (field.label === 'Qty' && typeof value === 'number') {
-        return String(value);
-      }
-      if (field.kind === 'currency' && typeof value === 'number') {
-        return this.formatDetailCurrency(value);
-      }
-      return this.formatPortfolioValue(holding, {
-        key: field.key,
-        label: field.label,
-        kind: field.kind,
-        signed: field.signed
-      });
-    }
-    if (field.headlineIndex !== undefined) {
-      const enrichment = holding.enrichment?.details?.stage3Enrichment;
-      const news = this.researchSection(enrichment, 'news_and_consensus');
-      const articles = this.researchList(news, 'recent_headlines', 'headlines');
-      const title = this.researchHeadlineTitle(articles[field.headlineIndex]);
-      return title === null || title === undefined || title === ''
-        ? '—'
-        : String(title);
-    }
-    const source = this.researchDetailSource(holding, field.source);
-    const value = this.researchValue(source, field.aliases ?? []);
-    if (value === null || value === undefined) {
-      return field.label === '7-day headlines' ? 'Not enriched in DB yet' : '—';
-    }
-    return field.kind === 'percent' ? `${String(value)}%` : String(value);
-  }
-
-  holdingDetailIndicatorStatus(
-    holding: CalculatedHolding,
-    key: string
-  ): string {
-    const features = holding.enrichment?.details?.features;
-    const value = this.researchNumber(features, [key]);
-    if (value === null) {
-      return this.researchValue(features, [key]) === null ? 'Unavailable' : 'Neutral';
-    }
-    const price = this.researchNumber(features, ['last_price']);
-    const other = (name: string) => this.researchNumber(features, [name]);
-    switch (key) {
-      case 'sma_20':
-      case 'sma_50':
-      case 'sma_200':
-      case 'ema_21':
-        return price === null ? 'Negative' : price > value ? 'Positive' : 'Negative';
-      case 'macd_line': {
-        const signal = other('macd_signal');
-        return signal === null ? 'Neutral' : value > signal ? 'Positive' : 'Negative';
-      }
-      case 'macd_signal':
-      case 'macd_hist':
-        return value > 0 ? 'Positive' : 'Negative';
-      case 'rsi_14':
-        return value >= 50 && value <= 70
-          ? 'Positive'
-          : value > 70 || value < 40 ? 'Negative' : 'Neutral';
-      case 'bb_lower':
-        return price !== null && price >= value ? 'Positive' : 'Negative';
-      case 'bb_upper':
-      case 'bb_width_pct':
-      case 'atr_14':
-      case 'atr_percentile':
-      case 'squeeze_alert':
-        return 'Neutral';
-      case 'adx_14':
-        return value >= 18 ? 'Positive' : 'Negative';
-      case 'choppiness_14':
-        return value <= 61.8 ? 'Positive' : 'Negative';
-      case 'mfi_14':
-        return value >= 50 ? 'Positive' : 'Negative';
-      case 'vpt':
-      case 'roc_10':
-        return value > 0 ? 'Positive' : 'Negative';
-      case 'rvol_20':
-        return value >= 1 ? 'Positive' : 'Negative';
-      case 'stoch_k':
-        return value >= 20 && value <= 80 ? 'Positive' : 'Neutral';
-      case 'dist_52w_high_pct':
-        return value >= -10 ? 'Positive' : 'Negative';
-      default:
-        return 'Neutral';
-    }
-  }
-
-  holdingDetailIndicatorTone(status: string): string {
-    return status === 'Positive'
-      ? 'positive'
-      : status === 'Negative'
-        ? 'negative'
-        : status === 'Unavailable' ? 'unavailable' : 'neutral';
-  }
-
-  private researchDetailSource(
-    holding: CalculatedHolding,
-    source: HoldingDetailField['source']
-  ): Record<string, unknown> | null {
-    const details = holding.enrichment?.details;
-    if (source === 'features') {
-      return details?.features ?? null;
-    }
-    if (source === 'fundamentals') {
-      return details?.fundamentals ?? null;
-    }
-    const enrichment = details?.stage3Enrichment;
-    if (source === 'derivatives') {
-      return holding.fno === true
-        ? this.researchSection(enrichment, 'derivatives')
-        : null;
-    }
-    if (source === 'news') {
-      return this.researchSection(enrichment, 'news_and_consensus');
+    if (field.key === 'profitLoss' || field.key === 'returnPercentage') {
+      return this.financialSign(holding, field.key);
     }
     return null;
   }
 
-  private researchHeadlineTitle(article: unknown): unknown {
-    if (typeof article === 'string') {
-      return article;
-    }
-    return this.researchValue(article, ['title']);
+
+
+  holdingResearchStatus(holding: CalculatedHolding): string | null {
+    return holding.researchStatus ?? holding.enrichment?.researchStatus ?? null;
   }
 
-  private researchSection(
-    value: Record<string, unknown> | null | undefined,
-    key: string
-  ): Record<string, unknown> {
-    const section = value?.[key];
-    return section !== null && typeof section === 'object' && !Array.isArray(section)
-      ? section as Record<string, unknown>
-      : {};
+  formatPortfolioTimestamp(value: string): string {
+    return this.formatSyncAt(value);
   }
+
+  formatHoldingDetailValue(holding: CalculatedHolding, field: HoldingDetailField): string {
+    return this.valueFor(holding, field.key) === null
+      ? '—'
+      : this.formatPortfolioValue(holding, field);
+  }
+
+
+
+
+
+
+
+
+
+  private holdingPublishedResearch(
+    holding: CalculatedHolding
+  ): PublishedEquityScannerRow | null {
+    const listing = portfolioListingForHolding(
+      holding,
+      this.publishedCatalog()?.listings ?? []
+    );
+    return findPublishedResearchForHolding(
+      holding,
+      listing,
+      this.currentPublishedRows()
+    );
+  }
+
+  private findHoldingResearchRow(
+    holding: CalculatedHolding,
+    rows: readonly PublishedEquityScannerRow[]
+  ): PublishedEquityScannerRow | null {
+    const listing = portfolioListingForHolding(
+      holding,
+      this.publishedCatalog()?.listings ?? []
+    );
+    return findPublishedResearchForHolding(holding, listing, rows);
+  }
+
+
+
+
+
+
+
+
 
   private researchList(
     value: Record<string, unknown>,
@@ -1472,24 +1496,7 @@ export class DashboardComponent implements OnInit {
     return candidate;
   }
 
-  private formatTechnicalValue(value: unknown): string {
-    if (value === null || value === undefined) {
-      return 'Unavailable';
-    }
-    if (typeof value === 'boolean') {
-      return value ? 'Yes' : 'No';
-    }
-    if (typeof value === 'number' && Number.isFinite(value)) {
-      return value.toFixed(2);
-    }
-    if (typeof value === 'string') {
-      const parsed = Number(value);
-      return value.trim() !== '' && Number.isFinite(parsed)
-        ? parsed.toFixed(2)
-        : value;
-    }
-    return String(value);
-  }
+
 
   private formatDetailCurrency(value: number): string {
     const formatted = new Intl.NumberFormat('en-US', {
@@ -1503,15 +1510,6 @@ export class DashboardComponent implements OnInit {
 
   holdingDetailsId(holding: CalculatedHolding): string {
     return `portfolio-holding-details-${encodeURIComponent(this.holdingKey(holding))}`;
-  }
-
-  holdingDetailTabId(
-    holding: CalculatedHolding,
-    tab: HoldingDetailTab
-  ): string {
-    return `${this.holdingDetailsId(holding)}-${tab
-      .toLowerCase()
-      .replaceAll(/[^a-z0-9]+/g, '-')}`;
   }
 
   async addSelectedToCart(): Promise<void> {
@@ -1557,6 +1555,70 @@ export class DashboardComponent implements OnInit {
     this.expandedHoldingKeys.set(keys);
   }
 
+  updateExpandedMutualFunds(keys: ReadonlySet<string>): void {
+    this.expandedMutualFundKeys.set(keys);
+  }
+
+  hasAvailableHistory(holding: CalculatedHolding): boolean {
+    return this.historicalPeriodValues(holding).some(period => period.value !== null);
+  }
+
+  historicalPeriodValues(
+    holding: CalculatedHolding
+  ): readonly { label: string; value: number | null }[] {
+    const features = holding.enrichment?.details?.features;
+    const period = (aliases: readonly string[]) =>
+      this.researchNumber(features, aliases);
+    return [
+      { label: '1W', value: period(['return_1w_pct', 'one_week_return_pct', 'return_7d_pct']) },
+      { label: '1M', value: holding.oneMonthChangePercentage
+        ?? holding.enrichment?.oneMonthChangePercentage
+        ?? period(['return_1m_pct', 'one_month_return_pct']) },
+      { label: '3M', value: holding.threeMonthChangePercentage
+        ?? holding.enrichment?.threeMonthChangePercentage
+        ?? period(['return_3m_pct', 'three_month_return_pct']) },
+      { label: '6M', value: period(['return_6m_pct', 'six_month_return_pct', 'return_6month_pct']) },
+      { label: '1Y', value: period(['return_1y_pct', 'one_year_return_pct', 'return_12m_pct']) },
+      { label: '3Y', value: period(['return_3y_pct', 'three_year_return_pct', 'return_36m_pct']) },
+      { label: '5Y', value: period(['return_5y_pct', 'five_year_return_pct', 'return_60m_pct']) }
+    ];
+  }
+
+  formatHistoryValue(value: number): string {
+    if (!Number.isFinite(value)) {
+      return 'N/A';
+    }
+    const formatted = `${Math.abs(value).toFixed(2)}%`;
+    return value > 0 ? `+${formatted}` : value < 0 ? `-${formatted}` : '0.00%';
+  }
+
+  toggleHistory(holding: CalculatedHolding, event: Event): void {
+    event.stopPropagation();
+    const key = this.holdingKey(holding);
+    this.openHistoryKey.set(this.openHistoryKey() === key ? null : key);
+  }
+
+  openHistory(holding: CalculatedHolding): void {
+    this.openHistoryKey.set(this.holdingKey(holding));
+  }
+
+  closeHistory(): void {
+    this.openHistoryKey.set(null);
+  }
+
+  @HostListener('document:keydown.escape')
+  onHistoryEscape(): void {
+    this.closeHistory();
+  }
+
+  @HostListener('document:pointerdown', ['$event'])
+  onHistoryOutsidePointer(event: PointerEvent): void {
+    const target = event.target;
+    if (target instanceof Element && !target.closest('.history-popover-shell')) {
+      this.closeHistory();
+    }
+  }
+
   handleEquityTableAction(event: GghpDataTableActionEvent<CalculatedHolding>): void {
     const columns = this.equityColumnsForTable(event.columns);
     switch (event.actionId) {
@@ -1573,7 +1635,10 @@ export class DashboardComponent implements OnInit {
   }
 
   portfolioCsv(): string {
-    return this.portfolioCsvFor(this.filteredHoldings(), this.tableColumns());
+    const columns = this.selectedHoldingsTab() === 'Equities'
+      ? EQUITY_COLUMNS.filter(column => !column.optional)
+      : this.tableColumns();
+    return this.portfolioCsvFor(this.filteredHoldings(), columns);
   }
 
   private portfolioCsvFor(
@@ -2682,7 +2747,7 @@ export class DashboardComponent implements OnInit {
             'BUY',
             'WATCH',
             'TRIM / EXIT',
-            'NOT RATED'
+            'NOT EVALUATED'
           ].map(action => ({ label: action, value: action }))
         };
       case 'dailyChange':
@@ -2723,9 +2788,7 @@ export class DashboardComponent implements OnInit {
         return {
           type: 'select',
           value: holding => {
-            const score = holding.positiveChecks
-              ?? holding.enrichment?.positiveChecks
-              ?? null;
+            const score = this.holdingPositiveChecks(holding);
             return score === null ? null : score / 22 * 100;
           },
           options: [
@@ -2742,13 +2805,47 @@ export class DashboardComponent implements OnInit {
           value: holding => this.sortableValue(this.valueFor(holding, 'gateReason')),
           placeholder: 'Search gate reason'
         };
+      case 'aiReview':
+        return {
+          type: 'select',
+          value: holding => this.aiThesisStatus(holding),
+          options: [
+            { label: 'Available', value: 'Available' },
+            { label: 'Pending', value: 'Pending' },
+            { label: 'Not available', value: 'Not available' }
+          ]
+        };
+      case 'history':
+        return {
+          type: 'select',
+          value: holding => this.hasAvailableHistory(holding) ? 'Available' : 'Not available',
+          options: [
+            { label: 'Available', value: 'Available' },
+            { label: 'Not available', value: 'Not available' }
+          ]
+        };
+      case 'exchange':
+      case 'isin':
+        return {
+          type: 'text',
+          value: holding => this.valueFor(holding, column.key),
+          placeholder: `Search ${column.label.toLocaleLowerCase()}`
+        };
       case 'allocationPercentage':
       case 'profitLoss':
       case 'returnPercentage':
       case 'threeMonthChange':
+      case 'sixMonthChange':
+      case 'oneYearChange':
+      case 'threeYearChange':
+      case 'fiveYearChange':
       case 'marketPrice':
       case 'averageCost':
       case 'marketValue':
+      case 'quantity':
+      case 'investedValue':
+      case 'relativeVolume':
+      case 'adx':
         return numberFilter(holding =>
           this.numericValue(this.valueFor(holding, column.key))
         );
@@ -2759,6 +2856,66 @@ export class DashboardComponent implements OnInit {
 
   private numericValue(value: unknown): number | null {
     return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  }
+
+  private mutualFundValue(
+    holding: BrokerMutualFundHolding,
+    key: PortfolioColumnKey
+  ): string | number | null {
+    switch (key) {
+      case 'fund':
+        return holding.fund;
+      case 'units':
+        return holding.quantity;
+      case 'averageNav':
+        return holding.averagePrice;
+      case 'latestNav':
+        return holding.lastPrice;
+      case 'investedValue':
+        return holding.investedValue;
+      case 'currentValue':
+        return holding.marketValue;
+      case 'profitLoss':
+        return holding.pnl;
+      case 'returnPercentage':
+        return holding.returnPercentage;
+      case 'allocationPercentage':
+        return holding.allocationPercentage;
+      default:
+        return null;
+    }
+  }
+
+  private formatMutualFundValue(value: unknown, kind: PortfolioColumnKind): string {
+    if (value === null || value === undefined || value === '') {
+      return '—';
+    }
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      return String(value);
+    }
+    if (kind === 'currency') {
+      return this.formatInr(value);
+    }
+    if (kind === 'percent') {
+      return `${new Intl.NumberFormat('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+      }).format(value)}%`;
+    }
+    if (kind === 'number') {
+      return new Intl.NumberFormat('en-US', {
+        maximumFractionDigits: 8
+      }).format(value);
+    }
+    return String(value);
+  }
+
+  private mutualFundTone(value: unknown): 'positive' | 'negative' | 'neutral' | 'muted' {
+    const number = this.numericValue(value);
+    if (number === null) {
+      return 'muted';
+    }
+    return number > 0 ? 'positive' : number < 0 ? 'negative' : 'neutral';
   }
 
   private sortableValue(value: unknown): string | number | null {
@@ -2780,6 +2937,16 @@ export class DashboardComponent implements OnInit {
 
   private equityColumnWidth(key: PortfolioColumnKey): string | undefined {
     switch (key) {
+      case 'symbol': return '12rem';
+      case 'action': return '8.5rem';
+      case 'gateReason': return '12rem';
+      case 'allocationPercentage': return '6rem';
+      case 'profitLoss': return '8rem';
+      case 'returnPercentage': return '7rem';
+      case 'dailyChange': return '6rem';
+      case 'history': return '4.5rem';
+      case 'technicalScore': return '7.5rem';
+      case 'aiReview': return '8rem';
       case 'horizon':
         return '9.25rem';
       default:
@@ -2789,16 +2956,29 @@ export class DashboardComponent implements OnInit {
 
   private equityColumnMinWidth(key: PortfolioColumnKey): string | undefined {
     switch (key) {
-      case 'horizon': return '9.25rem';
-      case 'gateReason':
+      case 'symbol': return '12rem';
+      case 'action': return '8.5rem';
+      case 'gateReason': return '8rem';
+      case 'allocationPercentage': return '6rem';
+      case 'profitLoss': return '8rem';
+      case 'returnPercentage': return '7rem';
+      case 'dailyChange': return '6rem';
+      case 'history': return '4.5rem';
+      case 'technicalScore': return '7.5rem';
       case 'aiReview': return '8rem';
+      case 'horizon': return '9.25rem';
       default:
         return undefined;
     }
   }
 
   private equityColumnMaxWidth(key: PortfolioColumnKey): string | undefined {
-    return key === 'gateReason' || key === 'aiReview' ? '22rem' : undefined;
+    switch (key) {
+      case 'symbol': return '14rem';
+      case 'gateReason': return '14rem';
+      case 'aiReview': return '10rem';
+      default: return undefined;
+    }
   }
 
   private actionTone(
@@ -2842,20 +3022,29 @@ export class DashboardComponent implements OnInit {
   private aiReviewTone(
     holding: CalculatedHolding
   ): 'positive' | 'negative' | 'neutral' | 'warning' | 'muted' {
-    const review = String(this.valueFor(holding, 'aiReview') ?? '').toUpperCase();
-    if (!review || review === '—') {
-      return 'muted';
-    }
-    if (review.startsWith('ADD') || review.startsWith('BUY')) {
+    const status = this.aiThesisStatus(holding);
+    if (status === 'Available') {
       return 'positive';
     }
-    if (review.startsWith('TRIM') || review.startsWith('EXIT') || review.startsWith('SELL')) {
-      return 'negative';
-    }
-    if (review.startsWith('HOLD')) {
+    if (status === 'Pending') {
       return 'warning';
     }
-    return 'neutral';
+    return 'muted';
+  }
+
+  private aiThesisStatus(holding: CalculatedHolding): 'Available' | 'Pending' | 'Not available' {
+    const review = String(
+      holding.aiReview
+      ?? holding.enrichment?.aiReview
+      ?? ''
+    ).trim();
+    if (review && review !== '—' && review.toUpperCase() !== 'NOT AVAILABLE') {
+      return 'Available';
+    }
+    if (this.portfolioThesisLoading()) {
+      return 'Pending';
+    }
+    return 'Not available';
   }
 
   private gateTone(
@@ -2942,31 +3131,88 @@ export class DashboardComponent implements OnInit {
         return Number.isFinite(investedValue) ? investedValue : null;
       }
       case 'dailyChange':
-        return holding.dailyChangePercentage ?? holding.enrichment?.dailyChangePercentage ?? null;
+        return holding.dailyChangePercentage
+          ?? holding.enrichment?.dailyChangePercentage
+          ?? null;
       case 'oneMonthChange':
-        return holding.oneMonthChangePercentage ?? holding.enrichment?.oneMonthChangePercentage ?? null;
+        return holding.oneMonthChangePercentage
+          ?? holding.enrichment?.oneMonthChangePercentage
+          ?? null;
       case 'threeMonthChange':
-        return holding.threeMonthChangePercentage ?? holding.enrichment?.threeMonthChangePercentage ?? null;
+        return holding.threeMonthChangePercentage
+          ?? holding.enrichment?.threeMonthChangePercentage
+          ?? null;
+      case 'sixMonthChange':
+        return this.researchNumber(
+          holding.enrichment?.details?.features,
+          ['return_6m_pct', 'six_month_return_pct', 'return_6month_pct']
+        );
+      case 'oneYearChange':
+        return this.researchNumber(
+          holding.enrichment?.details?.features,
+          ['return_1y_pct', 'one_year_return_pct', 'return_12m_pct']
+        );
+      case 'threeYearChange':
+        return this.researchNumber(
+          holding.enrichment?.details?.features,
+          ['return_3y_pct', 'three_year_return_pct', 'return_36m_pct']
+        );
+      case 'fiveYearChange':
+        return this.researchNumber(
+          holding.enrichment?.details?.features,
+          ['return_5y_pct', 'five_year_return_pct', 'return_60m_pct']
+        );
+      case 'history':
+        return 'View';
+      case 'exchange':
+        return holding.exchange ?? null;
+      case 'isin':
+        return this.researchValue(
+          holding.enrichment?.details?.features,
+          ['isin']
+        ) as string | null;
       case 'dayChange':
-        return holding.dailyChangePercentage ?? holding.enrichment?.dailyChangePercentage ?? null;
+        return holding.dailyChangePercentage
+          ?? holding.enrichment?.dailyChangePercentage
+          ?? null;
       case 'horizon':
-        return holding.horizon ?? holding.enrichment?.horizon ?? null;
-      case 'technicalScore':
-        return holding.positiveChecks == null && holding.enrichment?.positiveChecks == null
-          ? null
-          : `${holding.positiveChecks ?? holding.enrichment?.positiveChecks}/22`;
+        return this.holdingPublishedResearch(holding)?.horizon
+          || holding.horizon
+          || holding.enrichment?.horizon
+          || null;
+      case 'technicalScore': {
+        const score = this.holdingPublishedResearch(holding)?.positiveChecks
+          ?? this.holdingPositiveChecks(holding);
+        return score === null ? null : `${score}/22`;
+      }
       case 'gateReason':
-        return holding.gateReason ?? holding.enrichment?.gateReason ?? null;
+        return this.holdingPublishedResearch(holding)?.gateReason.trim()
+          || holding.gateReason
+          || holding.enrichment?.gateReason
+          || null;
       case 'aiReview':
-        return holding.aiReview ?? holding.enrichment?.aiReview ?? null;
+        return this.aiThesisStatus(holding);
+      case 'relativeVolume':
+        return this.holdingPublishedResearch(holding)?.relativeVolume
+          ?? holding.relativeVolume
+          ?? holding.enrichment?.relativeVolume
+          ?? this.researchNumber(
+            holding.enrichment?.details?.features,
+            ['rvol_20', 'relative_volume']
+          )
+          ?? null;
+      case 'adx':
+        return this.researchNumber(
+          holding.enrichment?.details?.features,
+          ['adx_14', 'adx']
+        );
       case 'rsi':
         return this.researchNumber(
           holding.enrichment?.details?.features,
           ['rsi_14']
         );
       case 'volume': {
-        const relativeVolume = holding.enrichment?.relativeVolume
-          ?? holding.relativeVolume;
+        const relativeVolume = holding.enrichment?.relativeVolume ?? holding.relativeVolume;
         if (typeof relativeVolume === 'number' && Number.isFinite(relativeVolume)) {
           return relativeVolume;
         }
@@ -2976,32 +3222,36 @@ export class DashboardComponent implements OnInit {
         );
       }
       case 'strength': {
-        const positiveChecks = holding.positiveChecks
-          ?? holding.enrichment?.positiveChecks;
+        const positiveChecks = this.holdingPositiveChecks(holding);
         return typeof positiveChecks === 'number' && Number.isFinite(positiveChecks)
           ? `${positiveChecks}/22`
           : null;
       }
       case 'folio':
-      case 'isin':
       case 'navDate':
         return null;
     }
   }
 
   private holdingSignal(holding: CalculatedHolding): string {
-    if (holding.action ?? holding.enrichment?.action) {
-      return holding.action ?? holding.enrichment?.action ?? 'NOT RATED';
+    const publishedRecommendation = this.selectedHoldingsTab() === 'Equities'
+      ? this.holdingPublishedResearch(holding)?.recommendation.trim()
+      : null;
+    if (publishedRecommendation) {
+      return publishedRecommendation;
     }
-    const researchStatus = holding.researchStatus
-      ?? holding.enrichment?.researchStatus;
-    if (researchStatus === 'LOOKUP_FAILED') {
-      return 'Research unavailable';
+    const rawAction = holding.action ?? holding.enrichment?.action;
+    if (rawAction) {
+      const action = String(rawAction).trim().toUpperCase();
+      return ['NOT RATED', 'RESEARCH UNAVAILABLE', 'NO RESEARCH RECORD'].includes(action)
+        ? 'NOT EVALUATED'
+        : rawAction;
     }
-    if (researchStatus === 'NO_RECORD') {
-      return 'No research record';
-    }
-    return 'NOT RATED';
+    return 'NOT EVALUATED';
+  }
+
+  private holdingPositiveChecks(holding: CalculatedHolding): number | null {
+    return holding.positiveChecks ?? holding.enrichment?.positiveChecks ?? null;
   }
 
   private portfolioWeightPercentage(holding: CalculatedHolding): number {
@@ -3039,8 +3289,8 @@ export class DashboardComponent implements OnInit {
         return rankDifference;
       }
 
-      const leftScore = left.positiveChecks ?? left.enrichment?.positiveChecks ?? 0;
-      const rightScore = right.positiveChecks ?? right.enrichment?.positiveChecks ?? 0;
+      const leftScore = this.holdingPositiveChecks(left) ?? 0;
+      const rightScore = this.holdingPositiveChecks(right) ?? 0;
       const scoreDifference = (leftScore - rightScore) * order.direction;
       return scoreDifference
         || this.compareValues(left.symbol, right.symbol) * order.direction;

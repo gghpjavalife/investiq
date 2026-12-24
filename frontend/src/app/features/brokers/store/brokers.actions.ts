@@ -8,13 +8,20 @@ import {
 } from '../model/broker.models';
 
 export const loadBrokers = createAction('[Brokers] Load');
+export const loadBrokersForSnapshotRestore = createAction(
+  '[Brokers] Load For Snapshot Restore'
+);
 export const loadBrokersSuccess = createAction(
   '[Brokers] Load Success',
-  props<{ brokers: BrokerDescriptor[] }>()
+  props<{ brokers: BrokerDescriptor[]; restoreSnapshotOnly?: boolean }>()
 );
 export const setSelectedBroker = createAction(
   '[Brokers] Select Broker',
-  props<{ broker: BrokerId | null }>()
+  props<{
+    broker: BrokerId | null;
+    restoreSnapshotOnly?: boolean;
+    preservePortfolio?: boolean;
+  }>()
 );
 export const initiateBrokerConnection = createAction(
   '[Brokers] Initiate Connection',

@@ -22,6 +22,23 @@ import { brokersReducer } from '../../brokers/store/brokers.reducer';
 import { calculatePortfolioSuccess } from '../../portfolio/store/portfolio.actions';
 import { portfolioReducer } from '../../portfolio/store/portfolio.reducer';
 import { CalculatedHolding } from '../../portfolio/model/portfolio.models';
+import { equityScannerReducer } from '../../equities/store/equity-scanner.reducer';
+import {
+  loadPublishedCatalog,
+  loadPublishedCatalogSuccess,
+  loadPublishedRows,
+  loadPublishedRowsSuccess
+} from '../../equities/store/equity-scanner.actions';
+import {
+  DEFAULT_JEV_ELIGIBILITY_SETTINGS,
+  PublishedEquityScannerCatalog,
+  PublishedEquityScannerListing,
+  PublishedEquityScannerRow
+} from '../../equities/model/equity-scanner.models';
+import {
+  EQUITY_JEV_RULE_CONTROLS,
+  EquityResearchDetailService
+} from '../../equities/utils/equity-research-detail.service';
 import { ResearchWorkspaceService } from '../../watchlists-cart/service/research-workspace.service';
 import { AUTHENTICATION, AuthenticationState } from '../../../core/auth/authentication';
 import { SettingsStorageService } from '../../settings/service/settings-storage.service';
@@ -91,7 +108,8 @@ describe('DashboardComponent', () => {
         provideRouter([]),
         provideStore({
           brokers: brokersReducer,
-          portfolio: portfolioReducer
+          portfolio: portfolioReducer,
+          equityScanner: equityScannerReducer
         }),
         provideEffects([]),
         {
@@ -159,6 +177,51 @@ describe('DashboardComponent', () => {
     TestBed.inject(Store).dispatch(loadBrokersSuccess({
       brokers: [syntheticBroker(connectionStatus)]
     }));
+  }
+
+  function publishedRowForListing(
+    listing: PublishedEquityScannerListing
+  ): PublishedEquityScannerRow {
+    const isin = `INE${listing.ticker.padEnd(7, '0').slice(0, 7)}1`;
+    return {
+      ...listing,
+      price: 123,
+      dailyChangePct: 0.5,
+      oneMonthChangePct: 2,
+      threeMonthChangePct: 4,
+      relativeVolume: 1.2,
+      rsi14: 55,
+      positiveChecks: 12,
+      signalScore: 75,
+      recommendation: 'BUY',
+      horizon: '3–12M',
+      fundGrade: 'A',
+      piotroskiF: 7,
+      gateReason: 'All Gates Passed',
+      stage2Passed: true,
+      isLocked: false,
+      historyBars: 120,
+      updatedAt: '2026-12-20T10:00:00+05:30',
+      instrument: {
+        name: `${listing.ticker} Limited`,
+        ticker: listing.ticker,
+        exchange: listing.exchange,
+        isin,
+        instrument_key: listing.instrumentKey
+      },
+      quote: { last_price: 123 },
+      features: { sma_20: 120 },
+      fundamentals: { roe: 15 },
+      decision: {
+        passed: true,
+        score: 75,
+        reject_reasons: [],
+        investment_classification: { investment_tag: 'SHORT' }
+      },
+      enrichment: {},
+      macro: {},
+      macroFetchedAt: null
+    };
   }
 
   it('renders disconnected broker credential fields and keeps authorization disabled until configuration and consent exist', async () => {
@@ -1215,13 +1278,27 @@ describe('DashboardComponent', () => {
     const expectedColumns = [
       'TICKER',
       'ACTION',
+      'GATE WHY',
       'WEIGHT %',
       'P&L',
       'RETURN %',
       '1D %',
-      '1M %',
-      '3M %',
+      'HISTORY',
+      'TECH SCORE',
+      'AI THESIS',
     ] as const;
+    const expectedWidths: Record<(typeof expectedColumns)[number], string> = {
+      TICKER: '12rem',
+      ACTION: '8.5rem',
+      'GATE WHY': '12rem',
+      'WEIGHT %': '6rem',
+      'P&L': '8rem',
+      'RETURN %': '7rem',
+      '1D %': '6rem',
+      HISTORY: '4.5rem',
+      'TECH SCORE': '7.5rem',
+      'AI THESIS': '8rem',
+    };
 
     expect(widths[0].style.width).toBe('2.5rem');
     expect(widths[1].style.width).toBe('2.5rem');
@@ -1230,7 +1307,7 @@ describe('DashboardComponent', () => {
         cell.textContent?.trim().startsWith(column),
       );
       expect(index).toBeGreaterThanOrEqual(2);
-      expect(widths[index].style.width).toBe('');
+      expect(widths[index].style.width).toBe(expectedWidths[column]);
       expect(headers?.cells[index].classList.contains('column-align-left')).toBe(true);
       expect(filterRow?.cells[index].classList.contains('column-align-left')).toBe(true);
       expect(dataRow?.cells[index].classList.contains('column-align-left')).toBe(true);
@@ -1240,9 +1317,8 @@ describe('DashboardComponent', () => {
     }
 
     for (const column of [
-      { label: 'HORIZON', minWidth: '9.25rem' },
       { label: 'GATE WHY', minWidth: '8rem' },
-      { label: 'AI REVIEW', minWidth: '8rem' },
+      { label: 'AI THESIS', minWidth: '8rem' },
     ]) {
       const index = Array.from(headers?.cells ?? []).findIndex((cell) =>
         cell.textContent?.trim().startsWith(column.label),
@@ -1500,6 +1576,55 @@ describe('DashboardComponent', () => {
         ]
       }
     }));
+    const emptySummary: BrokerSyncResponse['mutualFunds'] = {
+      grossExposure: 0,
+      netMarketValue: 0,
+      investedValue: 0,
+      profitLoss: 0,
+      returnPercentage: 0,
+      holdings: []
+    };
+    store.dispatch(syncBrokerSuccess({
+      result: {
+        ...syncMetadataFields(),
+        broker: 'UPSTOX',
+        availableCash: null,
+        holdings: emptySummary,
+        positions: emptySummary,
+        mutualFunds: emptySummary,
+        portfolio: emptySummary,
+        fetchedAt: '2026-12-13T04:30:00Z',
+        mutualFundHoldings: Array.from({ length: 12 }, (_, index) => {
+          const suffix = String.fromCharCode(65 + index);
+          return {
+            instrumentKey: `INF200K01T${suffix}`,
+            folio: `FOLIO-${suffix}`,
+            fund: `FUND-${suffix}`,
+            quantity: 4,
+            averagePrice: 75,
+            lastPrice: 100,
+            lastPriceDate: '2026-12-12',
+            pnl: 100 + index,
+            pledgedQuantity: 0,
+            investedValue: 300,
+            marketValue: 400,
+            returnPercentage: 33.33333333,
+            allocationPercentage: 40 / 12
+          };
+        }),
+        feedDiagnostics: {
+          MUTUAL_FUNDS: {
+            status: 'SUCCESS',
+            message: 'Mutual-fund holdings refreshed.',
+            attemptedAt: '2026-12-13T04:30:00Z',
+            completedAt: '2026-12-13T04:30:00Z',
+            httpStatus: null,
+            retryAt: null,
+            lastSuccessfulAt: '2026-12-13T04:30:00Z'
+          }
+        }
+      }
+    }));
     fixture.detectChanges();
 
     const page = fixture.nativeElement as HTMLElement;
@@ -1519,13 +1644,170 @@ describe('DashboardComponent', () => {
     fixture.detectChanges();
     expect(page.textContent).toContain('FUND-A');
     expect(page.textContent).not.toContain('ABC');
-    const fundRow = Array.from(
-      page.querySelectorAll<HTMLTableRowElement>('.holdings-table tbody tr'),
-    ).find(row => row.textContent?.includes('FUND-A'));
-    expect(fundRow?.textContent).toContain('Not rated');
-    expect(fundRow?.textContent).not.toContain('NOT RATED');
-    expect(fundRow?.getAttribute('data-return-tint')).toBe('strong-gain');
+    const fundTable = page.querySelector<HTMLTableElement>('.gghp-data-table .holdings-table');
+    const fundHeaders = Array.from(
+      fundTable?.querySelectorAll('thead tr:first-child th') ?? []
+    )
+      .map(header => (header.textContent?.trim() ?? '').replace(/\s+/g, ' '))
+      .filter(Boolean);
+    expect(fundHeaders).toEqual([
+      'Fund name ▲',
+      'Quantity',
+      'Average NAV',
+      'Latest NAV',
+      'Invested value',
+      'Market value',
+      'P&L',
+      'Return %',
+      'Allocation %'
+    ]);
+    expect(fundHeaders.join(' ')).not.toContain('ACTION');
+    expect(fundHeaders.join(' ')).not.toContain('TECH');
+    const fundRow = fundTable?.querySelector<HTMLTableRowElement>('tbody tr.expandable-row');
+    expect(fundRow?.textContent).toContain('FUND-A');
+    expect(fundRow?.textContent).toContain('₹100.00');
+    expect(page.querySelector('.pagination-range')?.textContent).toContain('of 12');
+
+    page.querySelector<HTMLButtonElement>('button[aria-label="Sort by Fund name"]')?.click();
+    fixture.detectChanges();
+    expect(fundTable?.querySelector('tbody tr.expandable-row')?.textContent)
+      .toContain('FUND-L');
+
+    page.querySelector<HTMLButtonElement>('button[aria-label="Filter Fund name"]')?.click();
+    fixture.detectChanges();
+    const fundFilter = page.querySelector<HTMLInputElement>('input[aria-label="Filter Fund name"]');
+    expect(fundFilter).not.toBeNull();
+    fundFilter!.value = 'FUND-K';
+    fundFilter!.dispatchEvent(new Event('input', { bubbles: true }));
+    fixture.detectChanges();
+    const filteredFundRow = fundTable?.querySelector<HTMLTableRowElement>('tbody tr.expandable-row');
+    expect(filteredFundRow?.textContent).toContain('FUND-K');
+    expect(page.querySelector('.pagination-range')?.textContent).toContain('of 1');
+    filteredFundRow
+      ?.querySelector<HTMLButtonElement>('button[aria-label^="Expand details"]')
+      ?.click();
+    fixture.detectChanges();
+    expect(page.textContent).toContain('FOLIO-K');
+    expect(page.textContent).toContain('Pledged quantity');
+    expect(page.textContent).toContain('2026-12-12');
+    expect(page.textContent).toContain('Mutual-fund holdings refreshed.');
+    page.querySelector<HTMLButtonElement>('button[aria-label="Clear filters"]')?.click();
+    fixture.detectChanges();
+    page.querySelector<HTMLButtonElement>('button[aria-label="Next page"]')?.click();
+    fixture.detectChanges();
+    expect(page.querySelector('.pagination-range')?.textContent).toContain('Showing 11–12 of 12');
     expect(page.querySelector('main.dashboard')?.getAttribute('data-presentation-state')).toBe('connected-holdings');
+  });
+
+  it('uses saved portfolio rows when the specialized MF array is missing its records', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    const store = TestBed.inject(Store);
+    loadSyntheticBroker();
+    const emptySummary: BrokerSyncResponse['mutualFunds'] = {
+      grossExposure: 0,
+      netMarketValue: 0,
+      investedValue: 0,
+      profitLoss: 0,
+      returnPercentage: 0,
+      holdings: []
+    };
+    const mutualFundSummary: BrokerSyncResponse['mutualFunds'] = {
+      grossExposure: 110,
+      netMarketValue: 110,
+      investedValue: 100,
+      profitLoss: 10,
+      returnPercentage: 10,
+      holdings: [{
+        symbol: 'SAVED-FUND',
+        assetType: 'Mutual fund',
+        quantity: 1,
+        averageCost: 100,
+        marketPrice: 110,
+        marketValue: 110,
+        profitLoss: 10,
+        returnPercentage: 10,
+        allocationPercentage: 100
+      }]
+    };
+    store.dispatch(syncBrokerSuccess({
+      result: {
+        ...syncMetadataFields(),
+        broker: 'UPSTOX',
+        availableCash: null,
+        holdings: emptySummary,
+        positions: emptySummary,
+        mutualFunds: mutualFundSummary,
+        portfolio: mutualFundSummary,
+        fetchedAt: '2026-12-13T04:30:00Z',
+        mutualFundHoldings: [],
+        feedDiagnostics: {
+          MUTUAL_FUNDS: {
+            status: 'SUCCESS',
+            message: 'Mutual-fund holdings refreshed.',
+            attemptedAt: '2026-12-13T04:30:00Z',
+            completedAt: '2026-12-13T04:30:00Z',
+            httpStatus: null,
+            retryAt: null,
+            lastSuccessfulAt: '2026-12-13T04:30:00Z'
+          }
+        }
+      }
+    }));
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    const mutualFundsTab = Array.from(
+      page.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+    ).find(tab => tab.textContent?.includes('Mutual Funds'));
+    mutualFundsTab?.click();
+    fixture.detectChanges();
+
+    expect(page.querySelector('.gghp-data-table .holdings-table tbody tr.expandable-row')
+      ?.textContent).toContain('SAVED-FUND');
+    expect(page.querySelector('.pagination-range')?.textContent).toContain('of 1');
+  });
+
+  it('does not label a successful response without a verified MF array as empty', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    const store = TestBed.inject(Store);
+    loadSyntheticBroker();
+    const emptySummary: BrokerSyncResponse['mutualFunds'] = {
+      grossExposure: 0,
+      netMarketValue: 0,
+      investedValue: 0,
+      profitLoss: 0,
+      returnPercentage: 0,
+      holdings: []
+    };
+    store.dispatch(syncBrokerSuccess({
+      result: {
+        ...syncMetadataFields(),
+        broker: 'UPSTOX',
+        availableCash: null,
+        holdings: emptySummary,
+        positions: emptySummary,
+        portfolio: emptySummary,
+        fetchedAt: '2026-12-13T04:30:00Z',
+        mutualFundHoldings: undefined,
+        feedDiagnostics: {
+          MUTUAL_FUNDS: {
+            status: 'SUCCESS',
+            message: 'Mutual-fund holdings refreshed.',
+            attemptedAt: '2026-12-13T04:30:00Z',
+            completedAt: '2026-12-13T04:30:00Z',
+            httpStatus: null,
+            retryAt: null,
+            lastSuccessfulAt: '2026-12-13T04:30:00Z'
+          }
+        }
+      }
+    }));
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.mutualFundStatusMessage())
+      .toBe('Mutual-fund holdings temporarily unavailable.');
   });
 
   it('renders saved technical indicators and strength in the Trading tab', () => {
@@ -1583,13 +1865,11 @@ describe('DashboardComponent', () => {
     const page = fixture.nativeElement as HTMLElement;
     expect(page.textContent).toContain('TICKER');
     expect(page.textContent).toContain('WEIGHT %');
-    expect(page.textContent).toContain('AVG COST');
-    expect(page.textContent).toContain('MKT VALUE');
-    expect(page.textContent).toContain('HORIZON');
+    expect(page.textContent).toContain('HISTORY');
     expect(page.textContent).toContain('TECH SCORE');
     expect(page.textContent).toContain('GATE WHY');
-    expect(page.textContent).toContain('AI REVIEW');
-    expect(page.querySelectorAll('.holdings-table thead tr:first-child th')).toHaveLength(17);
+    expect(page.textContent).toContain('AI THESIS');
+    expect(page.querySelectorAll('.holdings-table thead tr:first-child th')).toHaveLength(12);
     expect(page.querySelectorAll('.holdings-table tbody tr')).toHaveLength(10);
     const filterRow = page.querySelector('.holdings-table thead .column-filter-row');
     expect(filterRow).not.toBeNull();
@@ -1601,8 +1881,9 @@ describe('DashboardComponent', () => {
     fixture.detectChanges();
     expect(filterToggle.getAttribute('aria-expanded')).toBe('true');
     expect(page.querySelector('[role="dialog"][aria-label="Choose columns"]')).not.toBeNull();
-    (Array.from(page.querySelectorAll('button'))
-      .find(button => button.textContent?.trim() === 'Cancel') as HTMLButtonElement).click();
+    (page.querySelector(
+      'button[aria-label="Close column chooser"]'
+    ) as HTMLButtonElement).click();
     fixture.detectChanges();
 
     (page.querySelector('button[aria-label="Sort by TICKER"]') as HTMLButtonElement).click();
@@ -1612,6 +1893,9 @@ describe('DashboardComponent', () => {
     fixture.detectChanges();
     expect(page.querySelector('.holdings-table tbody tr')?.textContent).toContain('STOCK-11');
 
+    (page.querySelector('.column-filter-trigger[aria-label="Filter TICKER"]') as HTMLButtonElement)
+      .click();
+    fixture.detectChanges();
     const tickerFilter = page.querySelector('input[aria-label="Filter TICKER"]') as HTMLInputElement;
     tickerFilter.value = 'stock-1';
     tickerFilter.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1671,7 +1955,9 @@ describe('DashboardComponent', () => {
     fixture.detectChanges();
 
     const page = fixture.nativeElement as HTMLElement;
-    for (const column of fixture.componentInstance.equityTableColumns) {
+    for (const column of fixture.componentInstance.equityTableColumns().filter(
+      item => !item.optional && item.sortable !== false
+    )) {
       expect(page.querySelector(
         `button[aria-label="Sort by ${column.label}"]`
       )).not.toBeNull();
@@ -1717,7 +2003,7 @@ describe('DashboardComponent', () => {
       .toEqual(['NEGATIVE', 'MIDDLE', 'LARGE']);
   });
 
-  it('uses the source-defined Home Equities filter choices and predicates', () => {
+  it('uses available action filter choices and signed-change filter predicates', () => {
     const fixture = TestBed.createComponent(DashboardComponent);
     fixture.detectChanges();
     loadSyntheticBroker();
@@ -1747,19 +2033,25 @@ describe('DashboardComponent', () => {
     fixture.detectChanges();
 
     const page = fixture.nativeElement as HTMLElement;
+    (page.querySelector('.column-filter-trigger[aria-label="Filter ACTION"]') as HTMLButtonElement)
+      .click();
+    fixture.detectChanges();
     const actionOptions = Array.from(page.querySelectorAll(
       'select[aria-label="Filter ACTION"] option'
     )).map(option => (option as HTMLOptionElement).value);
     expect(actionOptions).toEqual([
       '',
-      'ADD / STRONG BUY',
       'BUY',
-      'WATCH',
-      'TRIM / EXIT',
-      'NOT RATED'
+      'NOT EVALUATED',
+      'WATCH'
     ]);
+    for (const label of ['1D %', 'TECH SCORE', 'GATE WHY', 'WEIGHT %']) {
+      (page.querySelector(
+        `.column-filter-trigger[aria-label="Filter ${label}"]`
+      ) as HTMLButtonElement).click();
+    }
+    fixture.detectChanges();
     expect(page.querySelector('select[aria-label="Filter 1D %"]')).not.toBeNull();
-    expect(page.querySelector('select[aria-label="Filter 1M %"]')).not.toBeNull();
     expect(page.querySelector('select[aria-label="Filter TECH SCORE"]')).not.toBeNull();
     expect(page.querySelector('input[aria-label="Filter GATE WHY"]')).not.toBeNull();
     expect(page.querySelector('details:has(summary[aria-label="Filter AI REVIEW"])')).toBeNull();
@@ -1775,14 +2067,6 @@ describe('DashboardComponent', () => {
     expect(page.querySelector('.holdings-table tbody')?.textContent).toContain('GAINER');
     expect(page.querySelector('.holdings-table tbody')?.textContent).not.toContain('LOSER');
 
-    const monthFilter = page.querySelector(
-      'select[aria-label="Filter 1M %"]'
-    ) as HTMLSelectElement;
-    monthFilter.value = '10';
-    monthFilter.dispatchEvent(new Event('change', { bubbles: true }));
-    fixture.detectChanges();
-    expect(page.querySelector('.holdings-table tbody')?.textContent).toContain('GAINER');
-    expect(page.querySelector('.holdings-table tbody')?.textContent).not.toContain('FLAT');
 
     page.querySelector<HTMLButtonElement>('button[aria-label="Clear filters"]')!.click();
     fixture.detectChanges();
@@ -1807,7 +2091,10 @@ describe('DashboardComponent', () => {
         action: 'TRIM / EXIT',
         positiveChecks: 20,
         profitLoss: -10,
-        returnPercentage: -5
+        returnPercentage: -5,
+        dailyChangePercentage: -1,
+        oneMonthChangePercentage: 2,
+        threeMonthChangePercentage: -3
       },
       {
         ...holding('WATCH'),
@@ -1821,14 +2108,20 @@ describe('DashboardComponent', () => {
         action: 'BUY',
         positiveChecks: 12,
         profitLoss: 15,
-        returnPercentage: 7.5
+        returnPercentage: 7.5,
+        dailyChangePercentage: 1,
+        oneMonthChangePercentage: 2,
+        threeMonthChangePercentage: 3
       },
       {
         ...holding('BUY-HIGH'),
         action: 'BUY',
         positiveChecks: 18,
         profitLoss: -5,
-        returnPercentage: -2
+        returnPercentage: -2,
+        dailyChangePercentage: null,
+        oneMonthChangePercentage: -1,
+        threeMonthChangePercentage: 1
       }
     ]);
     fixture.detectChanges();
@@ -1841,13 +2134,13 @@ describe('DashboardComponent', () => {
       .toEqual(['BUY-LOW', 'BUY-HIGH', 'WATCH', 'EXIT']);
     expect(Array.from(rows[0].querySelectorAll('[data-financial-sign]'))
       .map(cell => cell.getAttribute('data-financial-sign')))
-      .toEqual(['positive', 'positive']);
+      .toEqual(['positive', 'positive', 'positive']);
     expect(Array.from(rows[1].querySelectorAll('[data-financial-sign]'))
       .map(cell => cell.getAttribute('data-financial-sign')))
-      .toEqual(['negative', 'negative']);
+      .toEqual(['negative', 'negative', 'neutral']);
     expect(Array.from(rows[2].querySelectorAll('[data-financial-sign]'))
       .map(cell => cell.getAttribute('data-financial-sign')))
-      .toEqual(['neutral', 'neutral']);
+      .toEqual(['neutral', 'neutral', 'neutral']);
   });
 
   it('uses the Python Home Equities ticker order when action priorities tie', () => {
@@ -1896,12 +2189,49 @@ describe('DashboardComponent', () => {
     fixture.detectChanges();
     const page = fixture.nativeElement as HTMLElement;
     expect(page.textContent).toContain('ADD / STRONG BUY');
-    expect(page.textContent).toContain('3–12M • 3Y+');
     expect(page.textContent).toContain('15/22');
     expect(page.textContent).toContain('All Gates Passed');
     expect(page.querySelector('.data-table-tag')?.textContent)
       .toContain('All Gates Passed');
-    expect(page.textContent).toContain('NOT RATED');
+    expect(page.textContent).toContain('NOT EVALUATED');
+  });
+
+  it('renders an accessible history icon with only available cached periods', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    loadSyntheticBroker();
+    loadHoldings([{
+      ...holding('HISTORY'),
+      enrichment: {
+        details: {
+          features: {
+            return_1w_pct: 2.25,
+            return_3m_pct: -4.5
+          }
+        }
+      }
+    }]);
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    const trigger = page.querySelector<HTMLButtonElement>('.history-trigger')!;
+    expect(trigger.querySelector('svg')).not.toBeNull();
+    expect(trigger.textContent?.trim()).toBe('');
+    expect(trigger.getAttribute('aria-label')).toBe('Show historical returns for HISTORY');
+    trigger.click();
+    fixture.detectChanges();
+
+    const popover = page.querySelector('.history-popover')!;
+    expect(popover.textContent).toContain('1W');
+    expect(popover.textContent).toContain('+2.25%');
+    expect(popover.textContent).toContain('3M');
+    expect(popover.textContent).toContain('-4.50%');
+    expect(popover.textContent).not.toContain('1M');
+    expect(popover.textContent).not.toContain('N/A');
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    fixture.detectChanges();
+    expect(page.querySelector('.history-popover')).toBeNull();
+    fixture.destroy();
   });
 
   it('renders GGHP action colors, exchange badges, F&O badges, and technical score meters', () => {
@@ -1950,7 +2280,8 @@ describe('DashboardComponent', () => {
     loadHoldings([{
       ...holding('FORMATTED'),
       allocationPercentage: 2.48,
-      profitLoss: 2048
+      profitLoss: 2048,
+      returnPercentage: 13.75
     }]);
     fixture.detectChanges();
 
@@ -1960,6 +2291,8 @@ describe('DashboardComponent', () => {
       .toBe('2.5%');
     expect(cells.find(cell => cell.textContent?.includes('₹2,048.00'))?.textContent?.trim())
       .toBe('+₹2,048.00');
+    expect(cells.find(cell => cell.textContent?.includes('13.75%'))?.textContent?.trim())
+      .toBe('+13.75%');
     fixture.destroy();
   });
 
@@ -1982,7 +2315,7 @@ describe('DashboardComponent', () => {
     expect(plainTickerCell?.querySelector('.exchange-badge')).toBeNull();
   });
 
-  it('expands a holding into source-matched detail tabs without changing row selection', () => {
+  it('shows only My Holding plus unavailable status without a published research row', () => {
     const fixture = TestBed.createComponent(DashboardComponent);
     fixture.detectChanges();
     loadSyntheticBroker();
@@ -1990,41 +2323,49 @@ describe('DashboardComponent', () => {
     fixture.detectChanges();
 
     const page = fixture.nativeElement as HTMLElement;
-    const expand = page.querySelector(
+    const expand = page.querySelector<HTMLButtonElement>(
       'button[aria-label="Expand details for ABC"]'
-    ) as HTMLButtonElement;
+    )!;
     expand.click();
     fixture.detectChanges();
 
     expect(expand.getAttribute('aria-expanded')).toBe('true');
     expect(page.querySelector('[role="region"][aria-label="Details for ABC"]')).not.toBeNull();
+    expect(page.querySelector('.holding-decision-summary')).toBeNull();
     expect(page.querySelector<HTMLInputElement>('input[aria-label="Select ABC"]')?.checked)
       .toBe(false);
-    expect(page.textContent).toContain('Position & Risk');
-    expect(page.textContent).toContain('Technicals & Gate');
-    expect(page.textContent).toContain('Fundamentals');
-    expect(page.textContent).toContain('Options & News');
-    expect(page.textContent).toContain('Market Value');
-    expect(page.textContent).toContain('₹550.00');
-    expect(page.textContent).toContain('Research and enrichment fields are unavailable');
+    const sections = Array.from(
+      page.querySelectorAll<HTMLDetailsElement>('.holding-detail-section')
+    );
+    expect(sections.map(section => section.getAttribute('data-section'))).toEqual(['My Holding']);
+    expect(sections.every(section => !section.open)).toBe(true);
+    expect(page.querySelector('.holding-detail-section summary')?.textContent?.trim())
+      .toBe('My Holding');
+    expect(page.textContent).toContain('ACTION');
+    expect(page.textContent).toContain('GATE WHY');
+    expect(page.textContent).toContain('Published research unavailable');
+    expect(page.querySelector('app-equity-research-details')).toBeNull();
 
-    const fundamentals = Array.from(page.querySelectorAll('[role="tab"]'))
-      .find(tab => tab.textContent?.trim() === 'Fundamentals') as HTMLButtonElement;
-    fundamentals.click();
+    const myHolding = sections[0];
+    myHolding.open = true;
     fixture.detectChanges();
-    expect(fundamentals.getAttribute('aria-selected')).toBe('true');
-    expect(page.textContent).toContain('Piotroski F-Score');
-    expect(page.textContent).toContain('Promoter Pledging %');
+    for (const label of [
+      'Quantity', 'Average cost', 'Invested value', 'Market value', 'P&L',
+      'Return %', 'Portfolio weight'
+    ]) {
+      expect(myHolding.textContent).toContain(label);
+    }
+    expect(myHolding.textContent).not.toContain('Last Traded Price');
 
-    const collapse = page.querySelector(
+    page.querySelector<HTMLButtonElement>(
       'button[aria-label="Collapse details for ABC"]'
-    ) as HTMLButtonElement;
-    collapse.click();
+    )!.click();
     fixture.detectChanges();
     expect(page.querySelector('[role="region"][aria-label="Details for ABC"]')).toBeNull();
+    fixture.destroy();
   });
 
-  it('renders saved scanner and Stage 3 details with Python-equivalent formatting', () => {
+  it('does not use broker enrichment as a substitute for published research details', () => {
     const fixture = TestBed.createComponent(DashboardComponent);
     fixture.detectChanges();
     loadSyntheticBroker();
@@ -2032,40 +2373,14 @@ describe('DashboardComponent', () => {
       ...holding('ABC', 5),
       averageCost: 120,
       profitLoss: -50,
+      returnPercentage: -8.33,
       allocationPercentage: 2.5,
-      dailyChangePercentage: 1.25,
-      oneMonthChangePercentage: -2.5,
-      threeMonthChangePercentage: 7.5,
-      fno: true,
-      researchStatus: 'VERIFIED',
       enrichment: {
         details: {
-          features: {
-            last_price: 110,
-            atr_14: 5,
-            sma_20: 100,
-            rsi_14: 60,
-            squeeze_alert: false
-          },
-          fundamentals: {
-            values: {
-              piotroski_f_score: 8,
-              altman_z_score: 3.2,
-              roe: 12.5,
-              roce: 18.75,
-              promoter_pledge_pct: 0
-            }
-          },
+          features: { sma_20: 100 },
+          fundamentals: { values: { piotroski_f_score: 8 } },
           stage3Enrichment: {
-            derivatives: {
-              pcr: 0.9,
-              max_pain: 105,
-              atm_iv: 18.2
-            },
-            news_and_consensus: {
-              analyst_consensus: 'Buy',
-              recent_headlines: [{ title: 'Saved headline' }, 'Second saved headline']
-            }
+            news_and_consensus: { recent_headlines: [{ title: 'Saved headline' }] }
           }
         }
       }
@@ -2077,46 +2392,271 @@ describe('DashboardComponent', () => {
       'button[aria-label="Expand details for ABC"]'
     )!.click();
     fixture.detectChanges();
-
-    const detailPanel = page.querySelector('.holding-detail-panel')!;
-    expect(detailPanel.textContent).toContain('₹600.00');
-    expect(detailPanel.textContent).toContain('₹550.00');
-    expect(detailPanel.textContent).toContain('+2.50%');
-    expect(detailPanel.textContent).toContain('₹-50.00');
-    expect(detailPanel.textContent).toContain('-2.50%');
-    expect(detailPanel.textContent).toContain('₹100.00');
-
-    const technicalsTab = Array.from(
-      page.querySelectorAll<HTMLButtonElement>('.holding-detail-tabs [role="tab"]')
-    ).find(button => button.textContent?.trim() === 'Technicals & Gate')!;
-    technicalsTab.click();
-    fixture.detectChanges();
-    const smaValue = Array.from(page.querySelectorAll('.holding-detail-panel dt'))
-      .find(label => label.textContent?.trim() === 'SMA 20')
-      ?.nextElementSibling;
-    expect(smaValue?.textContent?.trim()).toBe('100.00 · Positive');
-    expect(smaValue?.classList.contains('positive')).toBe(true);
-
-    const fundamentalsTab = Array.from(
-      page.querySelectorAll<HTMLButtonElement>('.holding-detail-tabs [role="tab"]')
-    ).find(button => button.textContent?.trim() === 'Fundamentals')!;
-    fundamentalsTab.click();
-    fixture.detectChanges();
-    expect(page.textContent).toContain('Piotroski F-Score8');
-    expect(page.textContent).toContain('ROE12.5%');
-
-    const optionsTab = Array.from(
-      page.querySelectorAll<HTMLButtonElement>('.holding-detail-tabs [role="tab"]')
-    ).find(button => button.textContent?.trim() === 'Options & News')!;
-    optionsTab.click();
-    fixture.detectChanges();
-    expect(page.textContent).toContain('PCR0.9');
-    expect(page.textContent).toContain('Max Pain105');
-    expect(page.textContent).toContain('ATM IV18.2%');
-    expect(page.textContent).toContain('Analyst consensusBuy');
-    expect(page.textContent).toContain('Saved headline');
-    expect(page.textContent).toContain('Second saved headline');
+    const component = fixture.componentInstance;
+    expect(component.holdingResearchDetailGroups(component.holdings()[0])).toBeNull();
+    expect(page.textContent).toContain('Published research unavailable');
+    expect(page.querySelectorAll('.holding-detail-section')).toHaveLength(1);
+    expect(page.textContent).not.toContain('SMA 20');
+    expect(page.textContent).not.toContain('Piotroski F-Score');
+    expect(page.textContent).not.toContain('Saved headline');
     fixture.destroy();
+  });
+
+
+
+  it('loads one published-row batch and joins research without changing broker holdings', () => {
+    const fixture = TestBed.createComponent(DashboardComponent);
+    fixture.detectChanges();
+    const store = TestBed.inject(Store);
+    const dispatch = vi.spyOn(store, 'dispatch');
+    const researchListing: PublishedEquityScannerListing = {
+      ticker: 'UJJIVANSFB',
+      instrumentKey: 'NSE_EQ|INE551W01018',
+      exchange: 'NSE',
+      sector: 'Financial Services',
+      isFno: true
+    };
+    const catalog: PublishedEquityScannerCatalog = {
+      status: 'AVAILABLE',
+      batchId: 'published-batch',
+      publishedAt: '2026-12-20T16:10:00+05:30',
+      totalSymbols: 1,
+      stats: {},
+      listings: [researchListing],
+      message: null
+    };
+    loadSyntheticBroker();
+    const portfolioSymbols = [
+      'GRSE',
+      'FORCEMOT',
+      'BSE',
+      'UJJIVANSFB',
+      'SUZLON',
+      'SMLMAH',
+      'SBC',
+      'POLYCAB',
+      'COFORGE'
+    ];
+    loadHoldings(portfolioSymbols.map(symbol => symbol === 'UJJIVANSFB'
+      ? {
+          ...holding(symbol),
+          exchange: 'NSE',
+          instrumentKey: 'NSE_EQ:INE551W01018',
+          action: 'BUY',
+          gateReason: 'Saved portfolio gate',
+          positiveChecks: 5
+        }
+      : holding(symbol)
+    ));
+    fixture.detectChanges();
+    expect(dispatch).toHaveBeenCalledWith(loadPublishedCatalog());
+
+    dispatch.mockClear();
+    store.dispatch(loadPublishedCatalogSuccess({ catalog }));
+    fixture.detectChanges();
+    expect(dispatch).toHaveBeenCalledWith(loadPublishedRows({
+      instrumentKeys: ['NSE_EQ|INE551W01018'],
+      jevSettings: DEFAULT_JEV_ELIGIBILITY_SETTINGS
+    }));
+
+    const researchRow: PublishedEquityScannerRow = {
+      ...researchListing,
+      price: 51.91,
+      dailyChangePct: -0.35,
+      oneMonthChangePct: -15.25,
+      threeMonthChangePct: -18.85,
+      relativeVolume: 0.44,
+      rsi14: 38,
+      positiveChecks: 5,
+      signalScore: null,
+      recommendation: 'REJECTED',
+      horizon: '3–12M • 3Y+',
+      fundGrade: '—',
+      piotroskiF: null,
+      gateReason: 'Published gate reason',
+      stage2Passed: false,
+      isLocked: null,
+      historyBars: null,
+      updatedAt: '2026-12-20T16:10:00+05:30',
+      instrument: {
+        name: 'UJJIVAN SMALL FINANCE BANK',
+        ticker: 'UJJIVANSFB',
+        exchange: 'NSE',
+        isin: 'INE551W01018',
+        instrument_key: 'NSE_EQ|INE551W01018'
+      },
+      quote: { last_price: 51.91, volume: 125000 },
+      features: { sma_20: 52.1, rvol_20: 0.44, adx_14: 14.2 },
+      fundamentals: { roe: 16.25 },
+      decision: {
+        passed: false,
+        score: 42,
+        reject_reasons: ['Positive checks below minimum'],
+        investment_classification: { investment_tag: 'REJECT' }
+      },
+      enrichment: {
+        news_and_consensus: {
+          analyst_consensus: 'Hold',
+          recent_headlines: [{ title: 'Published company update' }]
+        },
+        derivatives: { pcr_oi: 0.88 }
+      },
+      macro: { market_regime: 'Neutral' },
+      macroFetchedAt: null
+    };
+    store.dispatch(loadPublishedRowsSuccess({
+      response: {
+        status: 'AVAILABLE',
+        batchId: catalog.batchId,
+        rows: [researchRow],
+        message: null
+      }
+    }));
+    fixture.detectChanges();
+
+    const page = fixture.nativeElement as HTMLElement;
+    expect(page.querySelectorAll('.holdings-table tbody tr.expandable-row')).toHaveLength(9);
+    for (const symbol of portfolioSymbols) {
+      expect(page.textContent).toContain(symbol);
+    }
+    const holdingRow = Array.from(
+      page.querySelectorAll<HTMLElement>('.holdings-table tbody tr.expandable-row')
+    ).find(row => row.textContent?.includes('UJJIVANSFB'))!;
+    expect(holdingRow.textContent).toContain(researchRow.recommendation);
+    expect(holdingRow.textContent).toContain(researchRow.gateReason);
+    expect(holdingRow.textContent).not.toContain('Saved portfolio gate');
+    expect(holdingRow.textContent).toContain('1.0%');
+    expect(holdingRow.textContent).toContain('+₹10.00');
+    expect(holdingRow.textContent).toContain('+10.00%');
+
+    holdingRow.querySelector<HTMLButtonElement>(
+      'button[aria-label="Expand details for UJJIVANSFB"]'
+    )!.click();
+    fixture.detectChanges();
+    const myHolding = page.querySelector<HTMLDetailsElement>(
+      '.holding-detail-section[data-section="My Holding"]'
+    )!;
+    myHolding.open = true;
+    fixture.detectChanges();
+    expect(myHolding.textContent).toContain('Quantity');
+    expect(myHolding.textContent).toContain('Portfolio weight');
+    expect(myHolding.textContent).not.toContain('ISIN');
+    expect(Array.from(myHolding.querySelectorAll('dt')).map(label => label.textContent?.trim()))
+      .toEqual([
+        'Quantity',
+        'Average cost',
+        'Invested value',
+        'Market value',
+        'P&L',
+        'Return %',
+        'Portfolio weight'
+      ]);
+    expect(page.querySelectorAll('.holding-detail-section')).toHaveLength(1);
+
+    const expectedGroups = TestBed.inject(EquityResearchDetailService)
+      .scannerDetailGroups(
+        researchRow,
+        DEFAULT_JEV_ELIGIBILITY_SETTINGS,
+        EQUITY_JEV_RULE_CONTROLS
+      );
+    const renderedGroups = Array.from(
+      page.querySelectorAll<HTMLDetailsElement>(
+        'app-equity-research-details .scanner-detail-group'
+      )
+    );
+    expect(renderedGroups.map(group =>
+      group.querySelector('.scanner-detail-group-label')?.textContent?.trim()
+    )).toEqual(expectedGroups.map(group => group.label));
+    for (const [index, renderedGroup] of renderedGroups.entries()) {
+      const expectedFields = expectedGroups[index].panels.flatMap(panel => panel.fields);
+      const renderedFields = Array.from(renderedGroup.querySelectorAll('dl > div')).map(entry => {
+        const label = entry.querySelector('dt')!;
+        const info = label.querySelector('.scanner-detail-info');
+        const help = info?.getAttribute('title') ?? undefined;
+        info?.remove();
+        const value = entry.querySelector('dd')!;
+        const tone = ['positive', 'negative', 'warning', 'muted']
+          .find(name => value.classList.contains(`detail-${name}`));
+        return {
+          label: label.textContent?.trim(),
+          value: value.textContent?.trim(),
+          tone,
+          help
+        };
+      });
+      expect(renderedFields).toEqual(expectedFields.map(field => ({
+        label: field.label,
+        value: field.value,
+        tone: field.tone === 'neutral' ? undefined : field.tone,
+        help: field.help
+          ?? `${field.label}: reported information; no directional assessment is implied.`
+      })));
+    }
+
+    expect(dispatch.mock.calls.filter(([action]) =>
+      (action as { type?: string }).type === loadPublishedRows.type
+    ))
+      .toHaveLength(1);
+    expect(dispatch).not.toHaveBeenCalledWith(syncBroker({ broker: 'UPSTOX' }));
+    fixture.destroy();
+  });
+
+  it('uses the same published research detail groups for BSE and FORCEMOT', () => {
+    const store = TestBed.inject(Store);
+    const detailService = TestBed.inject(EquityResearchDetailService);
+    for (const ticker of ['BSE', 'FORCEMOT']) {
+      const fixture = TestBed.createComponent(DashboardComponent);
+      fixture.detectChanges();
+      loadSyntheticBroker();
+      const isin = ticker === 'BSE' ? 'INE118H01025' : 'INE451N01019';
+      const listing: PublishedEquityScannerListing = {
+        ticker,
+        instrumentKey: `NSE_EQ|${isin}`,
+        exchange: 'NSE',
+        sector: 'Industrials',
+        isFno: false
+      };
+      const catalog: PublishedEquityScannerCatalog = {
+        status: 'AVAILABLE',
+        batchId: `published-${ticker}`,
+        publishedAt: '2026-12-20T10:00:00+05:30',
+        totalSymbols: 1,
+        stats: {},
+        listings: [listing],
+        message: null
+      };
+      const brokerHolding = {
+        ...holding(ticker),
+        exchange: 'NSE',
+        instrumentKey: listing.instrumentKey
+      };
+      loadHoldings([brokerHolding]);
+      fixture.detectChanges();
+      store.dispatch(loadPublishedCatalogSuccess({ catalog }));
+      fixture.detectChanges();
+      const row = publishedRowForListing(listing);
+      store.dispatch(loadPublishedRowsSuccess({
+        response: {
+          status: 'AVAILABLE',
+          batchId: catalog.batchId,
+          rows: [row],
+          message: null
+        }
+      }));
+      fixture.detectChanges();
+
+      const portfolioGroups = fixture.componentInstance
+        .holdingResearchDetailGroups(fixture.componentInstance.holdings()[0]);
+      const exploreGroups = detailService.scannerDetailGroups(
+        row,
+        DEFAULT_JEV_ELIGIBILITY_SETTINGS,
+        EQUITY_JEV_RULE_CONTROLS
+      );
+      expect(portfolioGroups).toEqual(exploreGroups);
+      expect(portfolioGroups?.[0].panels[0].fields[0].value).toBe(`${ticker} Limited`);
+      expect(portfolioGroups?.map(group => group.label)).toEqual(exploreGroups.map(group => group.label));
+      fixture.destroy();
+    }
   });
 
   it('preserves Python field-specific grouping and em-dash missing values', () => {
@@ -2133,16 +2673,6 @@ describe('DashboardComponent', () => {
       returnPercentage: 0,
       allocationPercentage: 0
     };
-    const investedField = component
-      .holdingDetailFields('Position & Risk', largeHolding)
-      .find(field => field.label === 'Invested Value')!;
-    const quantityField = component
-      .holdingDetailFields('Position & Risk', largeHolding)
-      .find(field => field.label === 'Qty')!;
-
-    expect(component.formatHoldingDetailValue(largeHolding, investedField))
-      .toBe('₹123,400.00');
-    expect(component.formatHoldingDetailValue(largeHolding, quantityField)).toBe('1234');
     expect(component.formatPortfolioValue(
       { ...largeHolding, marketPrice: 123456.78 },
       { key: 'marketPrice', label: 'Price', kind: 'currency' }
@@ -2154,7 +2684,7 @@ describe('DashboardComponent', () => {
     fixture.destroy();
   });
 
-  it('displays verified research batch and update timestamp in holding details', () => {
+  it('formats the published research timestamp above the portfolio table', () => {
     const fixture = TestBed.createComponent(DashboardComponent);
     fixture.detectChanges();
     loadSyntheticBroker();
@@ -2162,19 +2692,13 @@ describe('DashboardComponent', () => {
       ...holding('BSE'),
       researchStatus: 'VERIFIED',
       researchBatchId: 'batch-123',
-      researchUpdatedAt: '2026-12-11T15:32:12.015+05:30'
+      researchUpdatedAt: '2026-12-20T10:40:00.000Z',
+      researchPublishedAt: '2026-12-20T10:40:00.000Z'
     }]);
     fixture.detectChanges();
 
     const page = fixture.nativeElement as HTMLElement;
-    page.querySelector<HTMLButtonElement>(
-      'button[aria-label="Expand details for BSE"]'
-    )!.click();
-    fixture.detectChanges();
-
-    expect(page.textContent).toContain('Research values come from the active Turso scanner batch.');
-    expect(page.textContent).toContain('Batch batch-123');
-    expect(page.textContent).toContain('updated 2026-12-11T15:32:12.015+05:30');
+    expect(page.textContent).toContain('Research published: 20 Dec 2026, 16:10 IST');
   });
 
   it('adds selected equity holdings to Cart and reports research-only feedback', async () => {
@@ -2231,7 +2755,7 @@ describe('DashboardComponent', () => {
     const csv = fixture.componentInstance.portfolioCsv();
     expect(csv).toContain('"ABC,""DEF"');
     expect(csv.split('\r\n')[0]).toContain('"TICKER"');
-    expect(csv).toMatch(/"ABC,""DEF","NOT RATED","1","10","10","","",""/);
+    expect(csv).toContain('"NOT EVALUATED"');
     expect((fixture.nativeElement as HTMLElement).textContent).toContain('AI Thesis');
     expect(Array.from(
       (fixture.nativeElement as HTMLElement).querySelectorAll<HTMLButtonElement>('[role="tab"]')

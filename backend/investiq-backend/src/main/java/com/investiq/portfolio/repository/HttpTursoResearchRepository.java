@@ -35,14 +35,20 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.stereotype.Repository;
 
 @Repository
@@ -58,8 +64,12 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
     private static final int SCANNER_PAGE_SIZE = 1_000;
     private static final int SCANNER_KEY_BATCH_SIZE = 400;
     private static final int MAX_SCANNER_ROWS = 10_000;
+    private static final int MAX_LOCAL_READ_CACHE_ENTRIES = 256;
+    private static final long MAX_LOCAL_READ_CACHE_BYTES = 16L * 1024 * 1024;
     private static final long STAGE3_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60;
     private static final long RATE_LIMIT_CACHE_MIN_SECONDS = 30;
+
+    private record CachedRead(JsonNode result, long sizeBytes) { }
 
     private record ScannerHistory(
         BigDecimal latestClose,
@@ -90,15 +100,31 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
     private final TursoResearchProperties properties;
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
+    private final boolean localReadCacheEnabled;
+    private final Map<String, CachedRead> localReadCache = new HashMap<>();
+    private final Map<String, CompletableFuture<JsonNode>> inFlightReadQueries =
+        new ConcurrentHashMap<>();
+    private long localReadCacheBytes;
 
     @Autowired
     public HttpTursoResearchRepository(
         TursoResearchProperties properties,
+        ObjectMapper objectMapper,
+        Environment environment
+    ) {
+        this(
+            properties,
+            objectMapper,
+            newHttpClient(),
+            environment
+        );
+    }
+
+    public HttpTursoResearchRepository(
+        TursoResearchProperties properties,
         ObjectMapper objectMapper
     ) {
-        this(properties, objectMapper, HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(5))
-            .build());
+        this(properties, objectMapper, newHttpClient(), false);
     }
 
     HttpTursoResearchRepository(
@@ -106,9 +132,39 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
         ObjectMapper objectMapper,
         HttpClient httpClient
     ) {
+        this(properties, objectMapper, httpClient, false);
+    }
+
+    HttpTursoResearchRepository(
+        TursoResearchProperties properties,
+        ObjectMapper objectMapper,
+        HttpClient httpClient,
+        Environment environment
+    ) {
+        this(
+            properties,
+            objectMapper,
+            httpClient,
+            environment.acceptsProfiles(Profiles.of("local"))
+        );
+    }
+
+    HttpTursoResearchRepository(
+        TursoResearchProperties properties,
+        ObjectMapper objectMapper,
+        HttpClient httpClient,
+        boolean localReadCacheEnabled
+    ) {
         this.properties = properties;
         this.objectMapper = objectMapper;
         this.httpClient = httpClient;
+        this.localReadCacheEnabled = localReadCacheEnabled;
+    }
+
+    private static HttpClient newHttpClient() {
+        return HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(5))
+            .build();
     }
 
     @Override
@@ -151,7 +207,7 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
             return Map.of();
         }
         try {
-            JsonNode meta = execute(
+            JsonNode meta = executeRead(
                 ACTIVE_BATCH_QUERY,
                 "SELECT active_batch_id, published_at_ist FROM equity_scanner_meta "
                     + "WHERE universe_key = ? LIMIT 1",
@@ -172,7 +228,7 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
                 .distinct()
                 .toList();
             String placeholders = String.join(",", tickerSymbols.stream().map(value -> "?").toList());
-            JsonNode rows = execute(
+            JsonNode rows = executeRead(
                 SCANNER_FEATURES_QUERY,
                 "SELECT instrument_key, ticker, exchange, sector, is_fno, "
                     + "ltp, change_pct, adx_14, choppiness_14, piotroski_f, altman_z, "
@@ -271,7 +327,7 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
             int offset = 0;
             while (offset < MAX_SCANNER_ROWS
                 && (expectedCount == null || offset < expectedCount)) {
-                JsonNode rows = execute(
+                JsonNode rows = executeRead(
                     SCANNER_FEATURES_QUERY,
                     "SELECT instrument_key, ticker, exchange, sector, is_fno "
                         + "FROM equity_scanner_features WHERE batch_id = ? "
@@ -415,7 +471,7 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
                     ",",
                     batch.stream().map(value -> "?").toList()
                 );
-                JsonNode result = execute(
+                JsonNode result = executeRead(
                     SCANNER_FEATURES_QUERY,
                     "SELECT instrument_key, ticker, exchange, sector, is_fno, "
                         + "ltp, change_pct, spread_pct, volume, turnover_20d, "
@@ -765,7 +821,7 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
     }
 
     private JsonNode activeScannerMetadata() throws TursoQueryFailure {
-        JsonNode rows = execute(
+        JsonNode rows = executeRead(
             ACTIVE_BATCH_QUERY,
             "SELECT active_batch_id, published_at_ist, total_symbols, stats_json "
                 + "FROM equity_scanner_meta WHERE universe_key = ? LIMIT 1",
@@ -775,7 +831,7 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
     }
 
     private Stage0MacroSnapshot findStage0MacroSnapshot() throws TursoQueryFailure {
-        JsonNode rows = execute(
+        JsonNode rows = executeRead(
             STAGE0_MARKET_CONTEXT_QUERY,
             "SELECT universe_snapshot_json FROM equity_universe "
                 + "WHERE selection_key = ? LIMIT 1",
@@ -830,7 +886,7 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
                     + "MAX(CASE WHEN position_from_latest = 64 THEN close_price END) "
                     + "AS three_month_base_close, COUNT(*) AS valid_bars "
                     + "FROM ranked GROUP BY instrument_key LIMIT ?";
-            JsonNode result = execute(
+            JsonNode result = executeRead(
                 "scanner-history",
                 sql,
                 withArgs(List.of(), batch, List.of(batch.size()))
@@ -1265,8 +1321,161 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
         return failed;
     }
 
+    JsonNode executeRead(String queryId, String sql, List<Object> args)
+        throws TursoQueryFailure {
+        if (!localReadCacheEnabled) {
+            return executeRemote(queryId, sql, args);
+        }
+        String cacheKey = readCacheKey(queryId, sql, args);
+        if (cacheKey == null) {
+            return executeRemote(queryId, sql, args);
+        }
+        JsonNode cached = cachedRead(cacheKey);
+        if (cached != null) {
+            return cached;
+        }
+
+        CompletableFuture<JsonNode> pending = new CompletableFuture<>();
+        CompletableFuture<JsonNode> existing = inFlightReadQueries.putIfAbsent(
+            cacheKey,
+            pending
+        );
+        if (existing != null) {
+            return awaitRead(existing, queryId);
+        }
+        try {
+            JsonNode cachedAfterElection = cachedRead(cacheKey);
+            if (cachedAfterElection != null) {
+                pending.complete(cachedAfterElection.deepCopy());
+                return cachedAfterElection;
+            }
+            JsonNode result = executeRemote(queryId, sql, args);
+            cacheRead(cacheKey, result);
+            pending.complete(result.deepCopy());
+            return result;
+        } catch (TursoQueryFailure failure) {
+            pending.completeExceptionally(failure);
+            throw failure;
+        } catch (RuntimeException failure) {
+            pending.completeExceptionally(failure);
+            throw failure;
+        } finally {
+            inFlightReadQueries.remove(cacheKey, pending);
+        }
+    }
+
+    public JsonNode executeMigrationStatement(String sql, List<Object> args) {
+        if (sql == null || sql.isBlank() || args == null) {
+            throw new IllegalArgumentException(
+                "A migration statement and arguments are required."
+            );
+        }
+        try {
+            return execute("legacy-migration", sql, args);
+        } catch (TursoQueryFailure failure) {
+            logFailure(
+                failure.category,
+                failure.httpStatus,
+                failure.queryId,
+                failure.errorCode
+            );
+            throw new IllegalStateException(
+                "Turso migration statement failed: " + failure.errorCode,
+                failure
+            );
+        }
+    }
+
+    public JsonNode executeScheduledJobStatement(String sql, List<Object> args) {
+        if (sql == null || sql.isBlank() || args == null) {
+            throw new IllegalArgumentException(
+                "A scheduled-job statement and arguments are required."
+            );
+        }
+        try {
+            return execute("scheduled-market-data-job", sql, args);
+        } catch (TursoQueryFailure failure) {
+            logFailure(
+                failure.category,
+                failure.httpStatus,
+                failure.queryId,
+                failure.errorCode
+            );
+            throw new IllegalStateException(
+                "Turso scheduled-job statement failed: " + failure.errorCode,
+                failure
+            );
+        }
+    }
+
+    private String readCacheKey(String queryId, String sql, List<Object> args) {
+        try {
+            String databaseIdentity = tursoEndpoint(properties.databaseUrl()).toString();
+            String identity = objectMapper.writeValueAsString(
+                List.of(databaseIdentity, queryId, sql, args)
+            );
+            return sha256(identity);
+        } catch (IllegalArgumentException | JsonProcessingException
+            | NoSuchAlgorithmException exception) {
+            return null;
+        }
+    }
+
+    private JsonNode cachedRead(String cacheKey) {
+        synchronized (localReadCache) {
+            CachedRead cached = localReadCache.get(cacheKey);
+            return cached == null ? null : cached.result().deepCopy();
+        }
+    }
+
+    private void cacheRead(String cacheKey, JsonNode result) {
+        long resultSize = result.toString().getBytes(StandardCharsets.UTF_8).length;
+        if (resultSize > MAX_LOCAL_READ_CACHE_BYTES) {
+            return;
+        }
+        synchronized (localReadCache) {
+            if (localReadCache.containsKey(cacheKey)
+                || localReadCache.size() >= MAX_LOCAL_READ_CACHE_ENTRIES
+                || localReadCacheBytes + resultSize > MAX_LOCAL_READ_CACHE_BYTES) {
+                return;
+            }
+            localReadCache.put(cacheKey, new CachedRead(result.deepCopy(), resultSize));
+            localReadCacheBytes += resultSize;
+        }
+    }
+
+    private JsonNode awaitRead(
+        CompletableFuture<JsonNode> pending,
+        String queryId
+    ) throws TursoQueryFailure {
+        try {
+            return pending.get().deepCopy();
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new TursoQueryFailure(
+                "NETWORK_FAILURE", null, queryId, "REQUEST_INTERRUPTED", exception
+            );
+        } catch (ExecutionException exception) {
+            Throwable cause = exception.getCause();
+            if (cause instanceof TursoQueryFailure failure) {
+                throw failure;
+            }
+            throw new TursoQueryFailure(
+                "INTERNAL_FAILURE", null, queryId, "SHARED_QUERY_FAILED", cause
+            );
+        }
+    }
+
     private JsonNode execute(String queryId, String sql, List<Object> args)
         throws TursoQueryFailure {
+        return executeRemote(queryId, sql, args);
+    }
+
+    private JsonNode executeRemote(String queryId, String sql, List<Object> args)
+        throws TursoQueryFailure {
+        if (properties.readOnly()) {
+            TursoReadOnlySqlPolicy.requireAllowed(sql);
+        }
         final URI endpoint;
         try {
             endpoint = tursoEndpoint(properties.databaseUrl());
@@ -1631,7 +1840,7 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
             );
             String placeholders = String.join(",", batch.stream().map(value -> "?").toList());
             try {
-                JsonNode records = execute(
+                JsonNode records = executeRead(
                     STOCK_ENRICHMENT_QUERY,
                     "SELECT enrichment_key, enrichment_json, fetched_at "
                         + "FROM equity_stock_enrichment "
@@ -1951,26 +2160,32 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
             case "REJECTED" -> "TRIM / EXIT";
             default -> action;
         };
-        String gateReason;
         String decisionGateReason = text(payload(row).path("decision"), "gate_why_reason");
-        if (decisionGateReason != null && !decisionGateReason.isBlank()) {
-            gateReason = decisionGateReason;
-        } else if ("REJECT".equals(horizon)) {
-            gateReason = "Horizon REJECT";
-        } else if ("TRIM / EXIT".equals(action)) {
-            gateReason = positive != null
-                ? "Tech " + positive + "/22 • Below minimum"
-                : "Jev Gate Rejected";
-        } else if ("ADD / STRONG BUY".equals(action) || "BUY".equals(action)) {
-            gateReason = "All Gates Passed";
-        } else if (positive != null) {
-            gateReason = "Tech " + positive + "/22 • Watch";
-        } else {
-            gateReason = "Research unavailable";
-        }
-        BigDecimal daily = preferredDecimal(row, "change_pct", "return_1d_pct");
-        BigDecimal oneMonth = decimal(row, "return_1m_pct");
-        BigDecimal threeMonth = decimal(row, "return_3m_pct");
+        String gateReason = portfolioGateReason(
+            action,
+            horizon,
+            decisionGateReason,
+            relativeVolume,
+            positive,
+            integer(row, "piotroski_f")
+        );
+        JsonNode rowPayload = payload(row);
+        JsonNode features = rowPayload.path("features");
+        JsonNode scannerFields = rowPayload.path("scanner_fields");
+        BigDecimal daily = scannerDailyChange(
+            row,
+            rowPayload.path("quote"),
+            rowPayload,
+            features,
+            scannerFields,
+            null
+        );
+        BigDecimal oneMonth = scannerReturn(
+            row, rowPayload, features, scannerFields, null, "return_1m_pct"
+        );
+        BigDecimal threeMonth = scannerReturn(
+            row, rowPayload, features, scannerFields, null, "return_3m_pct"
+        );
         return new HoldingResearchEnrichment(
             text(row, "instrument_key"),
             action,
@@ -1990,6 +2205,38 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
             "VERIFIED",
             researchDetails(row, enrichmentJson)
         );
+    }
+
+    static String portfolioGateReason(
+        String action,
+        String horizon,
+        String decisionGateReason,
+        Double relativeVolume,
+        Integer positiveChecks,
+        Integer piotroskiScore
+    ) {
+        if ("REJECT".equals(horizon)) {
+            return "Horizon REJECT";
+        }
+        if ("TRIM / EXIT".equals(action)
+            && decisionGateReason != null
+            && !decisionGateReason.isBlank()) {
+            return decisionGateReason;
+        }
+        if (relativeVolume != null && relativeVolume < 1.0) {
+            return "Tech " + (positiveChecks == null ? "—" : positiveChecks)
+                + "/22 • Low Rel Vol";
+        }
+        if (piotroskiScore != null && piotroskiScore <= 3) {
+            return "Weak Fund. (F" + piotroskiScore + ")";
+        }
+        if ("ADD / STRONG BUY".equals(action) || "BUY".equals(action)) {
+            return "All Gates Passed";
+        }
+        if (positiveChecks != null) {
+            return "Tech " + positiveChecks + "/22 • Watch";
+        }
+        return "Research unavailable";
     }
 
     private HoldingResearchDetails researchDetails(JsonNode row, String enrichmentJson) {

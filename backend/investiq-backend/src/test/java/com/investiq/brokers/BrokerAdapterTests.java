@@ -36,6 +36,43 @@ class BrokerAdapterTests {
     }
 
     @Test
+    void upstoxMapsMutualFundFieldsAndLeavesMissingValuesNull() {
+        var adapter = new UpstoxBrokerAdapter();
+        var holdings = adapter.mutualFundHoldings(Map.of("data", List.of(
+            Map.of(
+                "instrument_key", "INF200K01T51",
+                "folio", "3108290884",
+                "fund", "SBI SMALL CAP FUND",
+                "quantity", new BigDecimal("110.123456789012345678"),
+                "average_price", new BigDecimal("181.80000001"),
+                "last_price", new BigDecimal("175.43"),
+                "last_price_date", "2026-03-06",
+                "pnl", new BigDecimal("-703.68"),
+                "pledged_quantity", BigDecimal.ZERO
+            ),
+            Map.of("fund", "Fund without valuation", "quantity", BigDecimal.ZERO)
+        )));
+
+        assertThat(holdings).hasSize(2);
+        assertThat(holdings.getFirst().instrumentKey()).isEqualTo("INF200K01T51");
+        assertThat(holdings.getFirst().quantity())
+            .isEqualByComparingTo("110.123456789012345678");
+        assertThat(holdings.getFirst().averagePrice()).isEqualByComparingTo("181.80000001");
+        assertThat(holdings.getFirst().pnl()).isEqualByComparingTo("-703.68");
+        assertThat(holdings.get(1).lastPrice()).isNull();
+        assertThat(holdings.get(1).folio()).isNull();
+    }
+
+    @Test
+    void upstoxRejectsNegativeMutualFundQuantities() {
+        var adapter = new UpstoxBrokerAdapter();
+        assertThatThrownBy(() -> adapter.mutualFundHoldings(List.of(Map.of(
+            "fund", "Invalid fund",
+            "quantity", new BigDecimal("-1")
+        )))).isInstanceOf(BrokerDataException.class);
+    }
+
+    @Test
     void zerodhaFiltersNonNseAndMapsNetPositionsAndHoldings() {
         var adapter = new ZerodhaBrokerAdapter();
         var positions = adapter.positions(Map.of("data", Map.of("net", List.of(

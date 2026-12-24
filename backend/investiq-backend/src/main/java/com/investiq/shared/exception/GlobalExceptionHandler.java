@@ -9,6 +9,7 @@ import com.investiq.intelligence.exception.AiResponseException;
 import com.investiq.intelligence.service.AiConfigurationValidationException;
 import com.investiq.mutualfunds.exception.MutualFundValidationException;
 import com.investiq.settings.exception.UserProfileSettingsValidationException;
+import com.investiq.equities.exception.EquityReadPathException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import java.util.List;
@@ -24,6 +25,20 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 @RestControllerAdvice
 public class GlobalExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    @ExceptionHandler(EquityReadPathException.class)
+    ResponseEntity<ApiError> handleEquityReadPath(
+        EquityReadPathException exception,
+        HttpServletRequest request
+    ) {
+        return response(
+            exception.status(),
+            exception.code(),
+            exception.getMessage(),
+            List.of(),
+            request
+        );
+    }
 
     @ExceptionHandler(AiResponseException.class)
     ResponseEntity<ApiError> handleAiResponse(

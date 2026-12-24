@@ -379,6 +379,46 @@
         <p class="empty" role="status">AI Thesis is paused.</p>
       } @else if (selectedHoldingsTab() === 'F&O') {
         <p class="empty" role="status">{{ emptyHoldingsMessage() }}</p>
+      } @else if (selectedHoldingsTab() === 'Mutual Funds') {
+        @if (mutualFundHoldings().length === 0) {
+          <p class="empty" [attr.role]="mutualFundStatusRole()">
+            {{ emptyHoldingsMessage() }}
+          </p>
+        } @else {
+          @if (mutualFundStatusMessage(); as message) {
+            <p class="connected-note" [attr.role]="mutualFundStatusRole()">{{ message }}</p>
+          }
+          <ng-template #mutualFundDetailsTemplate let-holding>
+            <section
+              class="holding-detail"
+              role="region"
+              [attr.aria-label]="'Details for ' + (holding.fund ?? 'mutual fund')"
+            >
+              <dl class="scanner-detail-fields">
+                <div><dt>Fund</dt><dd>{{ holding.fund ?? 'Unavailable' }}</dd></div>
+                <div><dt>ISIN / instrument key</dt><dd>{{ holding.instrumentKey ?? 'Unavailable' }}</dd></div>
+                <div><dt>Folio</dt><dd>{{ holding.folio ?? 'Unavailable' }}</dd></div>
+                <div><dt>Quantity</dt><dd>{{ holding.quantity ?? 'Unavailable' }}</dd></div>
+                <div><dt>Average NAV</dt><dd>{{ holding.averagePrice ?? 'Unavailable' }}</dd></div>
+                <div><dt>Latest NAV</dt><dd>{{ holding.lastPrice ?? 'Unavailable' }}</dd></div>
+                <div><dt>Pledged quantity</dt><dd>{{ holding.pledgedQuantity ?? 'Unavailable' }}</dd></div>
+                <div><dt>NAV date</dt><dd>{{ holding.lastPriceDate ?? 'Unavailable' }}</dd></div>
+              </dl>
+            </section>
+          </ng-template>
+          <app-gghp-data-table
+            [rows]="mutualFundHoldings()"
+            [columns]="mutualFundTableColumns()"
+            [rowIdentity]="mutualFundRowIdentity"
+            [defaultSort]="mutualFundDefaultSort"
+            [pageSizeOptions]="mutualFundPageSizeOptions"
+            [expandableConfig]="mutualFundExpandableConfig()"
+            [showColumnControls]="false"
+            [ariaLabel]="'Mutual-fund holdings'"
+            [emptyMessage]="'No mutual-fund holdings in this account.'"
+            (expandedChange)="updateExpandedMutualFunds($event)"
+          />
+        }
       } @else if (selectedHoldings().length === 0) {
         <p class="empty" role="status">{{ emptyHoldingsMessage() }}</p>
       } @else {
@@ -388,68 +428,90 @@
         @if (cartError(); as message) {
           <p class="credential-status" data-status="error" role="alert">{{ message }}</p>
         }
+        <ng-template #historyCellTemplate let-holding>
+          @if (hasAvailableHistory(holding)) {
+            <span class="history-popover-shell">
+              <button
+                type="button"
+                class="history-trigger"
+                [attr.aria-expanded]="openHistoryKey() === holdingRowIdentity(holding)"
+                [attr.aria-label]="'Show historical returns for ' + holding.symbol"
+                (click)="toggleHistory(holding, $event)"
+                (mouseenter)="openHistory(holding)"
+                (focus)="openHistory(holding)"
+                (keydown.escape)="closeHistory()"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M4 19V5M4 19h16M7 15l4-4 3 2 4-6" />
+                </svg>
+              </button>
+              @if (openHistoryKey() === holdingRowIdentity(holding)) {
+                <span class="history-popover" role="tooltip">
+                  @for (period of historicalPeriodValues(holding); track period.label) {
+                    @if (period.value !== null) {
+                      <span
+                        class="history-period"
+                        [class.positive]="period.value > 0"
+                        [class.negative]="period.value < 0"
+                        [class.neutral]="period.value === 0"
+                      >
+                        <span>{{ period.label }}</span>
+                        <strong>{{ formatHistoryValue(period.value) }}</strong>
+                      </span>
+                    }
+                  }
+                </span>
+              }
+            </span>
+          } @else {
+            <span class="muted-value">N/A</span>
+          }
+        </ng-template>
         <ng-template #holdingDetailsTemplate let-holding>
           <section
             class="holding-detail"
             role="region"
             [attr.aria-label]="'Details for ' + holding.symbol"
           >
-            <h3>{{ holding.symbol }} · Holding details</h3>
-            <div class="holding-detail-tabs" role="tablist" [attr.aria-label]="'Holding detail categories for ' + holding.symbol">
-              @for (tab of holdingDetailTabs; track tab) {
-                <button
-                  type="button"
-                  role="tab"
-                  [id]="holdingDetailTabId(holding, tab)"
-                  [attr.aria-controls]="holdingDetailsId(holding) + '-panel'"
-                  [attr.aria-selected]="selectedHoldingDetailTab(holding) === tab"
-                  [attr.tabindex]="selectedHoldingDetailTab(holding) === tab ? 0 : -1"
-                  (click)="selectHoldingDetailTab(holding, tab)"
-                  (keydown)="onTabKeydown($event)"
-                >
-                  {{ tab }}
-                </button>
+            <div class="holding-detail-sections">
+              <details
+                class="holding-detail-section scanner-detail-group"
+                data-section="My Holding"
+              >
+                <summary>My Holding</summary>
+                <div class="holding-detail-panel">
+                  <dl class="scanner-detail-fields">
+                    @for (field of myHoldingDetailFields; track field.key) {
+                      <div>
+                        <dt>{{ field.label }}</dt>
+                        <dd [attr.data-tone]="holdingDetailTone(holding, field)">
+                          {{ formatHoldingDetailValue(holding, field) }}
+                        </dd>
+                      </div>
+                    }
+                  </dl>
+                </div>
+              </details>
+              @if (holdingResearchDetailGroups(holding); as researchGroups) {
+                <app-equity-research-details [groups]="researchGroups" />
+              } @else {
+                <p class="muted-value" role="status">Published research unavailable</p>
               }
-            </div>
-            <div
-              class="holding-detail-panel"
-              [id]="holdingDetailsId(holding) + '-panel'"
-              role="tabpanel"
-              [attr.aria-labelledby]="holdingDetailTabId(holding, selectedHoldingDetailTab(holding))"
-              tabindex="0"
-            >
-              <dl>
-                @for (field of holdingDetailFields(selectedHoldingDetailTab(holding), holding); track field.label) {
-                  <div>
-                    <dt>{{ field.label }}</dt>
-                    <dd
-                      [class]="field.indicatorKey
-                        ? holdingDetailIndicatorTone(holdingDetailIndicatorStatus(holding, field.indicatorKey))
-                        : null"
-                    >{{ formatHoldingDetailValue(holding, field) }}</dd>
-                  </div>
-                }
-              </dl>
-              <p>
-                @if (holding.researchStatus === 'VERIFIED') {
-                  Research values come from the active Turso scanner batch.
-                  <span>
-                    Batch {{ holding.researchBatchId ?? holding.enrichment?.researchBatchId ?? 'unavailable' }};
-                    updated {{ holding.researchUpdatedAt ?? holding.enrichment?.researchUpdatedAt ?? 'timestamp unavailable' }}.
-                  </span>
-                } @else if (holding.researchStatus === 'LOOKUP_FAILED') {
-                  Research lookup failed; no research values are fabricated.
-                } @else if (holding.researchStatus === 'NO_RECORD') {
-                  No matching research record was found for this holding.
-                } @else {
-                  Research and enrichment fields are unavailable; no provider request was made.
-                }
-              </p>
             </div>
           </section>
         </ng-template>
         @if (selectedHoldingsTab() === 'Equities') {
           <div class="equity-table-shell">
+          <div class="portfolio-table-timestamps" aria-label="Data freshness">
+            @if (brokerSyncDiagnostics(); as syncDiagnostics) {
+              <span>{{ syncDiagnostics }}</span>
+            }
+            @if (portfolioResearchPublishedAt(); as publishedAt) {
+              <span>Research published: {{ formatPortfolioTimestamp(publishedAt) }}</span>
+            } @else {
+              <span>Research published: unavailable</span>
+            }
+          </div>
             @if (emptyCartSelectionNotice()) {
               <div
                 class="cart-empty-notice"
@@ -462,7 +524,7 @@
             }
             <app-gghp-data-table
               [rows]="selectedHoldings()"
-              [columns]="equityTableColumns"
+              [columns]="equityTableColumns()"
               [rowIdentity]="holdingRowIdentity"
               [defaultSort]="equityDefaultSort"
               [pageSizeOptions]="equityPageSizeOptions"
@@ -478,6 +540,7 @@
               [selectionSummary]="selectedCount() + ' selected'"
               [ariaLabel]="'Portfolio holdings'"
               [filterRowId]="'equities-holdings-column-filters'"
+              [columnPreferenceKey]="'investiq.portfolio.equity.visible-columns'"
               [filterEmptyMessage]="'No holdings match the current filters.'"
               (action)="handleEquityTableAction($event)"
               (selectionChange)="updateTableSelection($event)"

@@ -100,6 +100,49 @@ export interface PublishedEquityScannerRowsResponse {
   message: string | null;
 }
 
+export type EquityReadSource = 'legacy' | 'investiq';
+
+export interface EquitySummaryQuery {
+  universe: 'all' | 'nse' | 'bse';
+  page: number;
+  size: number;
+  sort: string;
+  direction: 'asc' | 'desc';
+  filters: {
+    quickFilter: ExploreQuickFilter;
+    instrumentKeys?: string[];
+    columns: Readonly<Record<string, {
+      text: string;
+      min: string;
+      max: string;
+      selected: string;
+      operator: string;
+      value: string;
+    }>>;
+  };
+}
+
+export interface EquitySummaryPage {
+  status: string;
+  universe: string;
+  publicationId: string;
+  publishedAt: string;
+  dataFreshnessAt: string;
+  total: number;
+  page: number;
+  size: number;
+  cacheStatus: string;
+  rows: PublishedEquityScannerRow[];
+}
+
+export interface EquityScannerDetails {
+  publicationId: string;
+  dataFreshnessAt: string;
+  cacheStatus: string;
+  row: PublishedEquityScannerRow;
+  sourceRecords: Record<string, unknown>;
+}
+
 export interface JevEligibilitySettings {
   enableMinLastPrice: boolean;
   minLastPrice: number;
@@ -164,7 +207,7 @@ export const DEFAULT_JEV_ELIGIBILITY_SETTINGS: JevEligibilitySettings = {
 
 export type ExploreUniverse = 'portfolio' | 'all' | 'nse' | 'bse' | 'individual' | 'select';
 
-export type ExploreQuickFilter = 'passed' | 'ready-ai' | 'volume' | 'compounders';
+export type ExploreQuickFilter = 'all' | 'passed' | 'ready-ai' | 'volume' | 'compounders';
 
 export interface EquityThesis {
   symbol: string;

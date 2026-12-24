@@ -6,17 +6,20 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.investiq.scheduling.model.JobExecutionState;
 import com.investiq.scheduling.model.ScheduledJobDefinition;
 import com.investiq.scheduling.service.InMemoryJobExecutionRepository;
+import com.investiq.scheduling.service.DurableJobLease;
 import com.investiq.scheduling.service.JobExecutionCoordinator;
 import com.investiq.scheduling.service.JobRetriesExhaustedException;
 import com.investiq.scheduling.service.RetryableJobException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.env.MockEnvironment;
 
 class JobExecutionCoordinatorTests {
     private static final ScheduledJobDefinition ENABLED_JOB =
@@ -50,6 +53,29 @@ class JobExecutionCoordinatorTests {
         assertThat(successful.attempt()).isEqualTo(2);
         assertThat(duplicate.executionId()).isEqualTo(successful.executionId());
         assertThat(attempts.get()).isEqualTo(2);
+    }
+
+    @Test
+    void honorsBoundedProviderRetryAfterBeforeRetrying() {
+        var coordinator = coordinator(
+            new InMemoryJobExecutionRepository(),
+            true,
+            ENABLED_JOB
+        );
+        var attempts = new AtomicInteger();
+
+        var result = coordinator.execute("test-job", "retry-after", () -> {
+            if (attempts.incrementAndGet() == 1) {
+                throw new RetryableJobException(
+                    "provider temporarily unavailable",
+                    new IllegalStateException("synthetic response"),
+                    Duration.ofMillis(1)
+                );
+            }
+        });
+
+        assertThat(result.state()).isEqualTo(JobExecutionState.SUCCEEDED);
+        assertThat(result.attempt()).isEqualTo(2);
     }
 
     @Test
@@ -132,6 +158,66 @@ class JobExecutionCoordinatorTests {
             }
         );
         assertThat(disabled.state()).isEqualTo(JobExecutionState.DISABLED);
+    }
+
+    @Test
+    void pipelineSchedulesRemainDisabledWithoutGlobalEnablement() {
+        var coordinator = new JobExecutionCoordinator(
+            new InMemoryJobExecutionRepository(),
+            Clock.fixed(Instant.parse("2026-11-16T10:00:00Z"), ZoneOffset.UTC),
+            false,
+            "Asia/Kolkata",
+            0,
+            new MockEnvironment().withProperty(
+                "investiq.scheduling.jobs.market-quotes-sync.enabled",
+                "true"
+            )
+        );
+
+        assertThat(coordinator.status().enabled()).isFalse();
+        assertThat(coordinator.status().jobs())
+            .allSatisfy(job -> assertThat(job.enabled()).isFalse());
+    }
+
+    @Test
+    void durableLeaseIsExclusiveAndReleasesOnlyItsOwner() {
+        var repository = new InMemoryJobExecutionRepository();
+        var clock = Clock.fixed(
+            Instant.parse("2026-11-16T10:00:00Z"),
+            ZoneOffset.UTC
+        );
+        var first = DurableJobLease.tryAcquire(
+            repository,
+            clock,
+            "equity-publication:NSE",
+            "owner-1",
+            Duration.ofHours(1),
+            Duration.ofMinutes(5),
+            null
+        ).orElseThrow();
+
+        assertThat(DurableJobLease.tryAcquire(
+            repository,
+            clock,
+            "equity-publication:NSE",
+            "owner-2",
+            Duration.ofHours(1),
+            Duration.ofMinutes(5),
+            null
+        )).isEmpty();
+        first.assertOwned();
+        first.close();
+
+        var second = DurableJobLease.tryAcquire(
+            repository,
+            clock,
+            "equity-publication:NSE",
+            "owner-2",
+            Duration.ofHours(1),
+            Duration.ofMinutes(5),
+            null
+        ).orElseThrow();
+        second.close();
     }
 
     private JobExecutionCoordinator coordinator(

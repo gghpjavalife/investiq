@@ -1,0 +1,57 @@
+<div class="scanner-detail-groups">
+  @for (group of groups; track group.label) {
+    <details class="scanner-detail-group" [attr.data-detail-group]="group.label">
+      <summary>
+        <span class="scanner-detail-group-label">{{ group.label }}</span>
+        @if (group.panels[0]?.summary; as summary) {
+          <span
+            class="scanner-detail-rating"
+            [class.detail-positive]="group.panels[0].summaryTone === 'positive'"
+            [class.detail-negative]="group.panels[0].summaryTone === 'negative'"
+            [class.detail-neutral]="group.panels[0].summaryTone === 'neutral'"
+          >
+            {{ summary }}
+          </span>
+        }
+      </summary>
+      @for (panel of group.panels; track panel.label) {
+        <div class="scanner-detail-subgroup">
+          @if (group.panels.length > 1 || panel.label !== group.label) {
+            <div class="scanner-detail-subgroup-title">{{ panel.label }}</div>
+          }
+          <dl class="scanner-detail-fields">
+            @for (field of panel.fields; track field.key) {
+              <div [class.full-width]="field.value.length > 160">
+                <dt>
+                  {{ field.label }}
+                  <span
+                    class="scanner-detail-info"
+                    tabindex="0"
+                    [attr.title]="detailHelp(field)"
+                    [attr.aria-label]="detailHelp(field)"
+                  >i</span>
+                </dt>
+                <dd
+                  [class.detail-positive]="field.tone === 'positive'"
+                  [class.detail-negative]="field.tone === 'negative'"
+                  [class.detail-warning]="field.tone === 'warning'"
+                  [class.detail-muted]="field.tone === 'muted'"
+                  [attr.title]="field.title ?? null"
+                >
+                  @if (field.value.length > 160) {
+                    <details class="scanner-detail-value-details">
+                      <summary>View full details</summary>
+                      {{ field.value }}
+                    </details>
+                  } @else {
+                    {{ field.value }}
+                  }
+                </dd>
+              </div>
+            }
+          </dl>
+        </div>
+      }
+    </details>
+  }
+</div>

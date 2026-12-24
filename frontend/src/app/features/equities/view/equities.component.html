@@ -1,7 +1,11 @@
 <main class="equities">
   <app-loading [visible]="snapshotLoading()" />
   <app-error-message [message]="snapshotError()" />
+  <app-error-message [message]="investiqCsvExportError()" />
   <app-error-message [message]="workspaceError()" />
+  @if (investiqCsvExportLoading()) {
+    <p role="status">Preparing the full equity CSV export…</p>
+  }
   @if (workspaceMessage()) {
     <p class="notice" role="status">{{ workspaceMessage() }}</p>
   }
@@ -18,8 +22,28 @@
         <option value="individual">Pick individual stocks</option>
       </select>
     </label>
-    @if (universe() === 'portfolio' && activeInstrumentKeys().length === 0) {
-      <p class="universe-note">No portfolio holdings match the published equity catalog.</p>
+    @if (universe() === 'portfolio') {
+      @if (portfolioSourceStatus() === 'loading') {
+        <p class="universe-note" role="status">Loading the selected broker snapshot…</p>
+      } @else if (portfolioSourceStatus() === 'no-connection') {
+        <p class="universe-note" role="status">
+          Connect a broker to view your portfolio.
+          <a routerLink="/brokers">Connect broker</a>
+        </p>
+      } @else if (portfolioSourceStatus() === 'unavailable') {
+        <app-error-message [message]="portfolioSourceMessage()" />
+      } @else {
+        <p class="universe-note" role="status">
+          Total broker holdings: {{ portfolioResearchCounts().total }} · Research matched:
+          {{ portfolioResearchCounts().matched }} · Research unavailable:
+          {{ portfolioResearchCounts().unavailable }}
+        </p>
+        @if (portfolioSourceStatus() === 'stale') {
+          <p class="notice" role="status">
+            {{ portfolioSourceMessage() }} Showing last saved data.
+          </p>
+        }
+      }
     }
     @if (universe() === 'individual') {
       <div class="individual-picker">
@@ -69,7 +93,9 @@
       }
     </div>
     @if (publishedRows().length === 0) {
-      <button type="button" (click)="reloadCatalog()">Refresh published data</button>
+      <button type="button" [disabled]="snapshotLoading()" (click)="reloadCatalog()">
+        Refresh published data
+      </button>
     }
   </section>
 
@@ -99,7 +125,7 @@
         <button
           class="stage-step"
           type="button"
-          [disabled]="index !== 3 || (activeInstrumentKeys().length === 0 && publishedRows().length === 0)"
+          [disabled]="index !== 3 || (researchInstrumentKeys().length === 0 && publishedRows().length === 0)"
           [attr.aria-pressed]="index === 3 ? selectedPipelineStage() === 'Enrichment' : null"
           [attr.aria-label]="index === 3 ? stage.name + ': ' + stage.detail : null"
           (click)="selectEnrichmentStage()"
@@ -285,7 +311,10 @@
     }
   </section>
 
-  @if (catalog()?.status === 'UNAVAILABLE' || catalog()?.status === 'NO_SNAPSHOT') {
+  @if (
+    universe() !== 'portfolio' &&
+    (catalog()?.status === 'UNAVAILABLE' || catalog()?.status === 'NO_SNAPSHOT')
+  ) {
     <section class="empty-state" aria-live="polite">
       <h2>Published scanner data unavailable</h2>
       <p>{{ catalog()?.message || 'No published snapshot is available for this universe.' }}</p>
@@ -295,15 +324,21 @@
       <h2>Choose a research universe</h2>
       <p>Select Portfolio holdings, NSE, BSE, all listed stocks, or individual stocks.</p>
     </section>
-  } @else if (activeInstrumentKeys().length === 0 && !snapshotLoading()) {
+  } @else if (
+    universe() === 'portfolio' &&
+    portfolioSourceStatus() === 'empty'
+  ) {
     <section class="empty-state" aria-live="polite">
-      @if (universe() === 'portfolio') {
-        <h2>No matching portfolio equities</h2>
-        <p>
-          Portfolio holdings are matched to the published catalog. Choose another source-supported
-          universe to continue.
-        </p>
-      } @else if (universe() === 'individual') {
+      <h2>No equity holdings in the selected broker account</h2>
+      <p>The restored snapshot for the selected broker contains no equity holdings.</p>
+    </section>
+  } @else if (
+    universe() !== 'portfolio' &&
+    activeInstrumentKeys().length === 0 &&
+    !snapshotLoading()
+  ) {
+    <section class="empty-state" aria-live="polite">
+      @if (universe() === 'individual') {
         <h2>Select published equities</h2>
         <p>Choose one or more symbols above to load their published scanner results.</p>
       } @else {
@@ -313,18 +348,38 @@
     </section>
   }
 
-  @if (publishedRows().length > 0 || selectedPipelineStage() === 'Enrichment') {
+  @if (
+    (isInvestiqReadSource() && universe() !== 'select') ||
+    (universe() === 'portfolio' && scannerSourceRows().length > 0) ||
+    publishedRows().length > 0 ||
+    selectedPipelineStage() === 'Enrichment'
+  ) {
     <section class="results-section" aria-labelledby="published-results-title">
       <div class="results-heading">
         <div>
           <p class="eyebrow">Research results</p>
           <h2 id="published-results-title">
-            {{ selectedPipelineStage() === 'Enrichment' ? 'Published Stage 3 enrichment records' : 'Published scanner results' }}
+            {{
+              selectedPipelineStage() === 'Enrichment'
+                ? 'Published Stage 3 enrichment records'
+                : universe() === 'portfolio'
+                  ? 'Portfolio holdings'
+                  : 'Published scanner results'
+            }}
           </h2>
-          <p>
-            {{ publishedRows().length }} source rows · snapshot
-            {{ publishedRowsBatchId() || 'unavailable' }}
-          </p>
+          @if (universe() === 'portfolio') {
+            <p>
+              {{ portfolioResearchCounts().total }} broker holdings ·
+              {{ portfolioResearchCounts().matched }} research matched ·
+              {{ portfolioResearchCounts().unavailable }} research unavailable · snapshot
+              {{ publishedRowsBatchId() || 'unavailable' }}
+            </p>
+          } @else {
+            <p>
+              {{ publishedRows().length }} source rows · snapshot
+              {{ publishedRowsBatchId() || 'unavailable' }}
+            </p>
+          }
           @if (selectedPipelineStage() === 'Enrichment') {
             <p>
               {{ enrichmentRows().length }} published records from
@@ -349,6 +404,24 @@
 
       <div class="quick-filters" role="group" aria-label="Scanner quick filters">
         <span class="toolbar-label">Quick filters</span>
+        @if (universe() === 'portfolio') {
+          <button
+            type="button"
+            [class.active]="quickFilter() === 'all'"
+            (click)="setQuickFilter('all')"
+          >
+            All holdings
+          </button>
+        }
+        @if (isInvestiqReadSource()) {
+          <button
+            type="button"
+            [class.active]="quickFilter() === 'all'"
+            (click)="setQuickFilter('all')"
+          >
+            All summaries
+          </button>
+        }
         <button
           type="button"
           [class.active]="quickFilter() === 'passed'"
@@ -381,6 +454,12 @@
 
       <ng-template #scannerRowDetails let-row="row">
         <div class="scanner-row-details">
+          @if (isInvestiqReadSource() && investiqDetailsLoading()[investiqDetailKey(row)]) {
+            <p role="status">Loading this instrument's detailed research...</p>
+          }
+          @if (isInvestiqReadSource() && investiqDetailErrors()[investiqDetailKey(row)]) {
+            <app-error-message [message]="investiqDetailErrors()[investiqDetailKey(row)]" />
+          }
           <div class="scanner-detail-summary">
             <strong
               [class.detail-positive]="scannerDecisionTone(row) === 'positive'"
@@ -391,72 +470,15 @@
             </strong>
             <span>{{ scannerDecisionSummary(row) }}</span>
           </div>
-          <div class="scanner-detail-groups">
-            @for (group of scannerDetailGroups(row); track group.label) {
-              <details
-                class="scanner-detail-group"
-                [attr.data-detail-group]="group.label"
-              >
-                <summary>
-                  <span class="scanner-detail-group-label">{{ group.label }}</span>
-                  @if (group.panels[0]?.summary; as summary) {
-                    <span
-                      class="scanner-detail-rating"
-                      [class.detail-positive]="group.panels[0].summaryTone === 'positive'"
-                      [class.detail-negative]="group.panels[0].summaryTone === 'negative'"
-                      [class.detail-neutral]="group.panels[0].summaryTone === 'neutral'"
-                    >
-                      {{ summary }}
-                    </span>
-                  }
-                </summary>
-                @for (panel of group.panels; track panel.label) {
-                  <div class="scanner-detail-subgroup">
-                    @if (group.panels.length > 1 || panel.label !== group.label) {
-                      <div class="scanner-detail-subgroup-title">{{ panel.label }}</div>
-                    }
-                    <dl class="scanner-detail-fields">
-                      @for (field of panel.fields; track field.key) {
-                        <div [class.full-width]="field.value.length > 160">
-                          <dt>
-                            {{ field.label }}
-                            <span
-                              class="scanner-detail-info"
-                              tabindex="0"
-                              [attr.title]="scannerDetailHelp(field)"
-                              [attr.aria-label]="scannerDetailHelp(field)"
-                            >i</span>
-                          </dt>
-                          <dd
-                            [class.detail-positive]="field.tone === 'positive'"
-                            [class.detail-negative]="field.tone === 'negative'"
-                            [class.detail-warning]="field.tone === 'warning'"
-                            [class.detail-muted]="field.tone === 'muted'"
-                            [attr.title]="field.title ?? null"
-                          >
-                            @if (field.value.length > 160) {
-                              <details class="scanner-detail-value-details">
-                                <summary>View full details</summary>
-                                {{ field.value }}
-                              </details>
-                            } @else {
-                              {{ field.value }}
-                            }
-                          </dd>
-                        </div>
-                      }
-                    </dl>
-                  </div>
-                }
-              </details>
-            }
-          </div>
+          <app-equity-research-details [groups]="scannerDetailGroups(row)" />
         </div>
       </ng-template>
       <app-gghp-data-table
         #scannerResultsTable
         class="scanner-results-table"
         [rows]="scannerRows()"
+        [serverMode]="isInvestiqReadSource()"
+        [totalRows]="summaryTotal()"
         [columns]="scannerTableColumns()"
         [rowIdentity]="scannerRowIdentity"
         [defaultSort]="scannerDefaultSort"
@@ -469,17 +491,24 @@
         [selectionSummary]="scannerSelectionSummary()"
         [ariaLabel]="selectedPipelineStage() === 'Enrichment'
           ? 'Published Stage 3 enrichment records'
-          : 'Published equity scanner results'"
+          : universe() === 'portfolio'
+            ? 'Portfolio holdings and available research'
+            : 'Published equity scanner results'"
         [loading]="snapshotLoading()"
         [emptyMessage]="selectedPipelineStage() === 'Enrichment'
           ? stage3EmptyMessage()
-          : 'No rows match the active quick filter.'"
+          : universe() === 'portfolio'
+            ? 'No portfolio holdings match the selected quick filter.'
+            : 'No rows match the active quick filter.'"
         [filterEmptyMessage]="selectedPipelineStage() === 'Enrichment'
           ? 'No enrichment rows match the active quick and column filters.'
-          : 'No rows match the active quick and column filters.'"
+          : universe() === 'portfolio'
+            ? 'No portfolio holdings match the active quick and column filters.'
+            : 'No rows match the active quick and column filters.'"
         (action)="handleScannerTableAction($event)"
         (selectionChange)="updateTableSelection($event)"
         (expandedChange)="updateExpandedRows($event)"
+        (serverQueryChange)="requestInvestiqSummary($event)"
       />
     </section>
   } @else if (!snapshotLoading() && activeInstrumentKeys().length > 0) {

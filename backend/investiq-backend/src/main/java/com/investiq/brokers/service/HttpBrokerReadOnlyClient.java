@@ -1,6 +1,7 @@
 package com.investiq.brokers.service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.investiq.brokers.exception.BrokerDataException;
@@ -44,6 +45,8 @@ import org.springframework.web.util.UriComponentsBuilder;
 )
 public class HttpBrokerReadOnlyClient implements BrokerReadOnlyClient {
     private static final ObjectMapper ERROR_RESPONSE_MAPPER = new ObjectMapper();
+    private static final ObjectMapper MUTUAL_FUND_RESPONSE_MAPPER = new ObjectMapper()
+        .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
     private static final Set<String> SAFE_DIAGNOSTIC_QUERY_PARAMETERS =
         Set.of("api_version", "segment");
     private static final Pattern SAFE_DIAGNOSTIC_VALUE =
@@ -124,8 +127,12 @@ public class HttpBrokerReadOnlyClient implements BrokerReadOnlyClient {
                 token,
                 get(base + "/portfolio/long-term-holdings?api_version=2.0", headers)
             ));
-        unsupported(diagnostics, BrokerSyncFeed.MUTUAL_FUNDS,
-            "The InvestIQ Upstox adapter does not expose a verified mutual-fund holdings feed.");
+        Object mutualFunds = feed(
+            diagnostics,
+            BrokerSyncFeed.MUTUAL_FUNDS,
+            "Mutual-fund holdings",
+            () -> getExactNumbers(base + "/mf/holdings", headers)
+        );
         BrokerAccountIdentity identity = accountIdentity(
             owner,
             BrokerId.UPSTOX,
@@ -134,8 +141,24 @@ public class HttpBrokerReadOnlyClient implements BrokerReadOnlyClient {
             "Upstox"
         );
         return new BrokerReadOnlySnapshot(
-            account, positions, holdings, null, identity, Instant.now(), diagnostics
+            account, positions, holdings, mutualFunds, identity, Instant.now(), diagnostics
         );
+    }
+
+    private Object getExactNumbers(String uri, Map<String, String> headers) {
+        String response = get(URI.create(uri), headers, String.class);
+        if (response == null || response.isBlank()) {
+            throw new BrokerDataException(
+                "Upstox returned an empty mutual-fund holdings response."
+            );
+        }
+        try {
+            return MUTUAL_FUND_RESPONSE_MAPPER.readValue(response, Object.class);
+        } catch (JsonProcessingException exception) {
+            throw new BrokerDataException(
+                "Upstox returned a malformed mutual-fund holdings response."
+            );
+        }
     }
 
     private Object refreshUpstoxPrices(String base, String token, Object payload) {
@@ -492,13 +515,17 @@ public class HttpBrokerReadOnlyClient implements BrokerReadOnlyClient {
     }
 
     private Object get(URI uri, Map<String, String> headers) {
+        return get(uri, headers, Object.class);
+    }
+
+    private <T> T get(URI uri, Map<String, String> headers, Class<T> responseType) {
         try {
             return restClient.get()
                 .uri(uri)
                 .headers(target -> headers.forEach(target::set))
                 .accept(MediaType.APPLICATION_JSON)
                 .retrieve()
-                .body(Object.class);
+                .body(responseType);
         } catch (RestClientResponseException exception) {
             Long retryAfterSeconds = retryAfterSeconds(exception.getResponseHeaders());
             throw new BrokerDataException(

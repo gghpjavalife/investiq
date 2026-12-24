@@ -36,6 +36,105 @@ import org.springframework.security.web.authentication.preauth.PreAuthenticatedA
 
 class BrokerIntegrationServiceTests {
     @Test
+    void syncValuesUpstoxMutualFundsWithoutDroppingRowsWithIncompletePrices() {
+        BrokerReadOnlyClient client = Mockito.mock(BrokerReadOnlyClient.class);
+        var owner = new AuthenticatedOwnerResolver("local").resolveScope(
+            new PreAuthenticatedAuthenticationToken(
+                "local-user", "", AuthorityUtils.NO_AUTHORITIES
+            )
+        );
+        Instant fetchedAt = Instant.parse("2026-03-06T00:00:00Z");
+        var diagnostics = new EnumMap<BrokerSyncFeed, BrokerSyncFeedDiagnostic>(
+            BrokerSyncFeed.class
+        );
+        diagnostics.put(BrokerSyncFeed.MUTUAL_FUNDS, diagnostic(
+            BrokerSyncFeedStatus.SUCCESS, null, "Mutual-fund holdings refreshed."
+        ));
+        when(client.fetch(owner, BrokerId.UPSTOX)).thenReturn(new BrokerReadOnlySnapshot(
+            null,
+            List.of(),
+            List.of(),
+            Map.of("data", List.of(
+                Map.of(
+                    "instrument_key", "INF200K01T51",
+                    "folio", "3108290884",
+                    "fund", "SBI SMALL CAP FUND",
+                    "quantity", new BigDecimal("2"),
+                    "average_price", new BigDecimal("10"),
+                    "last_price", new BigDecimal("12"),
+                    "pnl", new BigDecimal("4"),
+                    "pledged_quantity", BigDecimal.ZERO
+                ),
+                Map.of(
+                    "instrument_key", "INF179K01WM1",
+                    "fund", "Fund with missing cost",
+                    "quantity", BigDecimal.ONE,
+                    "last_price", new BigDecimal("24"),
+                    "pnl", new BigDecimal("3")
+                )
+            )),
+            null,
+            fetchedAt,
+            diagnostics
+        ));
+
+        var result = service(client).sync(owner, BrokerId.UPSTOX);
+
+        assertThat(result.mutualFundHoldings()).hasSize(2);
+        assertThat(result.mutualFundHoldings().getFirst().investedValue())
+            .isEqualByComparingTo("20.00000000");
+        assertThat(result.mutualFundHoldings().getFirst().marketValue())
+            .isEqualByComparingTo("24.00000000");
+        assertThat(result.mutualFundHoldings().getFirst().pnl())
+            .isEqualByComparingTo("4");
+        assertThat(result.mutualFundHoldings().getFirst().returnPercentage())
+            .isEqualByComparingTo("20.00000000");
+        assertThat(result.mutualFundHoldings().getFirst().allocationPercentage())
+            .isEqualByComparingTo("100.00000000");
+        assertThat(result.mutualFundHoldings().get(1).investedValue()).isNull();
+        assertThat(result.mutualFundHoldings().get(1).marketValue())
+            .isEqualByComparingTo("24.00000000");
+        assertThat(result.mutualFunds().holdings()).hasSize(1);
+        assertThat(result.feedDiagnostics().get(BrokerSyncFeed.MUTUAL_FUNDS).status())
+            .isEqualTo(BrokerSyncFeedStatus.SUCCESS);
+    }
+
+    @Test
+    void malformedMutualFundFeedIsAnErrorWithoutChangingOtherFeedStatuses() {
+        BrokerReadOnlyClient client = Mockito.mock(BrokerReadOnlyClient.class);
+        var owner = new AuthenticatedOwnerResolver("local").resolveScope(
+            new PreAuthenticatedAuthenticationToken(
+                "local-user", "", AuthorityUtils.NO_AUTHORITIES
+            )
+        );
+        var diagnostics = new EnumMap<BrokerSyncFeed, BrokerSyncFeedDiagnostic>(
+            BrokerSyncFeed.class
+        );
+        diagnostics.put(BrokerSyncFeed.MUTUAL_FUNDS, diagnostic(
+            BrokerSyncFeedStatus.SUCCESS, null, "Mutual-fund holdings refreshed."
+        ));
+        when(client.fetch(owner, BrokerId.UPSTOX)).thenReturn(new BrokerReadOnlySnapshot(
+            null,
+            List.of(),
+            List.of(),
+            Map.of("data", "not-an-array"),
+            null,
+            Instant.now(),
+            diagnostics
+        ));
+
+        var result = service(client).sync(owner, BrokerId.UPSTOX);
+
+        assertThat(result.mutualFundHoldings()).isEmpty();
+        assertThat(result.feedDiagnostics().get(BrokerSyncFeed.MUTUAL_FUNDS).status())
+            .isEqualTo(BrokerSyncFeedStatus.ERROR);
+        assertThat(result.feedDiagnostics().get(BrokerSyncFeed.TRADING).status())
+            .isEqualTo(BrokerSyncFeedStatus.SUCCESS);
+        assertThat(result.feedDiagnostics().get(BrokerSyncFeed.EQUITY).status())
+            .isEqualTo(BrokerSyncFeedStatus.SUCCESS);
+    }
+
+    @Test
     void syncPreservesVerifiedTursoResearchInBrokerAndPortfolioResponses() {
         BrokerReadOnlyClient client = Mockito.mock(BrokerReadOnlyClient.class);
         TursoResearchRepository turso = Mockito.mock(TursoResearchRepository.class);

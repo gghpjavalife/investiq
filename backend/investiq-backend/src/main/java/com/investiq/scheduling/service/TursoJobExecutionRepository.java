@@ -1,0 +1,189 @@
+package com.investiq.scheduling.service;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.investiq.portfolio.repository.HttpTursoResearchRepository;
+import com.investiq.scheduling.model.JobExecution;
+import com.investiq.scheduling.model.JobExecutionState;
+import java.time.Instant;
+import java.time.format.DateTimeFormatter;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.stereotype.Repository;
+
+@Repository
+@ConditionalOnProperty(
+    name = "investiq.scheduling.execution-store",
+    havingValue = "turso"
+)
+public class TursoJobExecutionRepository implements JobExecutionRepository {
+    private static final DateTimeFormatter DATABASE_TIMESTAMP =
+        DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSSSSSSS'Z'")
+            .withZone(java.time.ZoneOffset.UTC);
+
+    private final HttpTursoResearchRepository turso;
+
+    public TursoJobExecutionRepository(HttpTursoResearchRepository turso) {
+        this.turso = turso;
+    }
+
+    @Override
+    public Optional<JobExecution> findByIdempotencyKey(
+        String jobKey,
+        String idempotencyKey
+    ) {
+        JsonNode rows = turso.executeScheduledJobStatement(
+            "SELECT execution_id, job_key, idempotency_key, status, "
+                + "started_at, finished_at, error_code, "
+                + "json_extract(metadata_json, '$.attempt') AS attempt, "
+                + "json_extract(metadata_json, '$.maxAttempts') AS max_attempts "
+                + "FROM investiq_job_executions "
+                + "WHERE job_key = ? AND idempotency_key = ? LIMIT 1",
+            List.of(jobKey, idempotencyKey)
+        );
+        return firstExecution(rows);
+    }
+
+    @Override
+    public Optional<JobExecution> findLatest(String jobKey) {
+        JsonNode rows = turso.executeScheduledJobStatement(
+            "SELECT execution_id, job_key, idempotency_key, status, "
+                + "started_at, finished_at, error_code, "
+                + "json_extract(metadata_json, '$.attempt') AS attempt, "
+                + "json_extract(metadata_json, '$.maxAttempts') AS max_attempts "
+                + "FROM investiq_job_executions "
+                + "WHERE job_key = ? ORDER BY started_at DESC LIMIT 1",
+            List.of(jobKey)
+        );
+        return firstExecution(rows);
+    }
+
+    @Override
+    public boolean tryAcquire(String jobKey, String executionId) {
+        Instant now = Instant.now();
+        JsonNode rows = turso.executeScheduledJobStatement(
+            "INSERT INTO investiq_job_leases "
+                + "(lease_key, owner, expires_at, updated_at) "
+                + "VALUES (?, ?, ?, ?) "
+                + "ON CONFLICT(lease_key) DO UPDATE SET "
+                + "owner = excluded.owner, expires_at = excluded.expires_at, "
+                + "updated_at = excluded.updated_at "
+                + "WHERE investiq_job_leases.expires_at <= ? "
+                + "RETURNING lease_key",
+            List.of(
+                jobKey,
+                executionId,
+                timestamp(now.plusSeconds(3_600)),
+                timestamp(now),
+                timestamp(now)
+            )
+        );
+        return rows.isArray() && !rows.isEmpty();
+    }
+
+    @Override
+    public boolean supportsCrossProcessLeases() {
+        return true;
+    }
+
+    @Override
+    public boolean renew(String jobKey, String executionId, Instant expiresAt) {
+        JsonNode rows = turso.executeScheduledJobStatement(
+            "UPDATE investiq_job_leases SET expires_at = ?, updated_at = ? "
+                + "WHERE lease_key = ? AND owner = ? "
+                + "RETURNING lease_key",
+            List.of(
+                timestamp(expiresAt),
+                timestamp(Instant.now()),
+                jobKey,
+                executionId
+            )
+        );
+        return rows.isArray() && !rows.isEmpty();
+    }
+
+    @Override
+    public void save(JobExecution execution) {
+        JsonNode rows = turso.executeScheduledJobStatement(
+            "INSERT INTO investiq_job_executions "
+                + "(execution_id, job_key, source, idempotency_key, status, "
+                + "started_at, finished_at, error_code, metadata_json) "
+                + "VALUES (?, ?, 'InvestIQ', ?, ?, ?, ?, ?, "
+                + "json_object('attempt', ?, 'maxAttempts', ?)) "
+                + "ON CONFLICT(job_key, idempotency_key) DO UPDATE SET "
+                + "status = excluded.status, finished_at = excluded.finished_at, "
+                + "error_code = excluded.error_code, "
+                + "metadata_json = excluded.metadata_json "
+                + "WHERE investiq_job_executions.execution_id = excluded.execution_id "
+                + "RETURNING execution_id",
+            args(
+                execution.executionId(),
+                execution.jobKey(),
+                execution.idempotencyKey(),
+                execution.state().name(),
+                timestamp(execution.startedAt()),
+                nullableTimestamp(execution.finishedAt()),
+                execution.errorCode(),
+                execution.attempt(),
+                execution.maxAttempts()
+            )
+        );
+        if (!rows.isArray() || rows.isEmpty()) {
+            throw new IllegalStateException(
+                "Turso did not save the scheduled job execution."
+            );
+        }
+    }
+
+    @Override
+    public void release(String jobKey, String executionId) {
+        turso.executeScheduledJobStatement(
+            "DELETE FROM investiq_job_leases WHERE lease_key = ? AND owner = ?",
+            List.of(jobKey, executionId)
+        );
+    }
+
+    private Optional<JobExecution> firstExecution(JsonNode rows) {
+        if (!rows.isArray() || rows.isEmpty()) {
+            return Optional.empty();
+        }
+        JsonNode row = rows.get(0);
+        return Optional.of(new JobExecution(
+            row.path("execution_id").asText(),
+            row.path("job_key").asText(),
+            row.path("idempotency_key").asText(),
+            JobExecutionState.valueOf(row.path("status").asText()),
+            row.path("attempt").asInt(),
+            row.path("max_attempts").asInt(1),
+            Instant.parse(row.path("started_at").asText()),
+            parseTimestamp(row.path("finished_at")),
+            nullableText(row.path("error_code"))
+        ));
+    }
+
+    private String timestamp(Instant value) {
+        if (value == null) {
+            throw new IllegalArgumentException("A job timestamp is required.");
+        }
+        return DATABASE_TIMESTAMP.format(value);
+    }
+
+    private String nullableTimestamp(Instant value) {
+        return value == null ? null : timestamp(value);
+    }
+
+    private Instant parseTimestamp(JsonNode value) {
+        return value == null || value.isNull() || value.asText().isBlank()
+            ? null
+            : Instant.parse(value.asText());
+    }
+
+    private String nullableText(JsonNode value) {
+        return value == null || value.isNull() ? null : value.asText();
+    }
+
+    private List<Object> args(Object... values) {
+        return Arrays.asList(values);
+    }
+}

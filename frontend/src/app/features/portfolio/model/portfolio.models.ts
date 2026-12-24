@@ -1,6 +1,10 @@
 export interface HoldingResearchDetails {
+  instrument?: Record<string, unknown> | null;
+  quote?: Record<string, unknown> | null;
   features?: Record<string, unknown> | null;
   fundamentals?: Record<string, unknown> | null;
+  decision?: Record<string, unknown> | null;
+  macro?: Record<string, unknown> | null;
   stage3Enrichment?: Record<string, unknown> | null;
 }
 
