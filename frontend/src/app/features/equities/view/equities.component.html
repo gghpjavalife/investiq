@@ -82,6 +82,14 @@
       <strong>Published scanner</strong>
       @if (catalog(); as snapshot) {
         <span>{{ snapshot.status }} · {{ snapshot.totalSymbols.toLocaleString() }} symbols</span>
+        @if (snapshot.stats['stale_sources']) {
+          <span class="stale-publication-warning">Stale sources: {{ snapshot.stats['stale_sources'] }}</span>
+        }
+        @if (snapshot.stats['source_version_mismatches']) {
+          <span class="stale-publication-warning">
+            Source version changed since publication: {{ snapshot.stats['source_version_mismatches'] }}
+          </span>
+        }
         @if (snapshot.publishedAt) {
           <span>Scanner snapshot: {{ formatPublishedAt(snapshot.publishedAt) }}</span>
         }

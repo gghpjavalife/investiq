@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -18,6 +19,7 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.List;
 import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.Test;
@@ -30,6 +32,24 @@ class TursoEquityPublicationStoreTests {
 
     @TempDir
     Path temporaryDirectory;
+
+    @Test
+    void projectsQuoteCheckpointStatusForSourceVersionDiagnostics() {
+        HttpTursoResearchRepository turso = mock(HttpTursoResearchRepository.class);
+        when(turso.executeScheduledJobStatement(anyString(), anyList()))
+            .thenReturn(mapper.createArrayNode());
+        TursoEquityPublicationStore store =
+            new TursoEquityPublicationStore(turso, mapper);
+
+        store.validateActivePublication("ALL_NSE_BSE", "publication-1");
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(turso).executeScheduledJobStatement(sql.capture(), anyList());
+        assertThat(sql.getValue())
+            .contains("AS quotes_status")
+            .contains("AS quotes_source_version")
+            .contains("AS quotes_last_succeeded_at");
+    }
 
     @Test
     void stagesActivatesAndRollsBackPublicationUsingIsolatedSqlite() throws Exception {
@@ -62,6 +82,14 @@ class TursoEquityPublicationStoreTests {
             assertThat(store.validate("NSE", "publication-1", 1)).isTrue();
             store.activate("NSE", "publication-1", "equity-publication:NSE", "owner-1");
             assertThat(store.activeContentHash("NSE")).isEqualTo("hash-1");
+            JsonNode priorityRows = store.loadPriorityEnrichmentCandidates(
+                "NSE", "publication-1", 10
+            );
+            assertThat(priorityRows).hasSize(1);
+            assertThat(priorityRows.get(0).path("last_price_decimal").asText())
+                .isEqualTo("100.00");
+            assertThat(priorityRows.get(0).path("volume_decimal").asText())
+                .isEqualTo("12000");
 
             JsonNode firstPage = store.loadSummaryPage(
                 "NSE", "publication-1", "all", 10, 0, "signal", "desc",
@@ -154,8 +182,104 @@ class TursoEquityPublicationStoreTests {
             assertThat(store.activeContentHash("NSE")).isEqualTo("hash-1");
             store.activate("NSE", "publication-2", "equity-publication:NSE", "owner-1");
             assertThat(store.activeContentHash("NSE")).isEqualTo("hash-2");
+            assertThat(publicationActive(connection, "publication-1")).isFalse();
+            assertThat(publicationActive(connection, "publication-2")).isTrue();
+            assertThat(activePublicationCount(connection, "NSE")).isEqualTo(1);
             store.rollback("NSE", "publication-1", "equity-publication:NSE", "owner-1");
             assertThat(store.activeContentHash("NSE")).isEqualTo("hash-1");
+            assertThat(publicationActive(connection, "publication-1")).isTrue();
+            assertThat(publicationActive(connection, "publication-2")).isFalse();
+            assertThat(activePublicationCount(connection, "NSE")).isEqualTo(1);
+        }
+    }
+
+    private boolean publicationActive(Connection connection, String publicationId)
+        throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+            "SELECT is_active FROM investiq_equity_publications "
+                + "WHERE publication_id = ?"
+        )) {
+            statement.setString(1, publicationId);
+            var rows = statement.executeQuery();
+            return rows.next() && rows.getInt(1) == 1;
+        }
+    }
+
+    private int activePublicationCount(Connection connection, String universeKey)
+        throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+            "SELECT COUNT(*) FROM investiq_equity_publications "
+                + "WHERE universe_key = ? AND is_active = 1"
+        )) {
+            statement.setString(1, universeKey);
+            var rows = statement.executeQuery();
+            return rows.next() ? rows.getInt(1) : 0;
+        }
+    }
+
+    @Test
+    void activationFlagFailureRestoresPreviousPointerAndActivePublication() throws Exception {
+        try (Connection connection = DriverManager.getConnection(
+            "jdbc:sqlite:" + temporaryDirectory.resolve("activation-failure.sqlite")
+        )) {
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("PRAGMA foreign_keys = ON");
+            }
+            ScriptUtils.executeSqlScript(
+                connection,
+                new ClassPathResource("db/turso-migration/V001__investiq_market_data.sql")
+            );
+            insertInstrument(connection);
+            insertPublicationLease(connection);
+
+            HttpTursoResearchRepository turso = mock(HttpTursoResearchRepository.class);
+            when(turso.executeScheduledJobStatement(anyString(), anyList()))
+                .thenAnswer(invocation -> executeSql(
+                    connection,
+                    invocation.getArgument(0),
+                    invocation.getArgument(1)
+                ));
+            TursoEquityPublicationStore store =
+                new TursoEquityPublicationStore(turso, mapper);
+
+            store.createStagingPublication("NSE", "publication-1", 1, "hash-1",
+                mapper.createObjectNode());
+            store.writeRows("NSE", "publication-1", List.of(publicationRow("hash-1")));
+            assertThat(store.validate("NSE", "publication-1", 1)).isTrue();
+            store.activate("NSE", "publication-1", "equity-publication:NSE", "owner-1");
+
+            store.createStagingPublication("NSE", "publication-2", 1, "hash-2",
+                mapper.createObjectNode());
+            store.writeRows("NSE", "publication-2", List.of(publicationRow("hash-2")));
+            assertThat(store.validate("NSE", "publication-2", 1)).isTrue();
+
+            try (Statement statement = connection.createStatement()) {
+                statement.execute(
+                    "CREATE TRIGGER reject_publication_2_activation "
+                        + "BEFORE UPDATE OF is_active ON investiq_equity_publications "
+                        + "WHEN NEW.publication_id = 'publication-2' AND NEW.is_active = 1 "
+                        + "BEGIN SELECT RAISE(ABORT, 'synthetic activation failure'); END"
+                );
+            }
+
+            assertThatThrownBy(() -> store.activate(
+                "NSE", "publication-2", "equity-publication:NSE", "owner-1"
+            ))
+                .isInstanceOf(IllegalStateException.class);
+
+            assertThat(store.activeContentHash("NSE")).isEqualTo("hash-1");
+            assertThat(publicationActive(connection, "publication-1")).isTrue();
+            assertThat(publicationActive(connection, "publication-2")).isFalse();
+            assertThat(activePublicationCount(connection, "NSE")).isEqualTo(1);
+            try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT publication_id FROM investiq_equity_publication_pointer "
+                    + "WHERE universe_key = ?"
+            )) {
+                statement.setString(1, "NSE");
+                var rows = statement.executeQuery();
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getString(1)).isEqualTo("publication-1");
+            }
         }
     }
 
@@ -178,6 +302,55 @@ class TursoEquityPublicationStoreTests {
             .contains("FROM investiq_market_context")
             .contains("context_key = '^NSEI' LIMIT 1");
         assertThat(args.getValue()).isEmpty();
+    }
+
+    @Test
+    void persistsAndActivatesFullSyntheticUniverseAcrossWriteBatches() throws Exception {
+        int expectedRows = 2827;
+        String publicationId = "publication-full-universe";
+        String contentHash = "full-universe-hash";
+        try (Connection connection = DriverManager.getConnection(
+            "jdbc:sqlite:" + temporaryDirectory.resolve("full-publication.sqlite")
+        )) {
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("PRAGMA foreign_keys = ON");
+            }
+            ScriptUtils.executeSqlScript(
+                connection,
+                new ClassPathResource("db/turso-migration/V001__investiq_market_data.sql")
+            );
+            insertInstruments(connection, expectedRows);
+            insertPublicationLease(connection);
+
+            HttpTursoResearchRepository turso = mock(HttpTursoResearchRepository.class);
+            when(turso.executeScheduledJobStatement(anyString(), anyList()))
+                .thenAnswer(invocation -> executeSql(
+                    connection,
+                    invocation.getArgument(0),
+                    invocation.getArgument(1)
+                ));
+            TursoEquityPublicationStore store =
+                new TursoEquityPublicationStore(turso, mapper);
+
+            List<JsonNode> rows = syntheticPublicationRows(expectedRows);
+            store.createStagingPublication(
+                "NSE",
+                publicationId,
+                expectedRows,
+                contentHash,
+                mapper.createObjectNode()
+            );
+            store.writeRows("NSE", publicationId, rows);
+
+            assertThat(store.validate("NSE", publicationId, expectedRows)).isTrue();
+            store.activate("NSE", publicationId, "equity-publication:NSE", "owner-1");
+
+            JsonNode active = store.loadActivePublication("NSE");
+            assertThat(active.path("status").asText()).isEqualTo("READY");
+            assertThat(active.path("total_symbols").asInt()).isEqualTo(expectedRows);
+            assertThat(store.activeContentHash("NSE")).isEqualTo(contentHash);
+            assertThat(store.loadPublishedCatalog("NSE", publicationId)).hasSize(expectedRows);
+        }
     }
 
     @Test
@@ -240,6 +413,33 @@ class TursoEquityPublicationStoreTests {
         }
     }
 
+    private void insertInstruments(Connection connection, int count) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+            "INSERT INTO investiq_instruments ("
+                + "instrument_key, mic, exchange, identity_scheme, ticker, "
+                + "identity_source, provider_ids_json, synced_at"
+                + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        )) {
+            for (int index = 0; index < count; index++) {
+                String suffix = String.format(java.util.Locale.ROOT, "%010d", index + 1);
+                statement.setString(1, "XNSE|ISIN:INE" + suffix);
+                statement.setString(2, "XNSE");
+                statement.setString(3, "NSE");
+                statement.setString(4, "MIC_ISIN");
+                statement.setString(5, String.format(
+                    java.util.Locale.ROOT,
+                    "SYN%05d",
+                    index + 1
+                ));
+                statement.setString(6, "FIXTURE");
+                statement.setString(7, "{}");
+                statement.setString(8, "2026-01-01T00:00:00Z");
+                statement.addBatch();
+            }
+            statement.executeBatch();
+        }
+    }
+
     private void insertPublicationLease(Connection connection) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
             "INSERT INTO investiq_job_leases "
@@ -258,6 +458,21 @@ class TursoEquityPublicationStoreTests {
             mapper,
             EquityPublicationFixture.standardRow(hash)
         );
+    }
+
+    private List<JsonNode> syntheticPublicationRows(int count) {
+        List<JsonNode> rows = new ArrayList<>(count);
+        for (int index = 0; index < count; index++) {
+            String suffix = String.format(java.util.Locale.ROOT, "%010d", index + 1);
+            String instrumentKey = "XNSE|ISIN:INE" + suffix;
+            String ticker = String.format(java.util.Locale.ROOT, "SYN%05d", index + 1);
+            ObjectNode row = (ObjectNode) publicationRow("full-" + suffix);
+            row.put("instrument_key", instrumentKey);
+            row.put("ticker", ticker);
+            ((ObjectNode) row.path("decision")).put("ticker", ticker);
+            rows.add(row);
+        }
+        return rows;
     }
 
     private ArrayNode executeSql(

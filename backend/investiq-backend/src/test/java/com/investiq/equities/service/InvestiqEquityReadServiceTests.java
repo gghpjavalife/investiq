@@ -21,6 +21,7 @@ import com.investiq.marketdata.service.MarketDataCache;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.HexFormat;
@@ -410,6 +411,216 @@ class InvestiqEquityReadServiceTests {
             .put("fundamentals_last_succeeded_at", completed)
             .put("macro_source_version", completed)
             .put("macro_last_succeeded_at", completed);
+    }
+
+    @Test
+    void acceptsCatalogSourceVersionLabelAndFreshCatalogTimestamp() throws Exception {
+        EquityPublicationStore store = mock(EquityPublicationStore.class);
+        String completed = NOW.minusSeconds(60).toString();
+        ObjectNode publication = validPublication();
+        publication.put("catalog_source_version",
+            "UPSTOX_FNO_MASTER_WITH_INCOMPLETE_BSE_CATALOG");
+        publication.put("catalog_last_succeeded_at", completed);
+        ObjectNode stats = (ObjectNode) mapper.readTree(publication.path("stats_json").asText());
+        ((ObjectNode) stats.path("source_versions")).put("catalog", completed);
+        publication.put("stats_json", mapper.writeValueAsString(stats));
+        when(store.loadActivePublication(UNIVERSE)).thenReturn(
+            mapper.createObjectNode().put("publication_id", PUBLICATION)
+        );
+        when(store.validateActivePublication(UNIVERSE, PUBLICATION))
+            .thenReturn(publication);
+        ObjectNode catalogRow = mapper.createObjectNode()
+            .put("ticker", "SYNTHETIC")
+            .put("instrument_key", INSTRUMENT)
+            .put("exchange", "NSE")
+            .put("sector", "TEST")
+            .put("is_fno", 0);
+        when(store.loadPublishedCatalog(UNIVERSE, PUBLICATION))
+            .thenReturn(mapper.createArrayNode().add(catalogRow));
+        ObjectNode hashes = mapper.createObjectNode()
+            .put("instrument_key", INSTRUMENT)
+            .put("decision_hash", "decision-hash")
+            .put("summary_hash", "summary-hash");
+        when(store.loadPublicationHashes(UNIVERSE, PUBLICATION))
+            .thenReturn(mapper.createArrayNode().add(hashes));
+
+        var catalog = service(store, "investiq").catalog();
+        assertThat(catalog.totalSymbols()).isEqualTo(1);
+        assertThat(catalog.stats()).doesNotContainKey("stale_sources");
+    }
+
+    @Test
+    void keepsStaleCatalogReadableAndMarksPublicationStale() throws Exception {
+        EquityPublicationStore store = mock(EquityPublicationStore.class);
+        String stale = NOW.minus(Duration.ofHours(13)).toString();
+        ObjectNode publication = validPublication();
+        publication.put("catalog_last_succeeded_at", stale);
+        ObjectNode stats = (ObjectNode) mapper.readTree(publication.path("stats_json").asText());
+        ((ObjectNode) stats.path("source_versions")).put("catalog", stale);
+        publication.put("stats_json", mapper.writeValueAsString(stats));
+        when(store.loadActivePublication(UNIVERSE)).thenReturn(
+            mapper.createObjectNode().put("publication_id", PUBLICATION)
+        );
+        when(store.validateActivePublication(UNIVERSE, PUBLICATION))
+            .thenReturn(publication);
+        ObjectNode catalogRow = mapper.createObjectNode()
+            .put("ticker", "SYNTHETIC")
+            .put("instrument_key", INSTRUMENT)
+            .put("exchange", "NSE")
+            .put("sector", "TEST")
+            .put("is_fno", 0);
+        when(store.loadPublishedCatalog(UNIVERSE, PUBLICATION))
+            .thenReturn(mapper.createArrayNode().add(catalogRow));
+        ObjectNode hashes = mapper.createObjectNode()
+            .put("instrument_key", INSTRUMENT)
+            .put("decision_hash", "decision-hash")
+            .put("summary_hash", "summary-hash");
+        when(store.loadPublicationHashes(UNIVERSE, PUBLICATION))
+            .thenReturn(mapper.createArrayNode().add(hashes));
+
+        var catalog = service(store, "investiq").catalog();
+
+        assertThat(catalog.totalSymbols()).isEqualTo(1);
+        assertThat(catalog.stats().get("stale_sources")).isEqualTo(List.of("catalog"));
+        assertThat(catalog.publishedAt()).isEqualTo(NOW.minusSeconds(60).toString());
+    }
+
+    @Test
+    void rejectsCatalogCheckpointTimestampMismatch() throws Exception {
+        EquityPublicationStore store = mock(EquityPublicationStore.class);
+        ObjectNode publication = validPublication();
+        ObjectNode stats = (ObjectNode) mapper.readTree(publication.path("stats_json").asText());
+        ((ObjectNode) stats.path("source_versions"))
+            .put("catalog", NOW.minusSeconds(120).toString());
+        publication.put("stats_json", mapper.writeValueAsString(stats));
+        when(store.loadActivePublication(UNIVERSE)).thenReturn(
+            mapper.createObjectNode().put("publication_id", PUBLICATION)
+        );
+        when(store.validateActivePublication(UNIVERSE, PUBLICATION))
+            .thenReturn(publication);
+
+        assertThatThrownBy(() -> service(store, "investiq").catalog())
+            .isInstanceOf(EquityReadPathException.class)
+            .hasMessageContaining("missing or changed catalog data");
+        verify(store, never()).loadPublishedCatalog(anyString(), anyString());
+    }
+
+    @Test
+    void rejectsMissingCatalogRowsForReadyPublication() throws Exception {
+        EquityPublicationStore store = mock(EquityPublicationStore.class);
+        stubValidPublication(store);
+        when(store.loadPublishedCatalog(UNIVERSE, PUBLICATION))
+            .thenReturn(mapper.createArrayNode());
+
+        assertThatThrownBy(() -> service(store, "investiq").catalog())
+            .isInstanceOf(EquityReadPathException.class)
+            .hasMessageContaining("catalog is incomplete");
+    }
+
+    @Test
+    void keepsStaleQuotesReadableAndMarksPublicationStale() throws Exception {
+        EquityPublicationStore store = mock(EquityPublicationStore.class);
+        String stale = NOW.minus(Duration.ofHours(2)).toString();
+        ObjectNode publication = validPublication();
+        ObjectNode stats = (ObjectNode) mapper.readTree(publication.path("stats_json").asText());
+        ((ObjectNode) stats.path("source_versions")).put("quotes", stale);
+        publication.put("stats_json", mapper.writeValueAsString(stats));
+        publication.put("quotes_source_version", stale);
+        publication.put("quotes_last_succeeded_at", stale);
+        when(store.loadActivePublication(UNIVERSE)).thenReturn(
+            mapper.createObjectNode().put("publication_id", PUBLICATION)
+        );
+        when(store.validateActivePublication(UNIVERSE, PUBLICATION))
+            .thenReturn(publication);
+        ObjectNode catalogRow = mapper.createObjectNode()
+            .put("ticker", "SYNTHETIC")
+            .put("instrument_key", INSTRUMENT)
+            .put("exchange", "NSE")
+            .put("sector", "TEST")
+            .put("is_fno", 0);
+        when(store.loadPublishedCatalog(UNIVERSE, PUBLICATION))
+            .thenReturn(mapper.createArrayNode().add(catalogRow));
+        ObjectNode hashes = mapper.createObjectNode()
+            .put("instrument_key", INSTRUMENT)
+            .put("decision_hash", "decision-hash")
+            .put("summary_hash", "summary-hash");
+        when(store.loadPublicationHashes(UNIVERSE, PUBLICATION))
+            .thenReturn(mapper.createArrayNode().add(hashes));
+
+        var catalog = service(store, "investiq").catalog();
+
+        assertThat(catalog.totalSymbols()).isEqualTo(1);
+        assertThat(catalog.stats().get("stale_sources")).isEqualTo(List.of("quotes"));
+    }
+
+    @Test
+    void keepsImmutablePublicationReadableAndReportsNewerQuoteVersion() throws Exception {
+        EquityPublicationStore store = mock(EquityPublicationStore.class);
+        String capturedVersion = NOW.minusSeconds(120).toString();
+        String currentVersion = NOW.minusSeconds(30).toString();
+        String lastSucceededAt = NOW.minusSeconds(29).toString();
+        ObjectNode publication = validPublication();
+        ObjectNode stats = (ObjectNode) mapper.readTree(publication.path("stats_json").asText());
+        ((ObjectNode) stats.path("source_versions")).put("quotes", capturedVersion);
+        publication.put("stats_json", mapper.writeValueAsString(stats));
+        publication.put("quotes_source_version", currentVersion);
+        publication.put("quotes_last_succeeded_at", lastSucceededAt);
+        publication.put("quotes_status", "RUNNING");
+        when(store.loadActivePublication(UNIVERSE)).thenReturn(
+            mapper.createObjectNode().put("publication_id", PUBLICATION)
+        );
+        when(store.validateActivePublication(UNIVERSE, PUBLICATION))
+            .thenReturn(publication);
+        ObjectNode catalogRow = mapper.createObjectNode()
+            .put("ticker", "SYNTHETIC")
+            .put("instrument_key", INSTRUMENT)
+            .put("exchange", "NSE")
+            .put("sector", "TEST")
+            .put("is_fno", 0);
+        when(store.loadPublishedCatalog(UNIVERSE, PUBLICATION))
+            .thenReturn(mapper.createArrayNode().add(catalogRow));
+        ObjectNode hashes = mapper.createObjectNode()
+            .put("instrument_key", INSTRUMENT)
+            .put("decision_hash", "decision-hash")
+            .put("summary_hash", "summary-hash");
+        when(store.loadPublicationHashes(UNIVERSE, PUBLICATION))
+            .thenReturn(mapper.createArrayNode().add(hashes));
+
+        var catalog = service(store, "investiq").catalog();
+
+        assertThat(catalog.totalSymbols()).isEqualTo(1);
+        assertThat(catalog.stats().get("stale_sources")).isEqualTo(List.of("quotes"));
+        assertThat(catalog.stats().get("source_version_mismatches"))
+            .isEqualTo(List.of("quotes"));
+        assertThat(catalog.stats().get("source_version_mismatch_details").toString())
+            .contains(capturedVersion, currentVersion, lastSucceededAt, "RUNNING");
+        JsonNode returnedStats = mapper.valueToTree(catalog.stats());
+        assertThat(returnedStats.path("source_versions").path("quotes").asText())
+            .isEqualTo(capturedVersion);
+    }
+
+    @Test
+    void rejectsQuoteCheckpointVersionOlderThanCapturedPublication() throws Exception {
+        EquityPublicationStore store = mock(EquityPublicationStore.class);
+        ObjectNode publication = validPublication();
+        publication.put(
+            "quotes_source_version",
+            NOW.minusSeconds(90).toString()
+        );
+        publication.put(
+            "quotes_last_succeeded_at",
+            NOW.minusSeconds(89).toString()
+        );
+        when(store.loadActivePublication(UNIVERSE)).thenReturn(
+            mapper.createObjectNode().put("publication_id", PUBLICATION)
+        );
+        when(store.validateActivePublication(UNIVERSE, PUBLICATION))
+            .thenReturn(publication);
+
+        assertThatThrownBy(() -> service(store, "investiq").catalog())
+            .isInstanceOf(EquityReadPathException.class)
+            .hasMessageContaining("newer quotes version than the current checkpoint");
+        verify(store, never()).loadPublishedCatalog(anyString(), anyString());
     }
 
     private String snapshotHash() throws Exception {

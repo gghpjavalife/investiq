@@ -99,4 +99,14 @@ public interface EquityPublicationStore {
     default JsonNode loadPublishedCatalog(String universeKey, String publicationId) {
         throw new UnsupportedOperationException("Published equity reads are not supported.");
     }
+
+    default JsonNode loadPriorityEnrichmentCandidates(
+        String universeKey,
+        String publicationId,
+        int limit
+    ) {
+        throw new UnsupportedOperationException(
+            "Priority enrichment candidates are not supported."
+        );
+    }
 }

@@ -1,11 +1,46 @@
 package com.investiq.marketdata.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public interface MarketDataPipelineStore {
     List<MarketDataInstrument> loadInstrumentsAfter(String cursor, int limit);
+
+    default List<MarketDataInstrument> loadInstrumentsByKeys(List<String> instrumentKeys) {
+        if (instrumentKeys == null || instrumentKeys.isEmpty()) {
+            return List.of();
+        }
+        Set<String> requested = Set.copyOf(instrumentKeys);
+        Map<String, MarketDataInstrument> found = new java.util.LinkedHashMap<>();
+        String cursor = "";
+        while (found.size() < requested.size()) {
+            List<MarketDataInstrument> page = loadInstrumentsAfter(cursor, 500);
+            if (page.isEmpty()) {
+                break;
+            }
+            for (MarketDataInstrument instrument : page) {
+                if (requested.contains(instrument.instrumentKey())) {
+                    found.put(instrument.instrumentKey(), instrument);
+                }
+            }
+            cursor = page.get(page.size() - 1).instrumentKey();
+            if (page.size() < 500) {
+                break;
+            }
+        }
+        return List.copyOf(found.values());
+    }
+
+    default Set<String> loadFreshEnrichmentKeys(
+        String source,
+        List<String> instrumentKeys,
+        Instant now
+    ) {
+        return Set.of();
+    }
 
     JsonNode loadCheckpoint(String source, MarketDataPipelineDataset dataset);
 
@@ -16,6 +51,35 @@ public interface MarketDataPipelineStore {
         String source,
         List<MarketDataPipelineRecord> records
     );
+
+    default void markYahooMappingUnavailable(
+        String instrumentKey,
+        String reason,
+        Instant catalogLastSucceededAt
+    ) {
+    }
+
+    default void clearYahooMappingUnavailableMarkers() {
+    }
+
+    default void markHistoryInsufficient(
+        String instrumentKey,
+        int validBarCount,
+        int requiredBarCount
+    ) {
+    }
+
+    default void clearInsufficientHistoryMarkers() {
+    }
+
+    default void markProviderMappingUnavailable(String instrumentKey) {
+    }
+
+    default void markNoHistoryAvailable(
+        String instrumentKey,
+        int validBarCount
+    ) {
+    }
 
     void saveCheckpoint(
         String source,

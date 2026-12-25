@@ -16,12 +16,13 @@ mocked statement execution.
 
 | Python behavior | Java implementation | Status and known difference |
 | --- | --- | --- |
-| Upstox NSE/BSE instrument master and BSE-only fallback | `UpstoxYahooMarketDataSource` → `investiq_instruments` | Implemented; source records and provider IDs are retained. Python-only F&O-underlying enrichment is not reproduced. |
+| Upstox NSE/BSE instrument master and BSE-only fallback | `UpstoxYahooMarketDataSource` → `investiq_instruments` | Implemented; source records and provider IDs are retained. Current NSE_FO contracts classify eligibility by exchange-qualified underlying key, ISIN, or symbol; eligibility provenance and 12-hour freshness use the existing catalog checkpoint and `source_payload_json`. |
 | Upstox live market pulse | `UpstoxYahooMarketDataSource` → `investiq_equity_prices` | Implemented using the same quote endpoint and bounded instrument-key batches; partial batches fail rather than publish a partial successful checkpoint. |
 | Upstox history sync | `MarketDataPipelineService` → `investiq_equity_history` | Implemented as one source-owned JSON-array row per instrument; first fetch looks back 380 calendar days, later fetches overlap the last stored date by three days and merge by trade date. Incomplete histories fail. Provider requests are sequential rather than Python's five-request concurrency. |
 | Yahoo macro context | `UpstoxYahooMarketDataSource` → `investiq_market_context` | Implemented for the same five symbols. Java currently performs five chart requests instead of Python's grouped download. |
 | Yahooquery fundamentals queue | `YahooFinanceHttpClient` / `UpstoxYahooMarketDataSource` → `investiq_equity_fundamentals` | Java requests Yahoo quote-summary modules one ticker at a time in 15-instrument pages, preserves full provider JSON, uses seven-day freshness, and applies bounded retries with delta/date `Retry-After` parsing. Successful records in a partially failed page are checkpointed and skipped on retry. Python makes a multi-symbol `yahooquery` batch call and persists a completed missing-data status; Java deliberately fails an empty/missing result to avoid replacing prior valid data. Wire-level batching and Python's exact 60-second retry queue semantics are not identical. |
-| Lazy Stage 3 option, news, profile, analyst, and consensus enrichment | `UpstoxYahooMarketDataSource` → `investiq_equity_enrichment` | Mapping, nearest-expiry option-chain metrics, Yahoo fields/news, source separation, seven-day freshness, 500 ms Upstox request pacing, bounded 429/5xx/network retries, and delta/date `Retry-After` parsing are implemented. Successful instruments are checkpointed and skipped on retry. Python Stage 3 is on-demand, runs Yahoo and options concurrently, and uses up to ten workers; Java provider sync is scheduled and serial per page. This remains a provider orchestration parity gap. |
+| Lazy Stage 3 option, news, profile, analyst, and consensus enrichment | `UpstoxYahooMarketDataSource` → `investiq_equity_enrichment` | Mapping, nearest-expiry option-chain metrics, Yahoo fields/news, source separation, freshness, 500 ms Upstox request pacing, bounded 429/5xx/network retries, and delta/date `Retry-After` parsing are implemented. Fresh per-source rows are reused; successful writes survive partial failures and stale/missing symbols remain retryable. A shared durable lease serializes priority and weekly enrichment. Java processes symbols serially; Python runs up to ten workers and fetches Yahoo/options concurrently. |
+| Priority Stage 3 selection and publication | `PriorityStage3EnrichmentService` → `MarketDataPipelineService` → `EquitySummaryPublicationService` | Selects confirmed F&O names or relaxed-baseline names (`LTP >= 10`, volume `>= 25,000`, ADX `>= 14`) from the active READY publication. Uses a distinct priority checkpoint and 15-minute idempotency bucket, refreshes only expired source records, and republishes only when enrichment is pending. A failed publication leaves the pending checkpoint for recovery and the prior READY pointer unchanged. |
 | Stage 2 technical features | `TechnicalIndicatorCalculator` | Calculates the Python 22-indicator feature set plus last-price/VWAP fields. Flat and rising synthetic fixtures assert exact rounded outputs for SMA/EMA, MACD, RSI, Bollinger bands, ATR, ADX, choppiness, MFI, relative volume, stochastic, ROC, and 52-week distance. This validates representative deterministic inputs, not a full differential corpus for irregular/missing candle series. |
 | Stage 2 JEV / investment horizons | `JevEligibilityPolicy` | Eligibility, score, verdict, missing inputs, lender-specific gates, horizon classification, and NIFTY regime inputs are implemented. The NIFTY close/200-DMA is read once per publication and included in the publication input hash. A Python behavior mismatch was corrected: technical score is zeroed for core-gate rejection, while horizon/history/positive-check rejection retains the calculated score. Deterministic policy fixtures pass; full fixture-by-fixture differential parity is not established. |
 | Snapshot publication | `EquitySummaryPublicationService` and `TursoEquityPublicationStore` | Deterministic content-addressed staging, hash-guarded summary/decision writes, row-count validation, upstream-checkpoint revalidation, READY status, then a single-statement active-pointer switch. The prior active pointer is untouched until the switch. |
@@ -60,23 +61,101 @@ or pointer initialization was run.
 
 ## Dependencies, schedules, and consistency
 
-Source jobs remain independently configurable. Catalog, history, quotes, and
-fundamentals must have fresh successful checkpoints before publication.
-Publication captures their completion versions and rechecks them before
-activation; a source that changes during calculation prevents pointer
-activation. Market regime is loaded once and included in the snapshot hash.
-Enrichment syncs independently and valid, unexpired rows are joined when
-available. Publication holds a universe-keyed durable lease, verifies lease
-ownership in the active-pointer SQL statement, and retains the prior active
-pointer until all staged rows validate. Lease timestamps use the same fixed
-UTC precision as the durable execution repository.
+Publication enumerates active instruments with keyset pages of 25 and uses a
+configurable bounded-universe limit (default 10,000); missing or duplicate
+instrument keys fail before staging. Decision and summary rows are persisted
+in batches of 20. Before activation, validation requires both persisted table
+counts to equal the enumerated publication count, so an incomplete write
+cannot replace the current READY publication.
+
+The default upstream schedules are ordered as catalog (00:30 IST),
+fundamentals (00:45), history (01:00), then intraday quotes (09:00-15:57).
+Only a successful quote sync dispatches publication; source freshness and
+version checks remain authoritative. Technical calculations and JEV decisions
+run inside publication, so their standalone job keys are disabled. The legacy
+cache-sync and market-data-refresh keys remain visible only as disabled status
+entries because no execution adapters exist. Enrichment continues as its
+separate scheduled sync and is consumed only while fresh. Priority Stage 3 is
+registered as a separate 15-minute job (08:30-16:15 Asia/Kolkata, weekdays),
+matching the effective Modal cron range; the Java service also gates execution
+to that window. Its job key, idempotency bucket, checkpoint, and shared
+Stage 3 lease are separate from weekly full-universe enrichment.
+
+Source jobs remain independently configurable, with one explicit dependency:
+each successful scheduled quote sync dispatches publication using that quote
+run's idempotency bucket. Scheduled quote sync bypasses the quote-cache
+freshness short-circuit so each three-minute scheduled bucket can refresh once;
+the coordinator prevents duplicate work for the same bucket. Publication is
+also scheduled as a 16:05 Asia/Kolkata fallback, after the quote window.
+
+Catalog, history, quotes, and fundamentals must have fresh successful
+checkpoints before publication. Publication captures their completion versions
+and rechecks them before activation; a source that changes during calculation
+prevents pointer activation. Market regime is loaded once and included in the
+snapshot hash. Enrichment syncs independently and valid, unexpired rows are
+joined when available. Publication holds a universe-keyed durable lease,
+verifies lease ownership in the active-pointer SQL statement, and retains the
+prior active pointer until all staged rows validate. Lease timestamps use the
+same fixed UTC precision as the durable execution repository.
 
 This is **freshness/version validation**, not a complete automatic dependency
-orchestration graph. Publication rejects missing/stale source checkpoints,
-but the configured cron jobs are still independent triggers. Technical and
-JEV calculations occur inside the atomic publication step; there are no
-separately persisted calculation stages. Operators must not assume cron timing
-alone guarantees upstream completion.
+orchestration graph for all source jobs. Technical and JEV calculations occur
+inside the atomic publication step; there are no separately persisted
+calculation stages. Operators must not assume timing alone guarantees other
+upstream jobs have completed.
+
+## Local one-shot operator execution
+
+The local profile can expose `POST /api/v1/scheduling/manual-pipeline` only
+when `INVESTIQ_PIPELINE_MANUAL_ENABLED=true`. It requires an
+`INVESTIQ_PIPELINE_OPERATOR_TOKEN` of at least 32 characters, local loopback
+authentication, and `investiq.scheduling.enabled=false`; startup rejects
+enabling manual execution alongside cron scheduling. The operator token is
+compared in constant time and is never included in execution results or logs.
+Manual execution also requires the durable Turso execution store and
+cross-process leases.
+
+The request contains a UUID `runId` and a prefix of this strict stage order:
+`instrument-catalog-sync`, `equity-fundamentals-sync`,
+`equity-history-sync`, `market-quotes-sync`,
+`equity-summary-publication`. Each requested stage goes through the existing
+coordinator, idempotency record, retry policy, and lease. The runner stops at
+the first failed or overlapping stage; publication can only run last and still
+uses the existing checkpoint freshness, STAGING/validation/READY/pointer path.
+Use the same `runId` to safely retrieve existing successful stage results;
+use a new UUID to resume after a failed attempt, allowing durable checkpoints
+to skip completed work.
+
+Example PowerShell invocation after setting the enable flag and loading the
+operator token from the approved local secret source (the backend must be
+started with those settings):
+
+```powershell
+$request = @{
+    runId = [guid]::NewGuid().ToString()
+    jobKeys = @(
+        "instrument-catalog-sync",
+        "equity-fundamentals-sync",
+        "equity-history-sync",
+        "market-quotes-sync",
+        "equity-summary-publication"
+    )
+} | ConvertTo-Json
+
+Invoke-RestMethod `
+    -Uri "http://127.0.0.1:8080/api/v1/scheduling/manual-pipeline" `
+    -Method Post `
+    -Headers @{
+        Origin = "http://localhost:4200"
+        "X-InvestIQ-Operator-Token" = $env:INVESTIQ_PIPELINE_OPERATOR_TOKEN
+    } `
+    -ContentType "application/json" `
+    -Body $request
+```
+
+The endpoint is opt-in and was validated with synthetic fixtures only. Do not
+enable it or submit this request as part of builds/tests; no live provider call
+or pipeline job has been run through this mechanism.
 
 The global scheduler switch and individual job switches default to disabled.
 Schedules are configuration defaults only; no trigger was activated. The
@@ -111,8 +190,8 @@ deployment was performed. Authentication flow behavior was not changed.
 Focused tests use synthetic provider fixtures, fake stores, Mockito statement
 responses, and isolated SQLite schema/migration fixtures. Latest focused run:
 
-- Clean compile of **239 main and 48 test source files** succeeded.
-- Final focused run: **60 tests, 0 failures, 0 errors, 0 skipped**.
+- Clean compile of **247 main and 55 test source files** succeeded.
+- Priority Stage 3 focused run: **62 tests, 0 failures, 0 errors, 0 skipped**.
 - Backend package build (`mvn -f backend\investiq-backend\pom.xml
   -DskipTests package`): **BUILD SUCCESS**.
 - Isolated SQLite tests execute V001, legacy migration behavior, and the
@@ -128,8 +207,11 @@ responses, and isolated SQLite schema/migration fixtures. Latest focused run:
 1. Align Yahoo fundamentals wire-level multi-symbol batching and per-symbol
    retry/status behavior with Python; Java currently uses bounded pages but
    one Yahoo quote-summary HTTP request per ticker.
-2. Confirm Stage 3's scheduled serial provider orchestration is acceptable
-   versus Python's on-demand, concurrent worker behavior.
+2. Coordinate Python Modal and Java priority schedules before activation to
+   prevent duplicate provider traffic and publication work. Java remains
+   serial per symbol, while Python uses up to ten workers and concurrent
+   Yahoo/options calls; validate runtime duration against the 15-minute cadence
+   in an approved non-production environment.
 3. Full numerical differential corpus for irregular/missing candle histories,
    JEV boundary cases, and all configured gate combinations remains incomplete.
 4. Use the new cache from existing Equities, Dashboard, Explore, and Portfolio

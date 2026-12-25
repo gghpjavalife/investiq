@@ -88,6 +88,24 @@ public class TursoJobExecutionRepository implements JobExecutionRepository {
     }
 
     @Override
+    public void recoverExpiredRunningExecutions(Instant now) {
+        turso.executeScheduledJobStatement(
+            "UPDATE investiq_job_executions "
+                + "SET status = 'FAILED', finished_at = ?, error_code = 'INTERRUPTED_LEASE_EXPIRED', "
+                + "metadata_json = json_set(COALESCE(metadata_json, '{}'), "
+                + "'$.recoveryReason', 'lease-expired') "
+                + "WHERE status = 'RUNNING' "
+                + "AND NOT EXISTS ("
+                + "SELECT 1 FROM investiq_job_leases l "
+                + "WHERE l.lease_key = investiq_job_executions.job_key "
+                + "AND l.owner = investiq_job_executions.execution_id "
+                + "AND l.expires_at > ?"
+                + ")",
+            List.of(timestamp(now), timestamp(now))
+        );
+    }
+
+    @Override
     public boolean renew(String jobKey, String executionId, Instant expiresAt) {
         JsonNode rows = turso.executeScheduledJobStatement(
             "UPDATE investiq_job_leases SET expires_at = ?, updated_at = ? "

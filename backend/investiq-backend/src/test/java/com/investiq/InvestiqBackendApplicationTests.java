@@ -1,6 +1,7 @@
 package com.investiq;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 
 import org.junit.jupiter.api.Test;
@@ -561,12 +562,24 @@ class InvestiqBackendApplicationTests {
         mockMvc.perform(get("/api/v1/scheduling/jobs"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.enabled").value(false))
-            .andExpect(jsonPath("$.data.jobs[0].jobKey").value("market-data-refresh"))
-            .andExpect(jsonPath("$.data.jobs[0].enabled").value(false))
-            .andExpect(jsonPath("$.data.jobs[0].state").value("DISABLED"))
-            .andExpect(jsonPath("$.data.jobs[0].maxAttempts").value(3))
-            .andExpect(jsonPath("$.data.jobs[0].overlapPreventionEnabled").value(true))
-            .andExpect(jsonPath("$.data.jobs[0].idempotencyEnabled").value(true));
+            .andExpect(jsonPath(
+                "$.data.jobs[?(@.jobKey == 'market-data-refresh')].jobKey"
+            ).value(contains("market-data-refresh")))
+            .andExpect(jsonPath(
+                "$.data.jobs[?(@.jobKey == 'market-data-refresh')].enabled"
+            ).value(contains(false)))
+            .andExpect(jsonPath(
+                "$.data.jobs[?(@.jobKey == 'market-data-refresh')].state"
+            ).value(contains("DISABLED")))
+            .andExpect(jsonPath(
+                "$.data.jobs[?(@.jobKey == 'market-data-refresh')].maxAttempts"
+            ).value(contains(3)))
+            .andExpect(jsonPath(
+                "$.data.jobs[?(@.jobKey == 'market-data-refresh')].overlapPreventionEnabled"
+            ).value(contains(true)))
+            .andExpect(jsonPath(
+                "$.data.jobs[?(@.jobKey == 'market-data-refresh')].idempotencyEnabled"
+            ).value(contains(true)));
     }
 
     @Test

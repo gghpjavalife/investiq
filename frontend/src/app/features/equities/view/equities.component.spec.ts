@@ -230,6 +230,43 @@ describe('EquitiesComponent', () => {
     }).compileComponents();
   });
 
+  it('renders the stale-source metadata returned by the publication API', () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    const store = TestBed.inject(Store);
+    store.dispatch(loadPublishedCatalogSuccess({
+      catalog: {
+        ...catalog([listing('STALE')]),
+        stats: { stale_sources: ['catalog'] },
+      },
+    }));
+
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('.stale-publication-warning')?.textContent)
+      .toContain('Stale sources: catalog');
+    fixture.destroy();
+  });
+
+  it('shows changed source versions separately from source age', () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    const store = TestBed.inject(Store);
+    store.dispatch(loadPublishedCatalogSuccess({
+      catalog: {
+        ...catalog([listing('CHANGED')]),
+        stats: {
+          stale_sources: ['quotes'],
+          source_version_mismatches: ['quotes'],
+        },
+      },
+    }));
+
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent)
+      .toContain('Source version changed since publication: quotes');
+    fixture.destroy();
+  });
+
   it('restores the broker snapshot without loading the generic portfolio cache', () => {
     const dispatch = vi.spyOn(TestBed.inject(Store), 'dispatch');
     const fixture = TestBed.createComponent(EquitiesComponent);

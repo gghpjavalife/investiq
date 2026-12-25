@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -23,19 +24,38 @@ import org.springframework.core.env.Profiles;
 public class JobExecutionCoordinator {
     private static final Duration LEASE_DURATION = Duration.ofHours(1);
     private static final Duration LEASE_HEARTBEAT_INTERVAL = Duration.ofMinutes(15);
+    private static final Set<String> NON_EXECUTABLE_JOB_KEYS = Set.of(
+        "technical-features",
+        "jev-decisions",
+        "market-data-cache-sync",
+        "market-data-refresh"
+    );
     private static final List<JobSpec> PIPELINE_JOBS = List.of(
         new JobSpec("instrument-catalog-sync", "Synchronize exchange instrument catalogs", "0 30 0 * * MON-FRI"),
         new JobSpec("equity-history-sync", "Synchronize daily equity candles", "0 0 1 * * MON-FRI"),
-        new JobSpec("equity-fundamentals-sync", "Synchronize equity fundamentals", "0 30 0 * * MON-FRI"),
+        new JobSpec("equity-fundamentals-sync", "Synchronize equity fundamentals", "0 45 0 * * MON-FRI"),
         new JobSpec("market-quotes-sync", "Synchronize market quotes", "0 */3 9-15 * * MON-FRI"),
         new JobSpec("macro-context-sync", "Synchronize macro market context", "0 0 1 */5 * *"),
-        new JobSpec("technical-features", "Calculate technical indicators", "0 5 1 * * MON-FRI"),
-        new JobSpec("jev-decisions", "Calculate JEV decisions", "0 10 1 * * MON-FRI"),
+        new JobSpec(
+            "technical-features",
+            "Integrated into equity summary publication; no standalone execution",
+            "Disabled"
+        ),
+        new JobSpec(
+            "jev-decisions",
+            "Integrated into equity summary publication; no standalone execution",
+            "Disabled"
+        ),
         new JobSpec("upstox-options-enrichment-sync", "Synchronize Upstox derivatives enrichment", "0 0 2 * * SUN"),
         new JobSpec("yahoo-research-enrichment-sync", "Synchronize Yahoo research enrichment", "0 0 2 * * SUN"),
-        new JobSpec("equity-summary-publication", "Publish consistent equity summaries", "0 15 1 * * MON-FRI"),
-        new JobSpec("market-data-cache-sync", "Refresh market-data caches", "0 20 1 * * MON-FRI"),
-        new JobSpec("market-data-refresh", "Refresh cached market-data snapshots", "0 0 1 * * MON-FRI")
+        new JobSpec(
+            "equity-priority-stage3-enrichment",
+            "Refresh priority Stage 3 equity enrichment",
+            "0 */15 8-16 * * MON-FRI"
+        ),
+        new JobSpec("equity-summary-publication", "Publish consistent equity summaries", "0 5 16 * * MON-FRI"),
+        new JobSpec("market-data-cache-sync", "No supported cache-sync adapter; disabled", "Disabled"),
+        new JobSpec("market-data-refresh", "No supported market-data-refresh adapter; disabled", "Disabled")
     );
 
     private record JobSpec(String key, String description, String defaultCron) { }
@@ -43,6 +63,7 @@ public class JobExecutionCoordinator {
     private final JobExecutionRepository repository;
     private final Clock clock;
     private final boolean schedulerEnabled;
+    private final boolean manualExecutionEnabled;
     private final Map<String, ScheduledJobDefinition> definitions;
     private final long retryBackoffMillis;
 
@@ -66,6 +87,16 @@ public class JobExecutionCoordinator {
             "investiq.scheduling.execution-store",
             "memory"
         );
+        this.manualExecutionEnabled = schedulerEnabled
+            ? false
+            : environment.getProperty(
+                "investiq.scheduling.manual.enabled",
+                Boolean.class,
+                false
+            );
+        if (schedulerEnabled) {
+            repository.recoverExpiredRunningExecutions(clock.instant());
+        }
         if (schedulerEnabled
             && !environment.acceptsProfiles(Profiles.of("local"))
             && !"turso".equalsIgnoreCase(executionStore)) {
@@ -76,8 +107,21 @@ public class JobExecutionCoordinator {
         Map<String, ScheduledJobDefinition> configured = new java.util.LinkedHashMap<>();
         for (JobSpec spec : PIPELINE_JOBS) {
             String prefix = "investiq.scheduling.jobs." + spec.key() + ".";
+            boolean explicitlyEnabled = environment.getProperty(
+                prefix + "enabled",
+                Boolean.class,
+                false
+            );
+            boolean quotePublicationDependency =
+                spec.key().equals("equity-summary-publication")
+                    && environment.getProperty(
+                        "investiq.scheduling.jobs.market-quotes-sync.enabled",
+                        Boolean.class,
+                        false
+                    );
             boolean enabled = schedulerEnabled
-                && environment.getProperty(prefix + "enabled", Boolean.class, false);
+                        && !NON_EXECUTABLE_JOB_KEYS.contains(spec.key())
+                && (explicitlyEnabled || quotePublicationDependency);
             String cron = environment.getProperty(prefix + "cron", spec.defaultCron());
             int maxAttempts = environment.getProperty(
                 prefix + "max-attempts",
@@ -105,6 +149,7 @@ public class JobExecutionCoordinator {
         this.repository = repository;
         this.clock = clock;
         this.schedulerEnabled = schedulerEnabled;
+        this.manualExecutionEnabled = false;
         this.retryBackoffMillis = 0;
         definitions = Map.of(definition.jobKey(), definition);
     }
@@ -131,8 +176,34 @@ public class JobExecutionCoordinator {
         String idempotencyKey,
         JobTask task
     ) {
+        return execute(jobKey, idempotencyKey, task, false);
+    }
+
+    JobExecution executeManually(
+        String jobKey,
+        String idempotencyKey,
+        JobTask task
+    ) {
+        if (!manualExecutionEnabled || schedulerEnabled) {
+            throw new IllegalStateException(
+                "Manual pipeline execution is disabled or automatic scheduling is active."
+            );
+        }
+        if (NON_EXECUTABLE_JOB_KEYS.contains(jobKey)) {
+            throw new IllegalArgumentException("The requested job has no standalone adapter.");
+        }
+        return execute(jobKey, idempotencyKey, task, true);
+    }
+
+    private JobExecution execute(
+        String jobKey,
+        String idempotencyKey,
+        JobTask task,
+        boolean manual
+    ) {
         ScheduledJobDefinition definition = definition(jobKey);
-        if (!schedulerEnabled || !definition.enabled()) {
+        if (!manual && (!schedulerEnabled || !definition.enabled()
+            || NON_EXECUTABLE_JOB_KEYS.contains(jobKey))) {
             return terminal(
                 definition,
                 idempotencyKey,
@@ -310,15 +381,20 @@ public class JobExecutionCoordinator {
     }
 
     private JobStatusResponse statusFor(ScheduledJobDefinition definition) {
-        JobExecution latest = repository.findLatest(definition.jobKey()).orElse(null);
-        JobExecutionState state = latest == null
-            ? definition.enabled() ? JobExecutionState.IDLE : JobExecutionState.DISABLED
-            : latest.state();
+        boolean executable = !NON_EXECUTABLE_JOB_KEYS.contains(definition.jobKey());
+        JobExecution latest = executable
+            ? repository.findLatest(definition.jobKey()).orElse(null)
+            : null;
+        JobExecutionState state = !executable
+            ? JobExecutionState.DISABLED
+            : latest == null
+                ? definition.enabled() ? JobExecutionState.IDLE : JobExecutionState.DISABLED
+                : latest.state();
         return new JobStatusResponse(
             definition.jobKey(),
             definition.description(),
             state,
-            definition.enabled(),
+            executable && definition.enabled(),
             definition.scheduleDescription(),
             definition.timezone(),
             definition.maxAttempts(),

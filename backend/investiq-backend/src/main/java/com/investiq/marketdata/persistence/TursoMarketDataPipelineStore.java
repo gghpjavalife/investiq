@@ -71,23 +71,153 @@ public class TursoMarketDataPipelineStore implements MarketDataPipelineStore {
         }
         JsonNode rows = turso.executeScheduledJobStatement(
             "SELECT instrument_key, ticker, exchange, mic, source_payload_json, "
-                + "provider_ids_json FROM investiq_instruments "
+                + "provider_ids_json, "
+                + "(SELECT status FROM investiq_source_sync_state "
+                + "WHERE source = 'UPSTOX+BSE' AND dataset = 'INSTRUMENT_CATALOG' "
+                + "LIMIT 1) AS instrument_catalog_status, "
+                + "(SELECT source_version FROM investiq_source_sync_state "
+                + "WHERE source = 'UPSTOX+BSE' AND dataset = 'INSTRUMENT_CATALOG' "
+                + "LIMIT 1) AS instrument_catalog_source_version, "
+                + "(SELECT last_succeeded_at FROM investiq_source_sync_state "
+                + "WHERE source = 'UPSTOX+BSE' AND dataset = 'INSTRUMENT_CATALOG' "
+                + "LIMIT 1) AS instrument_catalog_last_succeeded_at "
+                + "FROM investiq_instruments "
                 + "WHERE is_active = 1 AND instrument_key > ? "
                 + "ORDER BY instrument_key LIMIT ?",
             List.of(cursor == null ? "" : cursor, limit)
         );
         List<MarketDataInstrument> instruments = new ArrayList<>();
         for (JsonNode row : rows) {
-            instruments.add(new MarketDataInstrument(
-                row.path("instrument_key").asText(),
-                row.path("ticker").asText(),
-                row.path("exchange").asText(),
-                row.path("mic").asText(),
-                row.path("source_payload_json").asText(),
-                row.path("provider_ids_json").asText()
-            ));
+            instruments.add(instrumentFromRow(row));
         }
         return List.copyOf(instruments);
+    }
+
+    @Override
+    public List<MarketDataInstrument> loadInstrumentsByKeys(List<String> instrumentKeys) {
+        List<String> keys = instrumentKeys == null
+            ? List.of()
+            : instrumentKeys.stream().filter(key -> key != null && !key.isBlank())
+                .distinct().toList();
+        if (keys.isEmpty()) {
+            return List.of();
+        }
+        List<MarketDataInstrument> instruments = new ArrayList<>();
+        for (int start = 0; start < keys.size(); start += 300) {
+            List<String> page = keys.subList(start, Math.min(start + 300, keys.size()));
+            String placeholders = String.join(
+                ", ",
+                java.util.Collections.nCopies(page.size(), "?")
+            );
+            JsonNode rows = turso.executeScheduledJobStatement(
+                "SELECT instrument_key, ticker, exchange, mic, source_payload_json, "
+                    + "provider_ids_json, "
+                    + "(SELECT status FROM investiq_source_sync_state "
+                    + "WHERE source = 'UPSTOX+BSE' AND dataset = 'INSTRUMENT_CATALOG' "
+                    + "LIMIT 1) AS instrument_catalog_status, "
+                    + "(SELECT source_version FROM investiq_source_sync_state "
+                    + "WHERE source = 'UPSTOX+BSE' AND dataset = 'INSTRUMENT_CATALOG' "
+                    + "LIMIT 1) AS instrument_catalog_source_version, "
+                    + "(SELECT last_succeeded_at FROM investiq_source_sync_state "
+                    + "WHERE source = 'UPSTOX+BSE' AND dataset = 'INSTRUMENT_CATALOG' "
+                    + "LIMIT 1) AS instrument_catalog_last_succeeded_at "
+                    + "FROM investiq_instruments WHERE is_active = 1 "
+                    + "AND instrument_key IN (" + placeholders + ") "
+                    + "ORDER BY instrument_key",
+                new ArrayList<>(page)
+            );
+            if (rows == null || !rows.isArray()) {
+                throw new IllegalStateException(
+                    "Turso returned invalid requested instruments."
+                );
+            }
+            for (JsonNode row : rows) {
+                instruments.add(instrumentFromRow(row));
+            }
+        }
+        return List.copyOf(instruments);
+    }
+
+    @Override
+    public java.util.Set<String> loadFreshEnrichmentKeys(
+        String source,
+        List<String> instrumentKeys,
+        Instant now
+    ) {
+        if (source == null || source.isBlank() || now == null) {
+            throw new IllegalArgumentException(
+                "Enrichment freshness requires a source and timestamp."
+            );
+        }
+        List<String> keys = instrumentKeys == null
+            ? List.of()
+            : instrumentKeys.stream().filter(key -> key != null && !key.isBlank())
+                .distinct().toList();
+        if (keys.isEmpty()) {
+            return java.util.Set.of();
+        }
+        java.util.Set<String> fresh = new java.util.LinkedHashSet<>();
+        for (int start = 0; start < keys.size(); start += 300) {
+            List<String> page = keys.subList(start, Math.min(start + 300, keys.size()));
+            String placeholders = String.join(
+                ", ",
+                java.util.Collections.nCopies(page.size(), "?")
+            );
+            List<Object> args = new ArrayList<>(page.size() + 2);
+            args.add(source);
+            args.add(timestamp(now));
+            args.addAll(page);
+            JsonNode rows = turso.executeScheduledJobStatement(
+                "SELECT DISTINCT instrument_key FROM investiq_equity_enrichment "
+                    + "WHERE source = ? AND expires_at > ? "
+                    + "AND instrument_key IN (" + placeholders + ")",
+                args
+            );
+            if (rows == null || !rows.isArray()) {
+                throw new IllegalStateException(
+                    "Turso returned invalid enrichment freshness rows."
+                );
+            }
+            rows.forEach(row -> {
+                String key = nullableText(row.path("instrument_key"));
+                if (key != null) {
+                    fresh.add(key);
+                }
+            });
+        }
+        return java.util.Set.copyOf(fresh);
+    }
+
+    private MarketDataInstrument instrumentFromRow(JsonNode row) {
+        return new MarketDataInstrument(
+            row.path("instrument_key").asText(),
+            row.path("ticker").asText(),
+            row.path("exchange").asText(),
+            row.path("mic").asText(),
+            row.path("source_payload_json").asText(),
+            row.path("provider_ids_json").asText(),
+            nullableText(row.path("instrument_catalog_status")),
+            nullableText(row.path("instrument_catalog_source_version")),
+            parseInstant(row.path("instrument_catalog_last_succeeded_at"))
+        );
+    }
+
+    private String nullableText(JsonNode value) {
+        return value == null || value.isNull() || value.isMissingNode()
+            ? null
+            : value.asText();
+    }
+
+    private Instant parseInstant(JsonNode value) {
+        String timestamp = nullableText(value);
+        if (timestamp == null || timestamp.isBlank()) {
+            return null;
+        }
+        try {
+            return Instant.parse(timestamp);
+        } catch (java.time.format.DateTimeParseException ignored) {
+            return null;
+        }
     }
 
     @Override
@@ -189,6 +319,98 @@ public class TursoMarketDataPipelineStore implements MarketDataPipelineStore {
     }
 
     @Override
+    public void markYahooMappingUnavailable(
+        String instrumentKey,
+        String reason,
+        Instant catalogLastSucceededAt
+    ) {
+        if (instrumentKey == null || instrumentKey.isBlank()) {
+            throw new IllegalArgumentException("An instrument key is required.");
+        }
+        String updatedAt = Instant.now().toString();
+        turso.executeScheduledJobStatement(
+            "UPDATE investiq_instruments SET source_payload_json = "
+                + "json_set(CASE WHEN json_valid(source_payload_json) "
+                + "THEN source_payload_json ELSE '{}' END, "
+                + "'$.yahoo_mapping.status', 'UNAVAILABLE', "
+                + "'$.yahoo_mapping.reason', ?, "
+                + "'$.yahoo_mapping.updated_at', ?) "
+                + "WHERE instrument_key = ?",
+            List.of(reason == null ? "MISSING_AUTHORITATIVE_TICKER" : reason,
+                updatedAt, instrumentKey)
+        );
+    }
+
+    @Override
+    public void clearYahooMappingUnavailableMarkers() {
+        turso.executeScheduledJobStatement(
+        "UPDATE investiq_instruments "
+            + "SET source_payload_json = json_remove(source_payload_json, '$.yahoo_mapping') "
+            + "WHERE json_valid(source_payload_json)",
+        List.of()
+        );
+    }
+
+    @Override
+    public void markHistoryInsufficient(
+        String instrumentKey,
+        int validBarCount,
+        int requiredBarCount
+    ) {
+        turso.executeScheduledJobStatement(
+        "UPDATE investiq_instruments SET source_payload_json = "
+            + "json_set(CASE WHEN json_valid(source_payload_json) "
+            + "THEN source_payload_json ELSE '{}' END, "
+            + "'$.history_status.status', 'INSUFFICIENT_HISTORY', "
+            + "'$.history_status.valid_bar_count', ?, "
+            + "'$.history_status.required_bar_count', ?, "
+            + "'$.history_status.updated_at', ?) "
+            + "WHERE instrument_key = ?",
+        List.of(validBarCount, requiredBarCount, Instant.now().toString(), instrumentKey)
+        );
+    }
+
+    @Override
+    public void clearInsufficientHistoryMarkers() {
+        turso.executeScheduledJobStatement(
+        "UPDATE investiq_instruments "
+            + "SET source_payload_json = json_remove(source_payload_json, '$.history_status') "
+            + "WHERE json_valid(source_payload_json)",
+        List.of()
+        );
+    }
+
+    @Override
+    public void markProviderMappingUnavailable(String instrumentKey) {
+        turso.executeScheduledJobStatement(
+        "UPDATE investiq_instruments SET source_payload_json = "
+            + "json_set(CASE WHEN json_valid(source_payload_json) "
+            + "THEN source_payload_json ELSE '{}' END, "
+            + "'$.history_status.status', 'PROVIDER_MAPPING_UNAVAILABLE', "
+            + "'$.history_status.updated_at', ?) "
+            + "WHERE instrument_key = ?",
+        List.of(Instant.now().toString(), instrumentKey)
+        );
+    }
+
+    @Override
+    public void markNoHistoryAvailable(
+        String instrumentKey,
+        int validBarCount
+    ) {
+        turso.executeScheduledJobStatement(
+        "UPDATE investiq_instruments SET source_payload_json = "
+            + "json_set(CASE WHEN json_valid(source_payload_json) "
+            + "THEN source_payload_json ELSE '{}' END, "
+            + "'$.history_status.status', 'NO_HISTORY_AVAILABLE', "
+            + "'$.history_status.valid_bar_count', ?, "
+            + "'$.history_status.updated_at', ?) "
+            + "WHERE instrument_key = ?",
+        List.of(validBarCount, Instant.now().toString(), instrumentKey)
+        );
+    }
+
+    @Override
     public void saveCheckpoint(
         String source,
         MarketDataPipelineDataset dataset,
@@ -255,10 +477,14 @@ public class TursoMarketDataPipelineStore implements MarketDataPipelineStore {
             ", ",
             java.util.Collections.nCopies(records.size(), rowPlaceholders)
         );
+        String changePredicate = dataset == MarketDataPipelineDataset.RESEARCH_ENRICHMENT
+            ? table(dataset) + ".content_hash IS NOT excluded.content_hash "
+                + "OR " + table(dataset) + ".fetched_at IS NOT excluded.fetched_at "
+                + "OR " + table(dataset) + ".expires_at IS NOT excluded.expires_at"
+            : table(dataset) + ".content_hash IS NOT excluded.content_hash";
         String sql = "INSERT INTO " + table(dataset) + " (" + String.join(", ", columns)
             + ") VALUES " + valuesSql + " ON CONFLICT(" + keyColumns + ") DO UPDATE SET "
-            + updateSet + " WHERE " + table(dataset) + ".content_hash "
-            + "IS NOT excluded.content_hash RETURNING 1 AS changed";
+            + updateSet + " WHERE " + changePredicate + " RETURNING 1 AS changed";
         List<Object> values = new ArrayList<>(records.size() * columns.size());
         String now = timestamp(Instant.now());
         for (MarketDataPipelineRecord record : records) {

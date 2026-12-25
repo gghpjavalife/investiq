@@ -33,6 +33,7 @@ public class YahooFinanceHttpClient implements YahooFinanceGateway {
     private final Clock clock;
     private final String financeHomeUrl;
     private final String queryBaseUrl;
+    private final String crumbBaseUrl;
     private volatile String crumb;
     private volatile Instant crumbFetchedAt;
 
@@ -43,15 +44,19 @@ public class YahooFinanceHttpClient implements YahooFinanceGateway {
         @Value("${investiq.market-data.yahoo-finance-home-url:https://finance.yahoo.com}")
         String financeHomeUrl,
         @Value("${investiq.market-data.yahoo-query-base-url:https://query2.finance.yahoo.com}")
-        String queryBaseUrl
+        String queryBaseUrl,
+        @Value("${investiq.market-data.yahoo-crumb-base-url:https://query2.finance.yahoo.com}")
+        String crumbBaseUrl
     ) {
         this(
             objectMapper,
             clock,
             financeHomeUrl,
             queryBaseUrl,
+            crumbBaseUrl,
             HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(8))
+                .followRedirects(HttpClient.Redirect.ALWAYS)
                 .cookieHandler(new CookieManager(null, CookiePolicy.ACCEPT_ALL))
                 .build()
         );
@@ -62,12 +67,14 @@ public class YahooFinanceHttpClient implements YahooFinanceGateway {
         Clock clock,
         String financeHomeUrl,
         String queryBaseUrl,
+        String crumbBaseUrl,
         HttpClient client
     ) {
         this.objectMapper = objectMapper;
         this.clock = clock;
         this.financeHomeUrl = trimSlash(financeHomeUrl);
         this.queryBaseUrl = trimSlash(queryBaseUrl);
+        this.crumbBaseUrl = trimSlash(crumbBaseUrl);
         this.client = client;
     }
 
@@ -114,16 +121,28 @@ public class YahooFinanceHttpClient implements YahooFinanceGateway {
                 && Duration.between(fetchedAt, now).compareTo(CRUMB_TTL) < 0) {
                 return current;
             }
-            getText(financeHomeUrl);
-            String value = getText(queryBaseUrl + "/v1/test/getcrumb").trim();
-            if (value.isEmpty() || value.contains("<")) {
-                crumb = null;
-                crumbFetchedAt = null;
-                throw new IllegalStateException("Yahoo Finance did not provide a valid session crumb.");
+            IllegalStateException lastFailure = null;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                try {
+                    getText(financeHomeUrl);
+                    String value = getText(crumbBaseUrl + "/v1/test/getcrumb").trim();
+                    if (value.isEmpty() || value.contains("<")) {
+                        throw new IllegalStateException(
+                            "Yahoo Finance did not provide a valid session crumb."
+                        );
+                    }
+                    crumb = value;
+                    crumbFetchedAt = now;
+                    return value;
+                } catch (IllegalStateException failure) {
+                    lastFailure = failure;
+                    crumb = null;
+                    crumbFetchedAt = null;
+                }
             }
-            crumb = value;
-            crumbFetchedAt = now;
-            return value;
+            throw lastFailure == null
+                ? new IllegalStateException("Yahoo Finance crumb session refresh failed.")
+                : lastFailure;
         }
     }
 
@@ -133,7 +152,9 @@ public class YahooFinanceHttpClient implements YahooFinanceGateway {
             HttpRequest request = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofSeconds(15))
                 .header("User-Agent", USER_AGENT)
-                .header("Accept", "*/*")
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .header("Referer", financeHomeUrl)
                 .GET()
                 .build();
             try {

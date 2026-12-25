@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.investiq.scheduling.model.JobExecutionState;
+import com.investiq.scheduling.model.JobStatusResponse;
 import com.investiq.scheduling.model.ScheduledJobDefinition;
 import com.investiq.scheduling.service.InMemoryJobExecutionRepository;
 import com.investiq.scheduling.service.DurableJobLease;
@@ -14,6 +15,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -177,6 +179,96 @@ class JobExecutionCoordinatorTests {
         assertThat(coordinator.status().enabled()).isFalse();
         assertThat(coordinator.status().jobs())
             .allSatisfy(job -> assertThat(job.enabled()).isFalse());
+    }
+
+    @Test
+    void integratedAndUnsupportedJobsStayDisabledEvenWhenConfigured() {
+        List<String> nonExecutableKeys = List.of(
+            "technical-features",
+            "jev-decisions",
+            "market-data-cache-sync",
+            "market-data-refresh"
+        );
+        List<String> expectedExecutableKeys = List.of(
+            "instrument-catalog-sync",
+            "equity-history-sync",
+            "equity-fundamentals-sync",
+            "market-quotes-sync",
+            "macro-context-sync",
+            "upstox-options-enrichment-sync",
+            "yahoo-research-enrichment-sync",
+            "equity-priority-stage3-enrichment",
+            "equity-summary-publication"
+        );
+        MockEnvironment environment = new MockEnvironment();
+        environment.setActiveProfiles("local");
+        for (String jobKey : List.of(
+            "instrument-catalog-sync",
+            "equity-history-sync",
+            "equity-fundamentals-sync",
+            "market-quotes-sync",
+            "macro-context-sync",
+            "upstox-options-enrichment-sync",
+            "yahoo-research-enrichment-sync",
+            "equity-priority-stage3-enrichment",
+            "technical-features",
+            "jev-decisions",
+            "equity-summary-publication",
+            "market-data-cache-sync",
+            "market-data-refresh"
+        )) {
+            environment.setProperty("investiq.scheduling.jobs." + jobKey + ".enabled", "true");
+        }
+        var coordinator = new JobExecutionCoordinator(
+            new InMemoryJobExecutionRepository(),
+            Clock.fixed(Instant.parse("2026-11-16T10:00:00Z"), ZoneOffset.UTC),
+            true,
+            "Asia/Kolkata",
+            0,
+            environment
+        );
+
+        var jobs = coordinator.status().jobs();
+        assertThat(jobs)
+            .filteredOn(job -> nonExecutableKeys.contains(job.jobKey()))
+            .hasSize(nonExecutableKeys.size())
+            .allSatisfy(job -> {
+                assertThat(job.enabled()).isFalse();
+                assertThat(job.state()).isEqualTo(JobExecutionState.DISABLED);
+            });
+        assertThat(jobs)
+            .filteredOn(job -> job.enabled())
+            .extracting(job -> job.jobKey())
+            .containsExactlyInAnyOrderElementsOf(expectedExecutableKeys);
+        assertSchedule(jobs, "instrument-catalog-sync", "0 30 0 * * MON-FRI");
+        assertSchedule(jobs, "equity-fundamentals-sync", "0 45 0 * * MON-FRI");
+        assertSchedule(jobs, "equity-history-sync", "0 0 1 * * MON-FRI");
+        assertSchedule(jobs, "market-quotes-sync", "0 */3 9-15 * * MON-FRI");
+        assertSchedule(
+            jobs,
+            "equity-priority-stage3-enrichment",
+            "0 */15 8-16 * * MON-FRI"
+        );
+        for (String jobKey : nonExecutableKeys) {
+            assertThat(coordinator.execute(
+                jobKey,
+                "unsupported-" + jobKey,
+                () -> {
+                    throw new AssertionError("Non-executable job must not run.");
+                }
+            ).state()).isEqualTo(JobExecutionState.DISABLED);
+        }
+    }
+
+    private void assertSchedule(
+        List<JobStatusResponse> jobs,
+        String jobKey,
+        String expectedCron
+    ) {
+        assertThat(jobs)
+            .filteredOn(job -> job.jobKey().equals(jobKey))
+            .singleElement()
+            .satisfies(job -> assertThat(job.scheduleDescription()).isEqualTo(expectedCron));
     }
 
     @Test

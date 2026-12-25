@@ -16,8 +16,10 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -34,12 +36,21 @@ import org.springframework.stereotype.Component;
 
 @Component
 public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
+    private static final int QUOTE_BATCH_SIZE = 50;
     private static final String UPSTOX_MASTER_URL =
         "https://assets.upstox.com/market-quote/instruments/exchange/complete.json.gz";
     private static final String BSE_MASTER_URL =
         "https://api.bseindia.com/BseIndiaAPI/api/ListofScripData/w";
     private static final String YAHOO_CHART_URL =
         "https://query1.finance.yahoo.com/v8/finance/chart";
+    private static final Duration FNO_ELIGIBILITY_TTL = Duration.ofHours(12);
+    private static final String FNO_MASTER_VERSION = "UPSTOX_NSE_FO_MASTER_V1";
+    private static final String FNO_MASTER_UNAVAILABLE_VERSION =
+        "BSE_CATALOG_WITHOUT_UPSTOX_FNO_MASTER";
+    private static final String FNO_MASTER_INCOMPLETE_VERSION =
+        "UPSTOX_FNO_MASTER_WITH_INCOMPLETE_BSE_CATALOG";
+    private static final Set<String> FNO_INSTRUMENT_TYPES =
+        Set.of("OPTSTK", "FUTSTK", "CE", "PE", "FUT");
     private static final List<String> MACRO_SYMBOLS =
         List.of("^INDIAVIX", "^NSEI", "INR=X", "BZ=F", "GC=F");
     private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
@@ -47,12 +58,99 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
     private static final Object OPTION_REQUEST_PACING_LOCK = new Object();
     private static long lastOptionRequestStartedNanos = Long.MIN_VALUE;
 
+    private enum FnoEligibility {
+        ELIGIBLE,
+        INELIGIBLE,
+        UNKNOWN
+    }
+
+    private record FnoEligibilityIndex(
+        Set<String> instrumentKeys,
+        Set<String> isins,
+        Set<String> symbols
+    ) {
+        private static FnoEligibilityIndex from(JsonNode master, LocalDate today) {
+            Set<String> instrumentKeys = new HashSet<>();
+            Set<String> isins = new HashSet<>();
+            Set<String> symbols = new HashSet<>();
+            for (JsonNode row : master) {
+                if (!"NSE_FO".equals(upperText(row, "segment"))) {
+                    continue;
+                }
+                String underlyingType = upperText(row, "underlying_type");
+                if (underlyingType != null && !"EQUITY".equals(underlyingType)) {
+                    continue;
+                }
+                String instrumentType = upperText(row, "instrument_type");
+                if (instrumentType == null
+                    || !FNO_INSTRUMENT_TYPES.contains(instrumentType)) {
+                    continue;
+                }
+                LocalDate expiry = fnoExpiryDate(row.path("expiry"));
+                if (expiry != null && expiry.isBefore(today)) {
+                    continue;
+                }
+                String isin = firstNonBlank(
+                    upperText(row, "underlying_isin"),
+                    upperText(row, "isin")
+                );
+                if (isin != null) {
+                    isins.add(isin);
+                }
+                String underlyingKey = firstNonBlank(
+                    upperText(row, "underlying_key"),
+                    upperText(row, "underlying_instrument_key")
+                );
+                String canonicalKey = canonicalInstrumentKey(underlyingKey);
+                if (canonicalKey != null) {
+                    instrumentKeys.add(canonicalKey);
+                }
+                String underlying = firstNonBlank(
+                    upperText(row, "underlying_symbol"),
+                    upperText(row, "underlying_trading_symbol"),
+                    upperText(row, "underlying")
+                );
+                String symbol = normalizeUnderlyingSymbol(underlying);
+                if (symbol != null) {
+                    symbols.add(symbol);
+                }
+            }
+            return new FnoEligibilityIndex(
+                Set.copyOf(instrumentKeys),
+                Set.copyOf(isins),
+                Set.copyOf(symbols)
+            );
+        }
+
+        private FnoEligibility classify(JsonNode instrument) {
+            JsonNode supplied = instrument.path("is_fno");
+            if (supplied.isBoolean() && supplied.asBoolean()) {
+                return FnoEligibility.ELIGIBLE;
+            }
+            String isin = upperText(instrument, "isin");
+            String symbol = normalizeUnderlyingSymbol(firstNonBlank(
+                upperText(instrument, "trading_symbol"),
+                upperText(instrument, "symbol")
+            ));
+            String instrumentKey = canonicalInstrumentKey(
+                upperText(instrument, "instrument_key")
+            );
+            return instrumentKey != null && instrumentKeys.contains(instrumentKey)
+                || isin != null && isins.contains(isin)
+                || symbol != null && symbols.contains(symbol)
+                ? FnoEligibility.ELIGIBLE
+                : FnoEligibility.INELIGIBLE;
+        }
+    }
+
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
     private final String upstoxBaseUrl;
     private final String yahooBaseUrl;
     private final String accessToken;
     private final YahooFinanceGateway yahoo;
+    private final String instrumentMasterUrl;
+    private final String bseMasterUrl;
 
     @Autowired
     public UpstoxYahooMarketDataSource(
@@ -61,7 +159,7 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
         String upstoxBaseUrl,
         @Value("${investiq.market-data.yahoo-chart-base-url:" + YAHOO_CHART_URL + "}")
         String yahooBaseUrl,
-        @Value("${UPSTOX_ANALYTICS_TOKEN:}") String accessToken,
+        @Value("${investiq.research.turso.analytics-token:}") String accessToken,
         YahooFinanceGateway yahoo
     ) {
         this(
@@ -70,7 +168,9 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
             upstoxBaseUrl,
             yahooBaseUrl,
             accessToken,
-            yahoo
+            yahoo,
+            UPSTOX_MASTER_URL,
+            BSE_MASTER_URL
         );
     }
 
@@ -97,7 +197,9 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
                 public JsonNode news(String symbol, int count) {
                     throw new IllegalStateException("Yahoo fixture gateway is not configured.");
                 }
-            }
+            },
+            UPSTOX_MASTER_URL,
+            BSE_MASTER_URL
         );
     }
 
@@ -109,12 +211,36 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
         String accessToken,
         YahooFinanceGateway yahoo
     ) {
+        this(
+            objectMapper,
+            httpClient,
+            upstoxBaseUrl,
+            yahooBaseUrl,
+            accessToken,
+            yahoo,
+            UPSTOX_MASTER_URL,
+            BSE_MASTER_URL
+        );
+    }
+
+    UpstoxYahooMarketDataSource(
+        ObjectMapper objectMapper,
+        HttpClient httpClient,
+        String upstoxBaseUrl,
+        String yahooBaseUrl,
+        String accessToken,
+        YahooFinanceGateway yahoo,
+        String instrumentMasterUrl,
+        String bseMasterUrl
+    ) {
         this.objectMapper = objectMapper;
         this.httpClient = httpClient;
         this.upstoxBaseUrl = trimSlash(upstoxBaseUrl);
         this.yahooBaseUrl = trimSlash(yahooBaseUrl);
         this.accessToken = accessToken == null ? "" : accessToken.trim();
         this.yahoo = yahoo;
+        this.instrumentMasterUrl = instrumentMasterUrl;
+        this.bseMasterUrl = bseMasterUrl;
     }
 
     @Override
@@ -203,10 +329,11 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
             return List.of();
         }
         List<MarketDataPipelineRecord> records = new ArrayList<>(instruments.size());
+        List<String> unavailableKeys = new ArrayList<>();
         int requests = 0;
         for (MarketDataInstrument instrument : instruments) {
-            String yahooSymbol = yahooSymbol(instrument);
             try {
+                String yahooSymbol = yahooSymbol(instrument);
                 JsonNode response = yahoo.quoteSummary(yahooSymbol, List.of(
                     "financialData",
                     "defaultKeyStatistics",
@@ -238,6 +365,14 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
                     "YAHOO_QUERY"
                 ));
             } catch (RuntimeException failure) {
+                if (failure instanceof IllegalArgumentException
+                    && failure.getMessage() != null
+                    && failure.getMessage().contains("Yahoo fundamentals require")
+                    || failure.getMessage() != null
+                        && failure.getMessage().contains("HTTP 404")) {
+                    unavailableKeys.add(instrument.instrumentKey());
+                    continue;
+                }
                 throw new MarketDataPartialFetchException(
                     instrument.instrumentKey(),
                     records,
@@ -249,15 +384,63 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
                 pause(Duration.ofMillis(ThreadLocalRandom.current().nextLong(2_500, 4_501)));
             }
         }
+        if (!unavailableKeys.isEmpty()) {
+            throw new YahooMappingUnavailableException(
+                unavailableKeys,
+                "MISSING_AUTHORITATIVE_TICKER",
+                records
+            );
+        }
         return List.copyOf(records);
     }
 
     private String yahooSymbol(MarketDataInstrument instrument) {
-        String ticker = instrument.ticker().trim().toUpperCase(java.util.Locale.ROOT);
+        if (instrument == null
+            || instrument.ticker() == null
+            || instrument.ticker().isBlank()) {
+            throw new IllegalArgumentException("Yahoo fundamentals require a nonblank instrument ticker.");
+        }
+        String ticker = authoritativeTicker(instrument);
+        if (ticker.matches("[A-Z]{2}[A-Z0-9]{9}[0-9]")) {
+            throw new IllegalArgumentException(
+                "Yahoo fundamentals require an authoritative ticker, not an ISIN."
+            );
+        }
         if (ticker.endsWith(".NS") || ticker.endsWith(".BO")) {
             return ticker;
         }
         return ticker + ("XBOM".equalsIgnoreCase(instrument.mic()) ? ".BO" : ".NS");
+    }
+
+    private String authoritativeTicker(MarketDataInstrument instrument) {
+        String ticker = instrument.ticker();
+        if (ticker != null && !ticker.isBlank()) {
+            String candidate = ticker.trim().toUpperCase(java.util.Locale.ROOT);
+            if (!isIsin(candidate)) {
+                return candidate;
+            }
+        }
+        try {
+            JsonNode payload = objectMapper.readTree(
+                instrument.sourcePayloadJson() == null ? "{}" : instrument.sourcePayloadJson()
+            );
+            for (String field : List.of("trading_symbol", "tradingSymbol", "symbol", "ticker")) {
+                JsonNode value = payload.path(field);
+                if (value.isTextual() && !value.asText().isBlank()) {
+                    String candidate = value.asText().trim().toUpperCase(java.util.Locale.ROOT);
+                    if (!isIsin(candidate)) {
+                        return candidate;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // Metadata with invalid JSON cannot provide an authoritative ticker.
+        }
+        return ticker == null ? "" : ticker.trim().toUpperCase(java.util.Locale.ROOT);
+    }
+
+    private boolean isIsin(String value) {
+        return value != null && value.matches("[A-Z]{2}[A-Z0-9]{9}[0-9]");
     }
 
     private List<MarketDataPipelineRecord> fetchResearchEnrichment(
@@ -278,9 +461,28 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
         }
         List<MarketDataPipelineRecord> records = new ArrayList<>(instruments.size());
         for (MarketDataInstrument instrument : instruments) {
+            Instant fetchedAt = Instant.now();
+            FnoEligibility eligibility = fnoEligibility(instrument, fetchedAt);
+            if (eligibility == FnoEligibility.INELIGIBLE) {
+                ObjectNode options = objectMapper.createObjectNode();
+                options.put("is_fno_eligible", false);
+                options.put("status", "NOT_FNO");
+                records.add(new MarketDataPipelineRecord(
+                    instrument.instrumentKey(),
+                    instrument.instrumentKey(),
+                    instrument.ticker(),
+                    instrument.exchange(),
+                    instrument.mic(),
+                    options,
+                    fetchedAt,
+                    fetchedAt.plus(FNO_ELIGIBILITY_TTL),
+                    FNO_MASTER_VERSION,
+                    "UPSTOX_OPTIONS"
+                ));
+                continue;
+            }
             try {
-                Instant fetchedAt = Instant.now();
-                ObjectNode options = fetchOptionContext(token, instrument);
+                ObjectNode options = fetchOptionContext(token, instrument, eligibility);
                 requireAvailableEnrichment(options, "Upstox options", instrument);
                 records.add(new MarketDataPipelineRecord(
                     instrument.instrumentKey(),
@@ -409,9 +611,11 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
 
     private ObjectNode fetchOptionContext(
         String token,
-        MarketDataInstrument instrument
+        MarketDataInstrument instrument,
+        FnoEligibility eligibility
     ) {
         ObjectNode unavailable = objectMapper.createObjectNode();
+        putEligibilityFlag(unavailable, eligibility);
         try {
             JsonNode contractsResponse = getUpstoxJson(
                 upstoxBaseUrl + "/v2/option/contract?instrument_key="
@@ -432,8 +636,9 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
             }
             expiries.sort(LocalDate::compareTo);
             if (expiries.isEmpty()) {
-                unavailable.put("is_fno_eligible", false);
-                unavailable.put("status", "NOT_FNO");
+                unavailable.put("status", "UNAVAILABLE");
+                unavailable.put("error",
+                    "Upstox returned no active option contracts for the instrument.");
                 return unavailable;
             }
             LocalDate nearestExpiry = expiries.get(0);
@@ -447,7 +652,6 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
             if (!chain.isArray()) {
                 throw new IllegalStateException("Upstox returned a malformed option chain.");
             }
-            unavailable.put("is_fno_eligible", true);
             unavailable.put("expiry", nearestExpiry.toString());
             ArrayNode availableExpiries = objectMapper.createArrayNode();
             expiries.stream().limit(3).forEach(value -> availableExpiries.add(value.toString()));
@@ -456,18 +660,53 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
             return unavailable;
         } catch (IllegalStateException failure) {
             String message = failure.getMessage() == null ? "" : failure.getMessage();
-            if (message.contains("HTTP 400") || message.contains("HTTP 404")) {
-                unavailable.put("is_fno_eligible", false);
-                unavailable.put("status", "NOT_FNO");
-            } else {
-                unavailable.putNull("is_fno_eligible");
-                unavailable.put("status", message.contains("HTTP 429") ? "RATE_LIMITED" : "UNAVAILABLE");
-                unavailable.put("error", message);
-                if (message.contains("HTTP 429")) {
-                    unavailable.put("retry_after_seconds", 30);
-                }
+            unavailable.put("status", "UNAVAILABLE");
+            unavailable.put("error", message);
+            if (message.contains("HTTP 429")) {
+                unavailable.put("retry_after_seconds", 30);
             }
             return unavailable;
+        }
+    }
+
+    private void putEligibilityFlag(ObjectNode payload, FnoEligibility eligibility) {
+        switch (eligibility) {
+            case ELIGIBLE -> payload.put("is_fno_eligible", true);
+            case INELIGIBLE -> payload.put("is_fno_eligible", false);
+            case UNKNOWN -> payload.putNull("is_fno_eligible");
+        }
+    }
+
+    private FnoEligibility fnoEligibility(
+        MarketDataInstrument instrument,
+        Instant now
+    ) {
+        if (!"SUCCEEDED".equals(instrument.instrumentCatalogStatus())
+            || !FNO_MASTER_VERSION.equals(instrument.instrumentCatalogSourceVersion())
+            || instrument.instrumentCatalogLastSucceededAt() == null) {
+            return FnoEligibility.UNKNOWN;
+        }
+        Instant updatedAt = instrument.instrumentCatalogLastSucceededAt();
+        if (updatedAt.isAfter(now)
+            || Duration.between(updatedAt, now).compareTo(FNO_ELIGIBILITY_TTL) >= 0) {
+            return FnoEligibility.UNKNOWN;
+        }
+        String sourcePayloadJson = instrument.sourcePayloadJson();
+        if (sourcePayloadJson == null || sourcePayloadJson.isBlank()) {
+            return FnoEligibility.UNKNOWN;
+        }
+        try {
+            JsonNode sourcePayload = objectMapper.readTree(sourcePayloadJson);
+            if (!FNO_MASTER_VERSION.equals(text(sourcePayload, "is_fno_source"))) {
+                return FnoEligibility.UNKNOWN;
+            }
+            JsonNode value = sourcePayload.path("is_fno");
+            if (!value.isBoolean()) {
+                return FnoEligibility.UNKNOWN;
+            }
+            return value.asBoolean() ? FnoEligibility.ELIGIBLE : FnoEligibility.INELIGIBLE;
+        } catch (IOException invalidPayload) {
+            return FnoEligibility.UNKNOWN;
         }
     }
 
@@ -478,9 +717,11 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
     ) {
         String status = text(payload, "status");
         if ("UNAVAILABLE".equals(status) || "RATE_LIMITED".equals(status)) {
+            String details = text(payload, "error");
             throw new IllegalStateException(
                 provider + " enrichment was " + status + " for "
                     + instrument.instrumentKey() + "."
+                    + (details == null || details.isBlank() ? "" : " " + details)
             );
         }
     }
@@ -746,7 +987,7 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
     private List<MarketDataPipelineRecord> fetchInstrumentCatalog() {
         JsonNode response;
         try {
-            response = getJson(UPSTOX_MASTER_URL, Map.of(
+            response = getJson(instrumentMasterUrl, Map.of(
                 "Accept", "application/gzip, application/json"
             ), true);
         } catch (IllegalStateException failure) {
@@ -755,6 +996,11 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
         if (!response.isArray()) {
             throw new IllegalStateException("Upstox instrument master is not a JSON array.");
         }
+        FnoEligibilityIndex fnoIndex = FnoEligibilityIndex.from(
+            response,
+            LocalDate.now(IST)
+        );
+        Instant observedAt = Instant.now();
         Map<String, MarketDataPipelineRecord> recordsByKey = new LinkedHashMap<>();
         Set<String> bseIsins = new HashSet<>();
         for (JsonNode item : response) {
@@ -774,40 +1020,58 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
             }
             recordsByKey.put(
                 key,
-                instrumentRecord(item, key, symbol, segment, "UPSTOX")
+                instrumentRecord(
+                    item,
+                    key,
+                    symbol,
+                    segment,
+                    "UPSTOX",
+                    fnoIndex.classify(item),
+                    observedAt,
+                    FNO_MASTER_VERSION
+                )
             );
         }
         List<MarketDataPipelineRecord> records = new ArrayList<>(recordsByKey.values());
+        String catalogVersion = FNO_MASTER_VERSION;
         try {
-            addBseOnlyListings(records, bseIsins);
+            addBseOnlyListings(records, bseIsins, fnoIndex, observedAt);
         } catch (IllegalStateException failure) {
             if (records.isEmpty()) {
                 throw failure;
             }
+            catalogVersion = FNO_MASTER_INCOMPLETE_VERSION;
         }
         if (records.isEmpty()) {
             throw new IllegalStateException(
                 "Upstox instrument master contains no NSE/BSE equity instruments."
             );
         }
-        return List.copyOf(records);
+        String publishedCatalogVersion = catalogVersion;
+        return records.stream()
+            .map(record -> withSourceVersion(record, publishedCatalogVersion))
+            .toList();
     }
 
     private List<MarketDataPipelineRecord> bseOnlyCatalog() {
         List<MarketDataPipelineRecord> records = new ArrayList<>();
-        addBseOnlyListings(records, Set.of());
+        addBseOnlyListings(records, Set.of(), null, Instant.now());
         if (records.isEmpty()) {
             throw new IllegalStateException("BSE listing feed contains no active equities.");
         }
-        return List.copyOf(records);
+        return records.stream()
+            .map(record -> withSourceVersion(record, FNO_MASTER_UNAVAILABLE_VERSION))
+            .toList();
     }
 
     private void addBseOnlyListings(
         List<MarketDataPipelineRecord> records,
-        Set<String> knownBseIsins
+        Set<String> knownBseIsins,
+        FnoEligibilityIndex fnoIndex,
+        Instant observedAt
     ) {
         JsonNode response = getJson(
-            BSE_MASTER_URL + "?segment=Equity&status=Active",
+            bseMasterUrl + "?segment=Equity&status=Active",
             Map.of(
                 "Accept", "application/json,*/*",
                 "User-Agent", "Mozilla/5.0 InvestIQ/1.0",
@@ -846,8 +1110,20 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
             normalized.put("instrument_type", "EQ");
             normalized.put("exchange_token", code);
             normalized.set("bse_source", item.deepCopy());
+            FnoEligibility eligibility = fnoIndex == null
+                ? FnoEligibility.UNKNOWN
+                : fnoIndex.classify(normalized);
             records.add(instrumentRecord(
-                normalized, key, symbol, "BSE_EQ", "BSE_LISTING"
+                normalized,
+                key,
+                symbol,
+                "BSE_EQ",
+                "BSE_LISTING",
+                eligibility,
+                observedAt,
+                fnoIndex == null
+                    ? FNO_MASTER_UNAVAILABLE_VERSION
+                    : FNO_MASTER_VERSION
             ));
         }
     }
@@ -857,12 +1133,25 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
         String key,
         String ticker,
         String segment,
-        String identitySource
+        String identitySource,
+        FnoEligibility fnoEligibility,
+        Instant observedAt,
+        String sourceVersion
     ) {
         ObjectNode storedPayload = payload.isObject()
             ? (ObjectNode) payload.deepCopy()
             : objectMapper.createObjectNode();
         storedPayload.put("investiq_identity_source", identitySource);
+        if (fnoEligibility == FnoEligibility.UNKNOWN) {
+            storedPayload.remove("is_fno");
+            storedPayload.put("is_fno_source", "UNKNOWN");
+        } else {
+            storedPayload.put(
+                "is_fno",
+                fnoEligibility == FnoEligibility.ELIGIBLE
+            );
+            storedPayload.put("is_fno_source", FNO_MASTER_VERSION);
+        }
         return new MarketDataPipelineRecord(
             key,
             key,
@@ -870,9 +1159,27 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
             segment.equals("BSE_EQ") ? "BSE" : "NSE",
             segment.equals("BSE_EQ") ? "XBOM" : "XNSE",
             storedPayload,
-            Instant.now(),
+            observedAt,
             null,
-            null
+            sourceVersion
+        );
+    }
+
+    private MarketDataPipelineRecord withSourceVersion(
+        MarketDataPipelineRecord record,
+        String sourceVersion
+    ) {
+        return new MarketDataPipelineRecord(
+            record.key(),
+            record.instrumentKey(),
+            record.ticker(),
+            record.exchange(),
+            record.mic(),
+            record.payload(),
+            record.observedAt(),
+            record.expiresAt(),
+            sourceVersion,
+            record.sourceOverride()
         );
     }
 
@@ -884,37 +1191,70 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
             return List.of();
         }
         List<MarketDataPipelineRecord> records = new ArrayList<>();
-        for (int start = 0; start < instruments.size(); start += 500) {
+        List<String> unavailableMappings = new ArrayList<>();
+        for (int start = 0; start < instruments.size(); start += QUOTE_BATCH_SIZE) {
             List<MarketDataInstrument> batch = instruments.subList(
                 start,
-                Math.min(start + 500, instruments.size())
+                Math.min(start + QUOTE_BATCH_SIZE, instruments.size())
             );
-            String keys = batch.stream()
-                .map(MarketDataInstrument::instrumentKey)
-                .reduce((left, right) -> left + "," + right)
-                .orElse("");
-            JsonNode response = getJson(
-                upstoxBaseUrl + "/v2/market-quote/quotes?instrument_key="
-                    + encode(keys),
-                Map.of("Authorization", "Bearer " + token, "Accept", "application/json"),
-                false
-            );
+            Map<String, MarketDataInstrument> providerToInvestiq = new LinkedHashMap<>();
+            for (MarketDataInstrument instrument : batch) {
+                try {
+                    providerToInvestiq.put(
+                        upstoxHistoryInstrumentKey(instrument),
+                        instrument
+                    );
+                } catch (ProviderMappingUnavailableException ignored) {
+                    unavailableMappings.add(instrument.instrumentKey());
+                }
+            }
+            if (providerToInvestiq.isEmpty()) {
+                continue;
+            }
+            String keys = String.join(",", providerToInvestiq.keySet());
+            JsonNode response;
+            try {
+                response = getJson(
+                    upstoxBaseUrl + "/v2/market-quote/quotes?instrument_key="
+                        + encode(keys),
+                    Map.of("Authorization", "Bearer " + token, "Accept", "application/json"),
+                    false
+                );
+            } catch (IllegalStateException failure) {
+                throw new IllegalStateException(
+                    failure.getMessage()
+                        + "; quote_batch_size=" + providerToInvestiq.size()
+                        + "; provider_keys="
+                        + providerToInvestiq.keySet().stream()
+                            .map(this::sanitizeDiagnosticValue)
+                            .collect(java.util.stream.Collectors.joining(","))
+                );
+            }
             JsonNode data = response.path("data");
             if (!data.isObject()) {
                 throw new IllegalStateException("Upstox returned a malformed quote response.");
             }
-            for (JsonNode quote : data) {
-                String key = canonicalInstrumentKey(text(quote, "instrument_token"));
-                if (key == null) {
+            java.util.Iterator<String> quoteNames = data.fieldNames();
+            while (quoteNames.hasNext()) {
+                String quoteName = quoteNames.next();
+                JsonNode quote = data.path(quoteName);
+                String providerKey = canonicalInstrumentKey(first(
+                    text(quote, "instrument_token"),
+                    text(quote, "instrument_key")
+                ));
+                if (providerKey == null) {
+                    providerKey = canonicalInstrumentKey(quoteName);
+                }
+                if (providerKey == null) {
                     continue;
                 }
-                MarketDataInstrument instrument = findInstrument(batch, key);
+                MarketDataInstrument instrument = providerToInvestiq.get(providerKey);
                 if (instrument == null) {
                     continue;
                 }
                 records.add(new MarketDataPipelineRecord(
-                    key,
-                    key,
+                    instrument.instrumentKey(),
+                    instrument.instrumentKey(),
                     instrument.ticker(),
                     instrument.exchange(),
                     instrument.mic(),
@@ -924,6 +1264,12 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
                     null
                 ));
             }
+        }
+        if (!unavailableMappings.isEmpty()) {
+            throw new ProviderMappingUnavailableException(
+                unavailableMappings,
+                records
+            );
         }
         return List.copyOf(records);
     }
@@ -952,14 +1298,35 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
         }
         List<MarketDataPipelineRecord> records = new ArrayList<>();
         for (MarketDataInstrument instrument : instruments) {
+            String providerInstrumentKey = upstoxHistoryInstrumentKey(instrument);
             String url = upstoxBaseUrl + "/v2/historical-candle/"
-                + encode(instrument.instrumentKey()) + "/day/"
+                + encode(providerInstrumentKey) + "/day/"
                 + toDate + "/" + fromDate;
-            JsonNode response = getJson(
-                url,
-                Map.of("Authorization", "Bearer " + token, "Accept", "application/json"),
-                false
-            );
+            JsonNode response;
+            try {
+                response = getJson(
+                    url,
+                    Map.of("Authorization", "Bearer " + token, "Accept", "application/json"),
+                    false
+                );
+            } catch (IllegalStateException failure) {
+                throw new IllegalStateException(
+                    failure.getMessage()
+                        + "; instrument_key=" + sanitizeDiagnosticValue(providerInstrumentKey)
+                        + "; from=" + fromDate + "; to=" + toDate
+                );
+            }
+            JsonNode data = response.path("data");
+            JsonNode candleNode = data.path("candles");
+            if (data.isObject()
+                && candleNode.isArray()
+                && candleNode.isEmpty()
+                && ("success".equalsIgnoreCase(response.path("status").asText()))) {
+                throw new NoHistoryAvailableException(
+                    instrument.instrumentKey(),
+                    records
+                );
+            }
             JsonNode candles = normalizeCandles(response.path("data").path("candles"));
             if (candles.isEmpty()) {
                 throw new IllegalStateException(
@@ -979,6 +1346,37 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
             ));
         }
         return List.copyOf(records);
+    }
+
+    private String upstoxHistoryInstrumentKey(MarketDataInstrument instrument) {
+        if (instrument == null) {
+            throw new IllegalArgumentException("A history instrument is required.");
+        }
+        try {
+            JsonNode providerIds = objectMapper.readTree(
+                instrument.providerIdsJson() == null ? "{}" : instrument.providerIdsJson()
+            );
+            JsonNode providerKey = providerIds.path("upstox_instrument_key");
+            if (providerKey.isTextual() && canonicalInstrumentKey(providerKey.asText()) != null) {
+                return canonicalInstrumentKey(providerKey.asText());
+            }
+        } catch (Exception ignored) {
+        }
+        String canonical = canonicalInstrumentKey(instrument.instrumentKey());
+        if (canonical != null
+            && instrument.instrumentKey() != null
+            && !instrument.instrumentKey().contains("LEGACY_GGHP")) {
+            return canonical;
+        }
+        throw new ProviderMappingUnavailableException(instrument.instrumentKey());
+    }
+
+    private String sanitizeDiagnosticValue(String value) {
+        if (value == null) {
+            return "unknown";
+        }
+        String sanitized = value.replaceAll("[^A-Za-z0-9_|.-]", "");
+        return sanitized.length() > 64 ? sanitized.substring(0, 64) : sanitized;
     }
 
     private ArrayNode normalizeCandles(JsonNode candles) {
@@ -1110,6 +1508,7 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
                     HttpResponse.BodyHandlers.ofByteArray()
                 );
                 int status = response.statusCode();
+                byte[] body = response.body();
                 if (status == 429 || status >= 500) {
                     Duration delay = retryDelay(response, attempt);
                     if (attempt == 2) {
@@ -1124,11 +1523,12 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
                     continue;
                 }
                 if (status < 200 || status >= 300) {
+                    String providerDiagnostic = providerErrorDiagnostic(body);
                     throw new IllegalStateException(
-                        "Market-data provider rejected the request (HTTP " + status + ")."
+                        "Market-data provider rejected the request (HTTP " + status
+                            + providerDiagnostic + ")."
                     );
                 }
-                byte[] body = response.body();
                 if (gzipAllowed && body.length >= 2
                     && body[0] == (byte) 0x1f && body[1] == (byte) 0x8b) {
                     try (GZIPInputStream input = new GZIPInputStream(new ByteArrayInputStream(body))) {
@@ -1170,6 +1570,75 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
         return Duration.ofMillis(500L << attempt);
     }
 
+    private String providerErrorDiagnostic(byte[] body) {
+        if (body == null || body.length == 0) {
+            return "";
+        }
+        try {
+            JsonNode root = objectMapper.readTree(body);
+            JsonNode codeNode = firstTextNode(
+                root.path("error").path("code"),
+                root.path("error_code"),
+                root.path("errorCode"),
+                root.path("errors").path(0).path("code")
+            );
+            JsonNode messageNode = firstTextNode(
+                root.path("error").path("message"),
+                root.path("message"),
+                root.path("errors").path(0).path("message")
+            );
+            String code = sanitizeProviderCode(codeNode == null ? "" : codeNode.asText());
+            String message = sanitizeProviderDiagnostic(messageNode == null ? "" : messageNode.asText(), 160);
+            if (code.isEmpty() && message.isEmpty()) {
+                return "";
+            }
+            if (!code.isEmpty() && !message.isEmpty()) {
+                return "; provider code: " + code + "; message: " + message;
+            }
+            return code.isEmpty()
+                ? "; message: " + message
+                : "; provider code: " + code;
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private JsonNode firstTextNode(JsonNode... nodes) {
+        for (JsonNode node : nodes) {
+            if (node != null && node.isTextual() && !node.asText().isBlank()) {
+                return node;
+            }
+        }
+        return null;
+    }
+
+    private String sanitizeProviderDiagnostic(String value, int maxLength) {
+        if (value == null) {
+            return "";
+        }
+        String sanitized = value
+            .replaceAll("(?i)bearer\\s+[A-Za-z0-9._~-]+", "[redacted]")
+            .replaceAll("(?i)(access[_-]?token|authorization|cookie|set-cookie)\\s*[=:]\\s*[^;\\s,]+", "[redacted]")
+            .replaceAll("[\\r\\n\\t]", " ")
+            .replaceAll("\\s+", " ")
+            .trim();
+        if (sanitized.isEmpty()) {
+            return "";
+        }
+        if (sanitized.length() > maxLength) {
+            sanitized = sanitized.substring(0, maxLength).trim();
+        }
+        return sanitized;
+    }
+
+    private String sanitizeProviderCode(String value) {
+        if (value == null) {
+            return "";
+        }
+        String trimmed = value.trim();
+        return trimmed.matches("[A-Za-z0-9._-]{1,64}") ? trimmed : "";
+    }
+
     private void pause(Duration delay) {
         try {
             Thread.sleep(delay.toMillis());
@@ -1188,12 +1657,87 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
         return accessToken;
     }
 
-    private String canonicalInstrumentKey(String value) {
+    private static String canonicalInstrumentKey(String value) {
         if (value == null || value.isBlank()) {
             return null;
         }
         String normalized = value.trim().toUpperCase(java.util.Locale.ROOT).replace(':', '|');
         return normalized.matches("(NSE_EQ|BSE_EQ)\\|.+") ? normalized : null;
+    }
+
+    private static String upperText(JsonNode payload, String field) {
+        JsonNode value = payload.path(field);
+        if (value.isMissingNode() || value.isNull()) {
+            return null;
+        }
+        String normalized = value.asText().trim().toUpperCase(java.util.Locale.ROOT);
+        return normalized.isEmpty() ? null : normalized;
+    }
+
+    private static String firstNonBlank(String... values) {
+        for (String value : values) {
+            if (value != null && !value.isBlank()) {
+                return value;
+            }
+        }
+        return null;
+    }
+
+    private static String normalizeUnderlyingSymbol(String value) {
+        String normalized = firstNonBlank(value);
+        if (normalized == null) {
+            return null;
+        }
+        int separator = normalized.lastIndexOf('|');
+        if (separator >= 0) {
+            normalized = normalized.substring(separator + 1);
+        }
+        if (normalized.endsWith(".NS") || normalized.endsWith(".BO")) {
+            normalized = normalized.substring(0, normalized.length() - 3);
+        }
+        return normalized.isBlank() ? null : normalized;
+    }
+
+    private static LocalDate fnoExpiryDate(JsonNode value) {
+        if (value == null || value.isMissingNode() || value.isNull()
+            || value.asText().isBlank() || "0".equals(value.asText())) {
+            return null;
+        }
+        if (value.isNumber()) {
+            try {
+                java.math.BigDecimal epoch = value.decimalValue();
+                long timestamp = epoch.longValue();
+                Instant instant = epoch.abs().compareTo(
+                    java.math.BigDecimal.valueOf(100_000_000_000L)
+                ) >= 0
+                    ? Instant.ofEpochMilli(timestamp)
+                    : Instant.ofEpochSecond(timestamp);
+                return instant.atZone(IST).toLocalDate();
+            } catch (ArithmeticException | java.time.DateTimeException invalidEpoch) {
+                return null;
+            }
+        }
+        String text = value.asText().trim();
+        try {
+            return LocalDate.parse(text);
+        } catch (DateTimeParseException ignored) {
+            try {
+                return OffsetDateTime.parse(text).atZoneSameInstant(IST).toLocalDate();
+            } catch (DateTimeParseException ignoredOffset) {
+                try {
+                    return Instant.parse(text).atZone(IST).toLocalDate();
+                } catch (DateTimeParseException ignoredInstant) {
+                    try {
+                        return LocalDateTime.parse(text)
+                            .atZone(ZoneOffset.UTC)
+                            .withZoneSameInstant(IST)
+                            .toLocalDate();
+                    } catch (DateTimeParseException ignoredLocalDateTime) {
+                        return null;
+                    }
+                }
+            }
+        }
     }
 
     private LocalDate tradingDate(String value) {

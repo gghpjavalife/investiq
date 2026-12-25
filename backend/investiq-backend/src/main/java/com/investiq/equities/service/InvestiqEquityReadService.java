@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.investiq.equities.dto.EquityScannerDetailsResponse;
 import com.investiq.equities.dto.EquitySummaryPageResponse;
@@ -243,9 +244,16 @@ public class InvestiqEquityReadService {
             total,
             page,
             size,
-            loaded.status(),
+            publicationStatsStale(publication) ? "STALE" : loaded.status(),
             List.copyOf(rows)
         );
+    }
+
+    private boolean publicationStatsStale(ValidatedPublication publication) {
+        JsonNode stats = publication.stats();
+        JsonNode staleSources = stats == null ? null : stats.path("stale_sources");
+        return staleSources != null && staleSources.isArray()
+            && staleSources.size() > 0;
     }
 
     private EquitySummaryPageResponse legacySummaries(
@@ -855,21 +863,51 @@ public class InvestiqEquityReadService {
             throw integrityFailure("The active publication has no verified source versions.");
         }
         Instant freshestRequiredSource = null;
+        ArrayNode sourceVersionMismatches = objectMapper.createArrayNode();
+        ObjectNode sourceVersionMismatchDetails = objectMapper.createObjectNode();
         freshestRequiredSource = verifySource(
-            row, sourceVersions, "catalog", Duration.ofHours(12), freshestRequiredSource
+            row, sourceVersions, "catalog", Duration.ofHours(12), freshestRequiredSource,
+            sourceVersionMismatches, sourceVersionMismatchDetails
         );
         freshestRequiredSource = verifySource(
-            row, sourceVersions, "history", Duration.ofHours(24), freshestRequiredSource
+            row, sourceVersions, "history", Duration.ofHours(24), freshestRequiredSource,
+            sourceVersionMismatches, sourceVersionMismatchDetails
         );
         freshestRequiredSource = verifySource(
-            row, sourceVersions, "quotes", Duration.ofHours(1), freshestRequiredSource
+            row, sourceVersions, "quotes", Duration.ofHours(1), freshestRequiredSource,
+            sourceVersionMismatches, sourceVersionMismatchDetails
         );
         freshestRequiredSource = verifySource(
-            row, sourceVersions, "fundamentals", Duration.ofDays(7), freshestRequiredSource
+            row, sourceVersions, "fundamentals", Duration.ofDays(7), freshestRequiredSource,
+            sourceVersionMismatches, sourceVersionMismatchDetails
         );
         freshestRequiredSource = verifySource(
-            row, sourceVersions, "macro", Duration.ofDays(5), freshestRequiredSource
+            row, sourceVersions, "macro", Duration.ofDays(5), freshestRequiredSource,
+            sourceVersionMismatches, sourceVersionMismatchDetails
         );
+        ArrayNode staleSources = objectMapper.createArrayNode();
+        if (row.path("catalog_stale").asBoolean(false)) {
+            staleSources.add("catalog");
+        }
+        if (row.path("quotes_stale").asBoolean(false)) {
+            staleSources.add("quotes");
+        }
+        ObjectNode mutableStats = stats.isObject()
+            ? (ObjectNode) stats.deepCopy()
+            : objectMapper.createObjectNode();
+        if (staleSources.isEmpty()) {
+            mutableStats.remove("stale_sources");
+        } else {
+            mutableStats.set("stale_sources", staleSources);
+        }
+        if (sourceVersionMismatches.isEmpty()) {
+            mutableStats.remove("source_version_mismatches");
+            mutableStats.remove("source_version_mismatch_details");
+        } else {
+            mutableStats.set("source_version_mismatches", sourceVersionMismatches);
+            mutableStats.set("source_version_mismatch_details", sourceVersionMismatchDetails);
+        }
+        ((ObjectNode) row).put("stats_json", mutableStats.toString());
         ((ObjectNode) row).put("freshness_at", freshestRequiredSource.toString());
     }
 
@@ -956,11 +994,125 @@ public class InvestiqEquityReadService {
         JsonNode sourceVersions,
         String source,
         Duration maxAge,
-        Instant oldest
+        Instant oldest,
+        ArrayNode sourceVersionMismatches,
+        ObjectNode sourceVersionMismatchDetails
     ) {
         String expectedVersion = text(sourceVersions, source);
         String storedVersion = text(publication, source + "_source_version");
         String lastSucceededAt = text(publication, source + "_last_succeeded_at");
+        if ("catalog".equals(source)) {
+            if (blank(expectedVersion)
+                || blank(storedVersion)
+                || blank(lastSucceededAt)
+                || !expectedVersion.equals(lastSucceededAt)) {
+                throw integrityFailure(
+                    "The active equity publication has missing or changed catalog data."
+                );
+            }
+            try {
+                Instant completed = Instant.parse(lastSucceededAt);
+                Duration age = Duration.between(completed, clock.instant());
+                if (age.isNegative()) {
+                    throw integrityFailure(
+                        "The active equity publication has an invalid catalog timestamp."
+                    );
+                }
+                if (age.compareTo(maxAge) > 0) {
+                    ((ObjectNode) publication).put("catalog_stale", true);
+                }
+                return oldest == null || completed.isBefore(oldest) ? completed : oldest;
+            } catch (RuntimeException exception) {
+                if (exception instanceof EquityReadPathException failure) {
+                    throw failure;
+                }
+                throw integrityFailure(
+                    "The active equity publication has an invalid catalog timestamp.",
+                    exception
+                );
+            }
+        }
+        if ("macro".equals(source) && "legacy-migrated".equals(expectedVersion)) {
+            String publishedAt = text(publication, "published_at");
+            try {
+                Instant completed = Instant.parse(publishedAt);
+                Duration age = Duration.between(completed, clock.instant());
+                if (age.isNegative() || age.compareTo(maxAge) > 0) {
+                    throw integrityFailure(
+                        "The active equity publication has stale macro data."
+                    );
+                }
+                return oldest == null || completed.isBefore(oldest) ? completed : oldest;
+            } catch (RuntimeException exception) {
+                if (exception instanceof EquityReadPathException failure) {
+                    throw failure;
+                }
+                throw integrityFailure(
+                    "The active equity publication has an invalid macro timestamp.",
+                    exception
+                );
+            }
+        }
+        if ("quotes".equals(source)) {
+            if (blank(expectedVersion) || blank(storedVersion) || blank(lastSucceededAt)) {
+                throw integrityFailure(
+                    "The active equity publication has missing " + source + " source metadata."
+                );
+            }
+            try {
+                Instant capturedVersion = Instant.parse(expectedVersion);
+                Instant currentVersion = Instant.parse(storedVersion);
+                Instant lastSuccess = Instant.parse(lastSucceededAt);
+                Instant now = clock.instant();
+                Instant publicationTime = Instant.parse(text(publication, "published_at"));
+                if (capturedVersion.isAfter(publicationTime)
+                    || currentVersion.isAfter(now)
+                    || lastSuccess.isAfter(now)) {
+                    throw integrityFailure(
+                        "The active equity publication has an invalid " + source + " timestamp."
+                    );
+                }
+                if (currentVersion.isBefore(capturedVersion)) {
+                    throw integrityFailure(
+                        "The active equity publication has a newer " + source
+                            + " version than the current checkpoint."
+                    );
+                }
+                if (!currentVersion.equals(capturedVersion)) {
+                    sourceVersionMismatches.add(source);
+                    ObjectNode mismatch = objectMapper.createObjectNode()
+                        .put("published_version", expectedVersion)
+                        .put("current_version", storedVersion)
+                        .put("last_succeeded_at", lastSucceededAt);
+                    String checkpointStatus = text(publication, "quotes_status");
+                    if (!blank(checkpointStatus)) {
+                        mismatch.put("checkpoint_status", checkpointStatus);
+                    }
+                    sourceVersionMismatchDetails.set(source, mismatch);
+                    ((ObjectNode) publication).put("quotes_stale", true);
+                }
+                Duration age = Duration.between(capturedVersion, now);
+                if (age.isNegative()) {
+                    throw integrityFailure(
+                        "The active equity publication has an invalid " + source + " timestamp."
+                    );
+                }
+                if (age.compareTo(maxAge) > 0) {
+                    ((ObjectNode) publication).put("quotes_stale", true);
+                }
+                return oldest == null || capturedVersion.isBefore(oldest)
+                    ? capturedVersion
+                    : oldest;
+            } catch (RuntimeException exception) {
+                if (exception instanceof EquityReadPathException failure) {
+                    throw failure;
+                }
+                throw integrityFailure(
+                    "The active equity publication has an invalid " + source + " timestamp.",
+                    exception
+                );
+            }
+        }
         if (blank(expectedVersion)
             || !expectedVersion.equals(storedVersion)
             || blank(lastSucceededAt)) {
@@ -971,8 +1123,7 @@ public class InvestiqEquityReadService {
         try {
             Instant completed = Instant.parse(lastSucceededAt);
             Duration age = Duration.between(completed, clock.instant());
-            if (age.isNegative() || age.compareTo(maxAge) > 0
-                || !expectedVersion.equals(completed.toString())) {
+            if (age.isNegative() || age.compareTo(maxAge) > 0) {
                 throw integrityFailure(
                     "The active equity publication has stale " + source + " data."
                 );

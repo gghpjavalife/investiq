@@ -19,6 +19,9 @@ public interface JobExecutionRepository {
         return true;
     }
 
+    default void recoverExpiredRunningExecutions(Instant now) {
+    }
+
     void save(JobExecution execution);
 
     void release(String jobKey, String executionId);

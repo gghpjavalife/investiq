@@ -21,10 +21,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -87,7 +89,7 @@ public class EquitySummaryPublicationService {
         Clock clock,
         @Value("${investiq.market-data.publication.universe-key:NSE_BSE_EQUITIES}")
         String universeKey,
-        @Value("${investiq.market-data.publication.max-universe-size:2500}") int maxUniverseSize,
+        @Value("${investiq.market-data.publication.max-universe-size:10000}") int maxUniverseSize,
         JobExecutionRepository leaseRepository,
         @Value("${investiq.scheduling.execution-store:memory}") String executionStore,
         MarketDataCache cache,
@@ -232,6 +234,7 @@ public class EquitySummaryPublicationService {
             List.of(historyVersion, quoteVersion)
         ));
         List<Candidate> candidates = new ArrayList<>();
+        Set<String> instrumentKeys = new HashSet<>();
         String cursor = "";
         while (true) {
             List<JsonNode> page = publicationStore.loadInputsAfter(
@@ -243,12 +246,23 @@ public class EquitySummaryPublicationService {
                 break;
             }
             for (JsonNode input : page) {
-                candidates.add(candidate(input, marketRegime, technicalVersion));
-                if (candidates.size() > maxUniverseSize) {
+                String instrumentKey = text(input, "instrument_key");
+                if (instrumentKey == null || instrumentKey.isBlank()) {
+                    throw new IllegalStateException(
+                        "Equity publication input is missing an instrument key."
+                    );
+                }
+                if (!instrumentKeys.add(instrumentKey)) {
+                    throw new IllegalStateException(
+                        "Equity publication input contains a duplicate instrument key."
+                    );
+                }
+                if (candidates.size() >= maxUniverseSize) {
                     throw new IllegalStateException(
                         "Equity publication exceeded its configured bounded universe size."
                     );
                 }
+                candidates.add(candidate(input, marketRegime, technicalVersion));
             }
             cursor = page.get(page.size() - 1).path("instrument_key").asText("");
         }

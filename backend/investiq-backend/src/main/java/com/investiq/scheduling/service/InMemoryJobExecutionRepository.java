@@ -59,6 +59,26 @@ public class InMemoryJobExecutionRepository implements JobExecutionRepository {
         activeOwners.remove(jobKey, executionId);
     }
 
+    @Override
+    public void recoverExpiredRunningExecutions(Instant now) {
+        for (JobExecution execution : executionsByKey.values()) {
+            if (execution.state() == com.investiq.scheduling.model.JobExecutionState.RUNNING
+                && !activeOwners.containsKey(execution.jobKey())) {
+                save(new JobExecution(
+                    execution.executionId(),
+                    execution.jobKey(),
+                    execution.idempotencyKey(),
+                    com.investiq.scheduling.model.JobExecutionState.FAILED,
+                    execution.attempt(),
+                    execution.maxAttempts(),
+                    execution.startedAt(),
+                    now,
+                    "INTERRUPTED_NO_ACTIVE_LEASE"
+                ));
+            }
+        }
+    }
+
     private String index(String jobKey, String idempotencyKey) {
         return jobKey + ":" + idempotencyKey;
     }

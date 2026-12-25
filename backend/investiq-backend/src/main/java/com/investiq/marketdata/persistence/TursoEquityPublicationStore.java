@@ -368,7 +368,10 @@ public class TursoEquityPublicationStore implements EquityPublicationStore {
     }
 
     private String checkpointProjection(String alias, String source, String dataset) {
-        return "(SELECT source_version FROM investiq_source_sync_state "
+        return "(SELECT status FROM investiq_source_sync_state "
+            + "WHERE source = '" + source + "' AND dataset = '" + dataset
+            + "' LIMIT 1) AS " + alias + "_status, "
+            + "(SELECT source_version FROM investiq_source_sync_state "
             + "WHERE source = '" + source + "' AND dataset = '" + dataset
             + "' LIMIT 1) AS " + alias + "_source_version, "
             + "(SELECT last_succeeded_at FROM investiq_source_sync_state "
@@ -1023,6 +1026,39 @@ public class TursoEquityPublicationStore implements EquityPublicationStore {
         return rows;
     }
 
+    @Override
+    public JsonNode loadPriorityEnrichmentCandidates(
+        String universeKey,
+        String publicationId,
+        int limit
+    ) {
+        if (limit < 1 || limit > 10_000) {
+            throw new IllegalArgumentException(
+                "Priority enrichment candidate limit is outside supported bounds."
+            );
+        }
+        JsonNode rows = turso.executeScheduledJobStatement(
+            "SELECT s.instrument_key, s.ticker, s.exchange, s.is_fno, "
+                + "s.last_price_decimal, s.volume_decimal, s.adx_14 "
+                + "FROM investiq_equity_summary s "
+                + "JOIN investiq_equity_publications p "
+                + "ON p.universe_key = s.universe_key "
+                + "AND p.publication_id = s.publication_id AND p.status = 'READY' "
+                + "JOIN investiq_equity_publication_pointer a "
+                + "ON a.universe_key = s.universe_key "
+                + "AND a.publication_id = s.publication_id "
+                + "WHERE s.universe_key = ? AND s.publication_id = ? "
+                + "ORDER BY s.instrument_key LIMIT ?",
+            List.of(universeKey, publicationId, limit)
+        );
+        if (rows == null || !rows.isArray()) {
+            throw new IllegalStateException(
+                "Turso returned invalid priority enrichment candidates."
+            );
+        }
+        return rows;
+    }
+
     private JsonNode firstRow(JsonNode rows) {
         return rows != null && rows.isArray() && !rows.isEmpty() ? rows.get(0) : null;
     }
@@ -1115,7 +1151,94 @@ public class TursoEquityPublicationStore implements EquityPublicationStore {
         if (ready == null || !ready.isArray() || ready.size() != 1) {
             throw new IllegalStateException("Staged equity publication is not ready.");
         }
+        String previousPublicationId = pointerPublicationId(universeKey);
         pointToPublication(universeKey, publicationId, leaseKey, leaseOwner);
+        try {
+            activatePublicationFlags(universeKey, publicationId);
+        } catch (RuntimeException activationFailure) {
+            try {
+                if (previousPublicationId != null) {
+                    restorePublicationFlags(universeKey, previousPublicationId);
+                    pointToPublication(
+                        universeKey, previousPublicationId, leaseKey, leaseOwner
+                    );
+                } else {
+                    restorePublicationFlags(universeKey, null);
+                    clearPointer(universeKey, leaseKey, leaseOwner);
+                }
+            } catch (RuntimeException ignored) {
+                throw new IllegalStateException(
+                    "Publication activation failed and the previous active state "
+                        + "could not be restored.",
+                    activationFailure
+                );
+            }
+            throw activationFailure;
+        }
+    }
+
+    private String pointerPublicationId(String universeKey) {
+        JsonNode rows = turso.executeScheduledJobStatement(
+            "SELECT publication_id FROM investiq_equity_publication_pointer "
+                + "WHERE universe_key = ? LIMIT 1",
+            List.of(universeKey)
+        );
+        return rows != null && rows.isArray() && !rows.isEmpty()
+            ? text(rows.get(0), "publication_id")
+            : null;
+    }
+
+    private void activatePublicationFlags(
+        String universeKey,
+        String publicationId
+    ) {
+        JsonNode rows = turso.executeScheduledJobStatement(
+            "UPDATE investiq_equity_publications "
+                + "SET is_active = CASE WHEN publication_id = ? THEN 1 ELSE 0 END "
+                + "WHERE universe_key = ? "
+                + "AND (publication_id = ? OR is_active = 1) "
+                + "RETURNING publication_id",
+            List.of(publicationId, universeKey, publicationId)
+        );
+        if (rows == null || !rows.isArray() || rows.isEmpty()) {
+            throw new IllegalStateException(
+                "The active equity publication flags were not updated."
+            );
+        }
+    }
+
+    private void restorePublicationFlags(
+        String universeKey,
+        String previousPublicationId
+    ) {
+        turso.executeScheduledJobStatement(
+            "UPDATE investiq_equity_publications "
+                + "SET is_active = CASE WHEN ? IS NOT NULL "
+                + "AND publication_id = ? THEN 1 ELSE 0 END "
+                + "WHERE universe_key = ?",
+            List.of(previousPublicationId, previousPublicationId, universeKey)
+        );
+    }
+
+    private void clearPointer(
+        String universeKey,
+        String leaseKey,
+        String leaseOwner
+    ) {
+        String now = DATABASE_TIMESTAMP.format(Instant.now());
+        JsonNode rows = turso.executeScheduledJobStatement(
+            "DELETE FROM investiq_equity_publication_pointer "
+                + "WHERE universe_key = ? "
+                + "AND EXISTS (SELECT 1 FROM investiq_job_leases "
+                + "WHERE lease_key = ? AND owner = ? AND expires_at > ?) "
+                + "RETURNING universe_key",
+            List.of(universeKey, leaseKey, leaseOwner, now)
+        );
+        if (rows == null || !rows.isArray() || rows.size() != 1) {
+            throw new IllegalStateException(
+                "The failed activation pointer could not be cleared."
+            );
+        }
     }
 
     @Override
@@ -1127,6 +1250,7 @@ public class TursoEquityPublicationStore implements EquityPublicationStore {
     ) {
         requireLeaseIdentity(leaseKey, leaseOwner);
         pointToPublication(universeKey, publicationId, leaseKey, leaseOwner);
+        activatePublicationFlags(universeKey, publicationId);
     }
 
     private void pointToPublication(

@@ -76,4 +76,27 @@ class TursoJobExecutionRepositoryTests {
         assertThat(args.getValue()).contains(2, 3);
         assertThat(args.getValue()).doesNotContain("secret", "token");
     }
+
+    @Test
+    void expiredRunningExecutionsAreRecoveredWithoutDeletingHistory() {
+        HttpTursoResearchRepository turso = mock(HttpTursoResearchRepository.class);
+        when(turso.executeScheduledJobStatement(anyString(), anyList()))
+            .thenReturn(mapper.createArrayNode());
+        TursoJobExecutionRepository repository = new TursoJobExecutionRepository(turso);
+
+        repository.recoverExpiredRunningExecutions(
+            Instant.parse("2026-12-25T10:00:00Z")
+        );
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Object>> args = ArgumentCaptor.forClass(List.class);
+        verify(turso).executeScheduledJobStatement(sql.capture(), args.capture());
+        assertThat(sql.getValue())
+            .contains("WHERE status = 'RUNNING'")
+            .contains("NOT EXISTS")
+            .contains("l.owner = investiq_job_executions.execution_id")
+            .contains("INTERRUPTED_LEASE_EXPIRED");
+        assertThat(sql.getValue()).doesNotContain("DELETE");
+    }
 }

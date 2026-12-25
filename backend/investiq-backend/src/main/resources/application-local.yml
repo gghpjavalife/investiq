@@ -1,6 +1,16 @@
 server:
   address: 127.0.0.1
 
+spring:
+  flyway:
+    enabled: false
+  sql:
+    init:
+      mode: never
+  jpa:
+    hibernate:
+      ddl-auto: none
+
 investiq:
   equities:
     read-source: investiq
@@ -10,10 +20,14 @@ investiq:
   migration:
     enabled: false
   scheduling:
-    enabled: false
+    enabled: ${INVESTIQ_SCHEDULING_ENABLED:true}
+    execution-store: turso
+    manual:
+      enabled: ${INVESTIQ_PIPELINE_MANUAL_ENABLED:false}
+      operator-token: ${INVESTIQ_PIPELINE_OPERATOR_TOKEN:}
   research:
     turso:
-      read-only: true
+      read-only: false
   security:
     mode: local
     oidc-enabled: false
@@ -22,7 +36,7 @@ investiq:
       - http://127.0.0.1:4200
   brokers:
     read-only:
-      enabled: false
+      enabled: true
     vault:
       enabled: true
       database-path: ${INVESTIQ_BROKER_VAULT_DATABASE_PATH:${user.home}/.investiq/broker-vault.sqlite3}

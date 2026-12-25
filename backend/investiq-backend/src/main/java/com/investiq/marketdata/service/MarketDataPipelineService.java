@@ -3,6 +3,9 @@ package com.investiq.marketdata.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.investiq.scheduling.service.DurableJobLease;
+import com.investiq.scheduling.service.InMemoryJobExecutionRepository;
+import com.investiq.scheduling.service.JobExecutionRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -14,6 +17,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.UUID;
+import java.util.function.Supplier;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -23,20 +29,35 @@ public class MarketDataPipelineService {
     private static final int HISTORY_LOOKBACK_DAYS = 380;
     private static final int HISTORY_OVERLAP_DAYS = 3;
     private static final int MINIMUM_HISTORY_BARS = 260;
+    private static final String PRIORITY_CHECKPOINT_SOURCE = "INVESTIQ_PRIORITY_STAGE3";
+    private static final String SHARED_ENRICHMENT_LEASE = "investiq-stage3-enrichment";
+    private static final int PRIORITY_ENRICHMENT_WRITE_BATCH_SIZE = 25;
+    private static final Duration CHECKPOINT_RESUME_MAX_AGE = Duration.ofHours(24);
+
+    public record PriorityStage3RefreshResult(
+        int selected,
+        int due,
+        int refreshed,
+        int failures,
+        boolean publicationPending
+    ) { }
 
     private final MarketDataPipelineSource source;
     private final MarketDataPipelineStore store;
     private final MarketHoursService marketHours;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    private final JobExecutionRepository executionRepository;
     private final int instrumentBatchSize;
 
+    @Autowired
     public MarketDataPipelineService(
         MarketDataPipelineSource source,
         MarketDataPipelineStore store,
         MarketHoursService marketHours,
         ObjectMapper objectMapper,
         Clock clock,
+        JobExecutionRepository executionRepository,
         @Value("${investiq.market-data.instrument-batch-size:500}") int instrumentBatchSize
     ) {
         if (instrumentBatchSize < 1 || instrumentBatchSize > 500) {
@@ -49,10 +70,47 @@ public class MarketDataPipelineService {
         this.marketHours = marketHours;
         this.objectMapper = objectMapper;
         this.clock = clock;
+        this.executionRepository = executionRepository;
         this.instrumentBatchSize = instrumentBatchSize;
     }
 
+    public MarketDataPipelineService(
+        MarketDataPipelineSource source,
+        MarketDataPipelineStore store,
+        MarketHoursService marketHours,
+        ObjectMapper objectMapper,
+        Clock clock,
+        int instrumentBatchSize
+    ) {
+        this(
+            source,
+            store,
+            marketHours,
+            objectMapper,
+            clock,
+            new InMemoryJobExecutionRepository(),
+            instrumentBatchSize
+        );
+    }
+
     public int execute(String jobKey) {
+        return execute(jobKey, false);
+    }
+
+    public int executeScheduled(String jobKey) {
+        return execute(jobKey, "market-quotes-sync".equals(jobKey));
+    }
+
+    private int execute(String jobKey, boolean forceRefresh) {
+        if (datasetForJob(jobKey) == MarketDataPipelineDataset.RESEARCH_ENRICHMENT) {
+            return withSharedEnrichmentLease(
+                () -> executeWithoutEnrichmentLease(jobKey, forceRefresh)
+            );
+        }
+        return executeWithoutEnrichmentLease(jobKey, forceRefresh);
+    }
+
+    private int executeWithoutEnrichmentLease(String jobKey, boolean forceRefresh) {
         MarketDataPipelineDataset dataset = datasetForJob(jobKey);
         Set<String> checkpointSources = sourcesForJob(jobKey, dataset);
         if (checkpointSources.isEmpty()
@@ -63,10 +121,11 @@ public class MarketDataPipelineService {
                 "No configured provider adapter supports " + dataset.name() + "."
             );
         }
-        if (isFresh(dataset, checkpointSources)) {
+        if (!forceRefresh && isFresh(dataset, checkpointSources)) {
             return 0;
         }
         String sourceName = source.sourceName(dataset);
+        String checkpointSourceVersion = null;
         try {
             int changed = switch (dataset) {
                 case INSTRUMENT_CATALOG, MACRO_CONTEXT -> {
@@ -81,12 +140,19 @@ public class MarketDataPipelineService {
                             "Provider returned an empty " + dataset.name() + " dataset."
                         );
                     }
+                    if (dataset == MarketDataPipelineDataset.INSTRUMENT_CATALOG) {
+                        checkpointSourceVersion = catalogSourceVersion(records);
+                    }
                     yield upsertRecords(dataset, sourceName, records);
                 }
                 case EQUITY_HISTORY -> syncHistory(sourceName, dataset);
                 case EQUITY_QUOTES, EQUITY_FUNDAMENTALS, RESEARCH_ENRICHMENT ->
                     syncInstrumentDataset(dataset, checkpointSources);
             };
+            if (dataset == MarketDataPipelineDataset.INSTRUMENT_CATALOG) {
+                store.clearYahooMappingUnavailableMarkers();
+                store.clearInsufficientHistoryMarkers();
+            }
             for (String checkpointSource : checkpointSources) {
                 ObjectNode completed = completedCheckpoint();
                 String completedAt = completed.path("completed_at").asText();
@@ -95,7 +161,9 @@ public class MarketDataPipelineService {
                     dataset,
                     "SUCCEEDED",
                     completed,
-                    completedAt,
+                    checkpointSourceVersion == null
+                        ? completedAt
+                        : checkpointSourceVersion,
                     null
                 );
             }
@@ -108,6 +176,7 @@ public class MarketDataPipelineService {
                         ? ((ObjectNode) prior).deepCopy()
                         : checkpoint(true, "");
                     failedCheckpoint.put("running", true);
+                    failedCheckpoint.put("checkpoint_updated_at", clock.instant().toString());
                     store.saveCheckpoint(
                         checkpointSource,
                         dataset,
@@ -124,6 +193,14 @@ public class MarketDataPipelineService {
         }
     }
 
+    private String catalogSourceVersion(List<MarketDataPipelineRecord> records) {
+        Set<String> versions = records.stream()
+            .map(MarketDataPipelineRecord::sourceVersion)
+            .filter(version -> version != null && !version.isBlank())
+            .collect(java.util.stream.Collectors.toSet());
+        return versions.size() == 1 ? versions.iterator().next() : null;
+    }
+
     public boolean supports(String jobKey) {
         try {
             MarketDataPipelineDataset dataset = datasetForJob(jobKey);
@@ -134,6 +211,289 @@ public class MarketDataPipelineService {
                 );
         } catch (IllegalArgumentException exception) {
             return false;
+        }
+    }
+
+    public PriorityStage3RefreshResult refreshPriorityEnrichment(
+        List<String> selectedInstrumentKeys,
+        String publicationId,
+        String idempotencyKey
+    ) {
+        if (publicationId == null || publicationId.isBlank()
+            || idempotencyKey == null || idempotencyKey.isBlank()) {
+            throw new IllegalArgumentException(
+                "Priority enrichment requires publication and idempotency identifiers."
+            );
+        }
+        List<String> keys = selectedInstrumentKeys == null
+            ? List.of()
+            : List.copyOf(selectedInstrumentKeys);
+        if (keys.stream().anyMatch(key -> key == null || key.isBlank())
+            || new java.util.HashSet<>(keys).size() != keys.size()) {
+            throw new IllegalArgumentException(
+                "Priority enrichment instrument keys must be non-empty and unique."
+            );
+        }
+        return withSharedEnrichmentLease(
+            () -> refreshPriorityEnrichmentUnderLease(keys, publicationId, idempotencyKey)
+        );
+    }
+
+    public void completePriorityPublication(String idempotencyKey) {
+        JsonNode saved = store.loadCheckpoint(
+            PRIORITY_CHECKPOINT_SOURCE,
+            MarketDataPipelineDataset.RESEARCH_ENRICHMENT
+        );
+        if (saved == null || !saved.path("publication_pending").asBoolean()) {
+            return;
+        }
+        ObjectNode completed = saved.isObject()
+            ? ((ObjectNode) saved).deepCopy()
+            : objectMapper.createObjectNode();
+        completed.put("publication_pending", false);
+        completed.put("running", false);
+        completed.put("idempotency_key", idempotencyKey);
+        completed.put("completed_at", clock.instant().toString());
+        String status = completed.path("failures").asInt() == 0 ? "SUCCEEDED" : "FAILED";
+        store.saveCheckpoint(
+            PRIORITY_CHECKPOINT_SOURCE,
+            MarketDataPipelineDataset.RESEARCH_ENRICHMENT,
+            status,
+            completed,
+            status.equals("SUCCEEDED") ? "PRIORITY_STAGE3_V1" : null,
+            null
+        );
+    }
+
+    private PriorityStage3RefreshResult refreshPriorityEnrichmentUnderLease(
+        List<String> keys,
+        String publicationId,
+        String idempotencyKey
+    ) {
+        MarketDataPipelineDataset dataset = MarketDataPipelineDataset.RESEARCH_ENRICHMENT;
+        JsonNode prior = store.loadCheckpoint(PRIORITY_CHECKPOINT_SOURCE, dataset);
+        boolean publicationPending = prior != null
+            && prior.path("publication_pending").asBoolean();
+        int due = 0;
+        int refreshed = 0;
+        int failures = 0;
+        ObjectNode checkpoint = priorityCheckpoint(
+            publicationId, idempotencyKey, keys.size(), due, refreshed, failures,
+            publicationPending, true
+        );
+        store.saveCheckpoint(
+            PRIORITY_CHECKPOINT_SOURCE, dataset, "RUNNING", checkpoint, null, null
+        );
+        try {
+            List<MarketDataInstrument> instruments = store.loadInstrumentsByKeys(keys);
+            Set<String> loadedKeys = instruments.stream()
+                .map(MarketDataInstrument::instrumentKey)
+                .collect(java.util.stream.Collectors.toSet());
+            if (!loadedKeys.equals(new java.util.HashSet<>(keys))) {
+                throw new IllegalStateException(
+                    "The active publication references instruments missing from the catalog."
+                );
+            }
+
+            List<String> sources = List.of("UPSTOX_OPTIONS", "YAHOO_QUERY");
+            for (String enrichmentSource : sources) {
+                if (!source.supports(dataset, enrichmentSource)) {
+                    throw new IllegalStateException(
+                        "No configured adapter supports priority enrichment source "
+                            + enrichmentSource + "."
+                    );
+                }
+                Set<String> freshKeys = store.loadFreshEnrichmentKeys(
+                    enrichmentSource, keys, clock.instant()
+                );
+                List<MarketDataInstrument> pending = instruments.stream()
+                    .filter(instrument -> !freshKeys.contains(instrument.instrumentKey()))
+                    .toList();
+                due += pending.size();
+                List<MarketDataPipelineRecord> pendingWrites = new ArrayList<>();
+                for (MarketDataInstrument instrument : pending) {
+                    List<MarketDataPipelineRecord> records;
+                    RuntimeException providerFailure = null;
+                    try {
+                        records = source.fetchSource(
+                            dataset, enrichmentSource, List.of(instrument), null, null
+                        );
+                    } catch (MarketDataPartialFetchException partialFailure) {
+                        records = partialFailure.completedRecords();
+                        providerFailure = partialFailure;
+                    } catch (RuntimeException failure) {
+                        records = List.of();
+                        providerFailure = failure;
+                    }
+                    validatePartialBatch(
+                        dataset, List.of(instrument), records, enrichmentSource
+                    );
+                    if (!records.isEmpty()) {
+                        pendingWrites.addAll(records);
+                    } else if (providerFailure == null) {
+                        providerFailure = new IllegalStateException(
+                            "Provider returned no enrichment for "
+                                + instrument.instrumentKey() + "."
+                        );
+                    }
+                    if (providerFailure != null) {
+                        failures++;
+                    }
+                    checkpoint = priorityCheckpoint(
+                        publicationId, idempotencyKey, keys.size(), due, refreshed,
+                        failures, publicationPending, true
+                    );
+                    checkpoint.put("last_source", enrichmentSource);
+                    checkpoint.put("last_instrument_key", instrument.instrumentKey());
+                    store.saveCheckpoint(
+                        PRIORITY_CHECKPOINT_SOURCE,
+                        dataset,
+                        "RUNNING",
+                        checkpoint,
+                        null,
+                        null
+                    );
+                    if (pendingWrites.size() >= PRIORITY_ENRICHMENT_WRITE_BATCH_SIZE) {
+                        publicationPending = true;
+                        checkpoint = priorityCheckpoint(
+                            publicationId, idempotencyKey, keys.size(), due, refreshed,
+                            failures, publicationPending, true
+                        );
+                        store.saveCheckpoint(
+                            PRIORITY_CHECKPOINT_SOURCE,
+                            dataset,
+                            "RUNNING",
+                            checkpoint,
+                            null,
+                            null
+                        );
+                        int changed = store.upsert(dataset, enrichmentSource, pendingWrites);
+                        refreshed += changed;
+                        pendingWrites.clear();
+                        checkpoint = priorityCheckpoint(
+                            publicationId, idempotencyKey, keys.size(), due, refreshed,
+                            failures, publicationPending, true
+                        );
+                        store.saveCheckpoint(
+                            PRIORITY_CHECKPOINT_SOURCE,
+                            dataset,
+                            "RUNNING",
+                            checkpoint,
+                            null,
+                            null
+                        );
+                    }
+                }
+                if (!pendingWrites.isEmpty()) {
+                    publicationPending = true;
+                    checkpoint = priorityCheckpoint(
+                        publicationId, idempotencyKey, keys.size(), due, refreshed,
+                        failures, publicationPending, true
+                    );
+                    store.saveCheckpoint(
+                        PRIORITY_CHECKPOINT_SOURCE,
+                        dataset,
+                        "RUNNING",
+                        checkpoint,
+                        null,
+                        null
+                    );
+                    int changed = store.upsert(dataset, enrichmentSource, pendingWrites);
+                    refreshed += changed;
+                    checkpoint = priorityCheckpoint(
+                        publicationId, idempotencyKey, keys.size(), due, refreshed,
+                        failures, publicationPending, true
+                    );
+                    store.saveCheckpoint(
+                        PRIORITY_CHECKPOINT_SOURCE,
+                        dataset,
+                        "RUNNING",
+                        checkpoint,
+                        null,
+                        null
+                    );
+                }
+            }
+            checkpoint = priorityCheckpoint(
+                publicationId, idempotencyKey, keys.size(), due, refreshed,
+                failures, publicationPending, false
+            );
+            checkpoint.put("completed_at", clock.instant().toString());
+            store.saveCheckpoint(
+                PRIORITY_CHECKPOINT_SOURCE,
+                dataset,
+                failures == 0 ? "SUCCEEDED" : "FAILED",
+                checkpoint,
+                failures == 0 ? "PRIORITY_STAGE3_V1" : null,
+                null
+            );
+            return new PriorityStage3RefreshResult(
+                keys.size(), due, refreshed, failures, publicationPending
+            );
+        } catch (RuntimeException failure) {
+            checkpoint = priorityCheckpoint(
+                publicationId, idempotencyKey, keys.size(), due, refreshed,
+                Math.max(failures, 1), publicationPending, false
+            );
+            checkpoint.put("completed_at", clock.instant().toString());
+            try {
+                store.saveCheckpoint(
+                    PRIORITY_CHECKPOINT_SOURCE,
+                    dataset,
+                    "FAILED",
+                    checkpoint,
+                    null,
+                    null
+                );
+            } catch (RuntimeException checkpointFailure) {
+                failure.addSuppressed(checkpointFailure);
+            }
+            throw failure;
+        }
+    }
+
+    private ObjectNode priorityCheckpoint(
+        String publicationId,
+        String idempotencyKey,
+        int selected,
+        int due,
+        int refreshed,
+        int failures,
+        boolean publicationPending,
+        boolean running
+    ) {
+        ObjectNode value = objectMapper.createObjectNode();
+        value.put("active_publication_id", publicationId);
+        value.put("idempotency_key", idempotencyKey);
+        value.put("selected", selected);
+        value.put("due", due);
+        value.put("refreshed", refreshed);
+        value.put("failures", failures);
+        value.put("publication_pending", publicationPending);
+        value.put("running", running);
+        return value;
+    }
+
+    private <T> T withSharedEnrichmentLease(Supplier<T> operation) {
+        String owner = UUID.randomUUID().toString();
+        DurableJobLease lease = DurableJobLease.tryAcquire(
+            executionRepository,
+            clock,
+            SHARED_ENRICHMENT_LEASE,
+            owner,
+            Duration.ofHours(1),
+            Duration.ofMinutes(5),
+            Thread.currentThread()
+        ).orElseThrow(() -> new RetryableMarketDataException(
+            "Another full-universe or priority Stage 3 run is active.",
+            null,
+            Duration.ofSeconds(30)
+        ));
+        try (lease) {
+            lease.assertOwned();
+            T result = operation.get();
+            lease.assertOwned();
+            return result;
         }
     }
 
@@ -215,6 +575,7 @@ public class MarketDataPipelineService {
 
             List<MarketDataPipelineRecord> records = List.of();
             MarketDataPartialFetchException partialFailure = null;
+            List<String> unavailableMappings = List.of();
             try {
                 records = dataset == MarketDataPipelineDataset.RESEARCH_ENRICHMENT
                     ? source.fetchSource(dataset, sourceName, pending, null, null)
@@ -222,6 +583,12 @@ public class MarketDataPipelineService {
             } catch (MarketDataPartialFetchException failure) {
                 records = failure.completedRecords();
                 partialFailure = failure;
+            } catch (YahooMappingUnavailableException failure) {
+                records = failure.completedRecords();
+                unavailableMappings = failure.instrumentKeys();
+            } catch (ProviderMappingUnavailableException failure) {
+                records = failure.completedRecords();
+                unavailableMappings = failure.instrumentKeys();
             }
             validatePartialBatch(dataset, pending, records, sourceName);
             if (!records.isEmpty()) {
@@ -230,6 +597,18 @@ public class MarketDataPipelineService {
                     .map(MarketDataPipelineRecord::instrumentKey)
                     .forEach(completedKeys::add);
             }
+            for (String instrumentKey : unavailableMappings) {
+                if (dataset == MarketDataPipelineDataset.EQUITY_QUOTES) {
+                    store.markProviderMappingUnavailable(instrumentKey);
+                } else {
+                    store.markYahooMappingUnavailable(
+                        instrumentKey,
+                        "MISSING_AUTHORITATIVE_TICKER",
+                        null
+                    );
+                }
+                completedKeys.add(instrumentKey);
+            }
             Set<String> pendingKeys = pending.stream()
                 .map(MarketDataInstrument::instrumentKey)
                 .collect(java.util.stream.Collectors.toSet());
@@ -237,6 +616,7 @@ public class MarketDataPipelineService {
                 .map(MarketDataPipelineRecord::instrumentKey)
                 .collect(java.util.stream.Collectors.toSet());
             pendingKeys.removeAll(completedInResponse);
+            pendingKeys.removeAll(unavailableMappings);
             if (partialFailure != null
                 && !pendingKeys.contains(partialFailure.failedInstrumentKey())) {
                 throw new IllegalStateException(
@@ -341,16 +721,31 @@ public class MarketDataPipelineService {
             String processedCursor = cursor;
             try {
                 for (MarketDataInstrument instrument : instruments) {
+                    if (hasUnavailableHistoryMarker(instrument)) {
+                        processedCursor = instrument.instrumentKey();
+                        continue;
+                    }
                     JsonNode priorCandles = previous.get(instrument.instrumentKey());
                     LocalDate fromDate = priorCandles == null || priorCandles.isEmpty()
                         ? toDate.minusDays(HISTORY_LOOKBACK_DAYS)
                         : latestDate(priorCandles).minusDays(HISTORY_OVERLAP_DAYS);
-                    List<MarketDataPipelineRecord> fetched = source.fetch(
-                        dataset,
-                        List.of(instrument),
-                        fromDate,
-                        toDate
-                    );
+                    List<MarketDataPipelineRecord> fetched;
+                    try {
+                        fetched = source.fetch(
+                            dataset,
+                            List.of(instrument),
+                            fromDate,
+                            toDate
+                        );
+                    } catch (NoHistoryAvailableException noHistory) {
+                        store.markNoHistoryAvailable(noHistory.instrumentKey(), 0);
+                        processedCursor = instrument.instrumentKey();
+                        continue;
+                    } catch (ProviderMappingUnavailableException mappingFailure) {
+                        store.markProviderMappingUnavailable(mappingFailure.instrumentKey());
+                        processedCursor = instrument.instrumentKey();
+                        continue;
+                    }
                     if (fetched.size() != 1
                         || !instrument.instrumentKey().equals(fetched.get(0).instrumentKey())) {
                         throw new IllegalStateException(
@@ -361,10 +756,10 @@ public class MarketDataPipelineService {
                     MarketDataPipelineRecord update = fetched.get(0);
                     JsonNode mergedCandles = mergeCandles(priorCandles, update.payload());
                     if (mergedCandles.size() < MINIMUM_HISTORY_BARS) {
-                        throw new IllegalStateException(
-                            "History for " + instrument.instrumentKey() + " has only "
-                                + mergedCandles.size() + " valid bars; at least "
-                                + MINIMUM_HISTORY_BARS + " are required."
+                        store.markHistoryInsufficient(
+                            instrument.instrumentKey(),
+                            mergedCandles.size(),
+                            MINIMUM_HISTORY_BARS
                         );
                     }
                     merged.add(new MarketDataPipelineRecord(
@@ -404,6 +799,20 @@ public class MarketDataPipelineService {
                 null,
                 null
             );
+        }
+    }
+
+    private boolean hasUnavailableHistoryMarker(MarketDataInstrument instrument) {
+        try {
+            JsonNode payload = objectMapper.readTree(
+                instrument.sourcePayloadJson() == null ? "{}" : instrument.sourcePayloadJson()
+            );
+            String status = payload.path("history_status").path("status").asText();
+            return "INSUFFICIENT_HISTORY".equals(status)
+                || "NO_HISTORY_AVAILABLE".equals(status)
+                || "PROVIDER_MAPPING_UNAVAILABLE".equals(status);
+        } catch (Exception ignored) {
+            return false;
         }
     }
 
@@ -480,7 +889,7 @@ public class MarketDataPipelineService {
         MarketDataPipelineDataset dataset
     ) {
         JsonNode saved = store.loadCheckpoint(sourceName, dataset);
-        if (saved == null || !saved.path("running").asBoolean()) {
+        if (!isResumableCheckpoint(saved)) {
             return "";
         }
         return saved.path("cursor").asText("");
@@ -491,8 +900,7 @@ public class MarketDataPipelineService {
         MarketDataPipelineDataset dataset
     ) {
         JsonNode saved = store.loadCheckpoint(sourceName, dataset);
-        if (saved == null || !saved.path("running").asBoolean()
-            || !saved.path("completed_keys").isArray()) {
+        if (!isResumableCheckpoint(saved) || !saved.path("completed_keys").isArray()) {
             return new java.util.LinkedHashSet<>();
         }
         Set<String> keys = new java.util.LinkedHashSet<>();
@@ -504,10 +912,26 @@ public class MarketDataPipelineService {
         return keys;
     }
 
+    private boolean isResumableCheckpoint(JsonNode saved) {
+        if (saved == null || !saved.path("running").asBoolean()) {
+            return false;
+        }
+        try {
+            Instant updatedAt = Instant.parse(
+                saved.path("checkpoint_updated_at").asText()
+            );
+            Duration age = Duration.between(updatedAt, clock.instant());
+            return !age.isNegative() && age.compareTo(CHECKPOINT_RESUME_MAX_AGE) < 0;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
     private ObjectNode checkpoint(boolean running, String cursor) {
         ObjectNode value = objectMapper.createObjectNode();
         value.put("running", running);
         value.put("cursor", cursor == null ? "" : cursor);
+        value.put("checkpoint_updated_at", clock.instant().toString());
         return value;
     }
 

@@ -2,7 +2,10 @@ package com.investiq.scheduling.config;
 
 import com.investiq.marketdata.service.MarketDataPipelineService;
 import com.investiq.marketdata.service.EquitySummaryPublicationService;
+import com.investiq.marketdata.service.PriorityStage3EnrichmentService;
 import com.investiq.marketdata.service.RetryableMarketDataException;
+import com.investiq.scheduling.model.JobExecution;
+import com.investiq.scheduling.model.JobExecutionState;
 import com.investiq.scheduling.model.JobStatusResponse;
 import com.investiq.scheduling.service.JobExecutionCoordinator;
 import com.investiq.scheduling.service.RetryableJobException;
@@ -38,27 +41,27 @@ public class MarketDataPipelineScheduler implements SchedulingConfigurer {
         "macro-context-sync",
         "upstox-options-enrichment-sync",
         "yahoo-research-enrichment-sync",
-        "technical-features",
-        "jev-decisions",
-        "equity-summary-publication",
-        "market-data-cache-sync",
-        "market-data-refresh"
+        "equity-priority-stage3-enrichment",
+        "equity-summary-publication"
     );
 
     private final JobExecutionCoordinator coordinator;
     private final MarketDataPipelineService pipeline;
     private final EquitySummaryPublicationService publication;
+    private final PriorityStage3EnrichmentService priorityStage3;
     private final Clock clock;
 
     public MarketDataPipelineScheduler(
         JobExecutionCoordinator coordinator,
         MarketDataPipelineService pipeline,
         EquitySummaryPublicationService publication,
+        PriorityStage3EnrichmentService priorityStage3,
         Clock clock
     ) {
         this.coordinator = coordinator;
         this.pipeline = pipeline;
         this.publication = publication;
+        this.priorityStage3 = priorityStage3;
         this.clock = clock;
     }
 
@@ -70,6 +73,7 @@ public class MarketDataPipelineScheduler implements SchedulingConfigurer {
                 continue;
             }
             boolean supported = job.jobKey().equals("equity-summary-publication")
+                || job.jobKey().equals("equity-priority-stage3-enrichment")
                 || pipeline.supports(job.jobKey());
             if (!supported) {
                 LOGGER.warn(
@@ -93,22 +97,48 @@ public class MarketDataPipelineScheduler implements SchedulingConfigurer {
 
     private void execute(JobStatusResponse job) {
         String idempotencyKey = idempotencyKey(job);
-        coordinator.execute(
+        JobExecution execution = coordinator.execute(
             job.jobKey(),
             idempotencyKey,
             () -> {
                 if (job.jobKey().equals("equity-summary-publication")) {
                     publication.publish();
+                } else if (job.jobKey().equals("equity-priority-stage3-enrichment")) {
+                    executePriorityStage3(idempotencyKey);
                 } else {
                     executePipeline(job.jobKey());
                 }
             }
         );
+        if (job.jobKey().equals("market-quotes-sync")
+            && execution.state() == JobExecutionState.SUCCEEDED) {
+            coordinator.execute(
+                "equity-summary-publication",
+                "quote-" + idempotencyKey,
+                publication::publish
+            );
+        }
+    }
+
+    private void executePriorityStage3(String idempotencyKey) {
+        try {
+            priorityStage3.run(idempotencyKey);
+        } catch (RuntimeException failure) {
+            RetryableMarketDataException retryable = retryableCause(failure);
+            if (retryable == null) {
+                throw failure;
+            }
+            throw new RetryableJobException(
+                "Another Stage 3 run is active; priority enrichment can be retried.",
+                failure,
+                retryable.retryAfter()
+            );
+        }
     }
 
     private void executePipeline(String jobKey) {
         try {
-            pipeline.execute(jobKey);
+            pipeline.executeScheduled(jobKey);
         } catch (RuntimeException failure) {
             RetryableMarketDataException retryable = retryableCause(failure);
             if (retryable == null) {
@@ -138,6 +168,10 @@ public class MarketDataPipelineScheduler implements SchedulingConfigurer {
         if (job.jobKey().equals("market-quotes-sync")) {
             long bucket = Math.floorDiv(now.getEpochSecond(), 180) * 180;
             return Long.toString(bucket);
+        }
+        if (job.jobKey().equals("equity-priority-stage3-enrichment")) {
+            long bucket = Math.floorDiv(now.getEpochSecond(), 900) * 900;
+            return "priority-" + bucket;
         }
         return DateTimeFormatter.ISO_LOCAL_DATE
             .withZone(ZoneId.of(job.timezone()))

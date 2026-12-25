@@ -8,10 +8,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.investiq.marketdata.persistence.EquityPublicationStore;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -58,6 +60,99 @@ class EquitySummaryPublicationServiceTests {
     }
 
     @Test
+    void publishesSyntheticUniversesAcrossTheFormerLimitAndFullUniverseSize()
+        throws Exception {
+        for (int expectedRows : List.of(2499, 2500, 2501, 2827)) {
+            FakePublicationStore publicationStore =
+                new FakePublicationStore(syntheticInputs(expectedRows));
+
+            int publishedRows = service(
+                publicationStore,
+                freshPipelineStore(),
+                10_000
+            ).publish();
+
+            assertThat(publishedRows).as("published count for %s inputs", expectedRows)
+                .isEqualTo(expectedRows);
+            assertThat(publicationStore.stagedTotalSymbols).isEqualTo(expectedRows);
+            assertThat(publicationStore.expectedRows).isEqualTo(expectedRows);
+            assertThat(publicationStore.writtenRows).hasSize(expectedRows);
+            assertThat(publicationStore.activatedPublication)
+                .isEqualTo(publicationStore.stagedPublication);
+        }
+    }
+
+    @Test
+    void rejectsDuplicateInstrumentKeysBeforeStaging() throws Exception {
+        JsonNode input = input();
+        FakePublicationStore publicationStore = new FakePublicationStore(
+            List.of(input, input.deepCopy())
+        );
+        publicationStore.activeHash = "prior-ready-snapshot";
+
+        assertThatThrownBy(() -> service(publicationStore, freshPipelineStore(), 10_000)
+            .publish())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("duplicate instrument key");
+
+        assertThat(publicationStore.stagedPublication).isNull();
+        assertThat(publicationStore.activeHash).isEqualTo("prior-ready-snapshot");
+    }
+
+    @Test
+    void missingPersistedRecordCannotReplaceThePreviousReadyPublication()
+        throws Exception {
+        FakePublicationStore publicationStore =
+            new FakePublicationStore(syntheticInputs(2));
+        publicationStore.activeHash = "prior-ready-snapshot";
+        publicationStore.omitLastRecordOnWrite = true;
+
+        assertThatThrownBy(() -> service(publicationStore, freshPipelineStore(), 10_000)
+            .publish())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("row-count validation");
+
+        assertThat(publicationStore.expectedRows).isEqualTo(2);
+        assertThat(publicationStore.writtenRows).hasSize(1);
+        assertThat(publicationStore.activeHash).isEqualTo("prior-ready-snapshot");
+        assertThat(publicationStore.activatedPublication).isNull();
+    }
+
+    @Test
+    void midBatchPersistenceFailureRetainsThePreviousReadyPublication()
+        throws Exception {
+        FakePublicationStore publicationStore =
+            new FakePublicationStore(syntheticInputs(40));
+        publicationStore.activeHash = "prior-ready-snapshot";
+        publicationStore.failDuringWrite = true;
+
+        assertThatThrownBy(() -> service(publicationStore, freshPipelineStore(), 10_000)
+            .publish())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("synthetic mid-batch persistence failure");
+
+        assertThat(publicationStore.writtenRows).isNotEmpty().hasSizeLessThan(40);
+        assertThat(publicationStore.activeHash).isEqualTo("prior-ready-snapshot");
+        assertThat(publicationStore.activatedPublication).isNull();
+    }
+
+    @Test
+    void rejectsMissingInstrumentKeyWithoutPublishing() throws Exception {
+        ObjectNode missingKey = (ObjectNode) input().deepCopy();
+        missingKey.remove("instrument_key");
+        FakePublicationStore publicationStore = new FakePublicationStore(missingKey);
+        publicationStore.activeHash = "prior-ready-snapshot";
+
+        assertThatThrownBy(() -> service(publicationStore, freshPipelineStore(), 10_000)
+            .publish())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("missing an instrument key");
+
+        assertThat(publicationStore.stagedPublication).isNull();
+        assertThat(publicationStore.activeHash).isEqualTo("prior-ready-snapshot");
+    }
+
+    @Test
     void staleUpstreamCheckpointBlocksPublicationBeforeReadingTheUniverse() throws Exception {
         FakePublicationStore publicationStore = new FakePublicationStore(input());
         FakePipelineStore stale = new FakePipelineStore(
@@ -69,6 +164,46 @@ class EquitySummaryPublicationServiceTests {
             .hasMessageContaining("catalog data is stale");
 
         assertThat(publicationStore.loadCalls).isZero();
+    }
+
+    @Test
+    void staleQuoteCheckpointBlocksIntradayPublication() throws Exception {
+        FakePublicationStore publicationStore = new FakePublicationStore(input());
+        FakePipelineStore staleQuotes = freshPipelineStore();
+        staleQuotes.staleDataset = MarketDataPipelineDataset.EQUITY_QUOTES;
+
+        assertThatThrownBy(() -> service(publicationStore, staleQuotes).publish())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("quotes data is stale");
+
+        assertThat(publicationStore.loadCalls).isZero();
+        assertThat(publicationStore.activatedPublication).isNull();
+    }
+
+    @Test
+    void staleHistoryOrFundamentalsBlockPublicationAndRetainTheActiveSnapshot()
+        throws Exception {
+        for (MarketDataPipelineDataset dataset : List.of(
+            MarketDataPipelineDataset.EQUITY_HISTORY,
+            MarketDataPipelineDataset.EQUITY_FUNDAMENTALS
+        )) {
+            FakePublicationStore publicationStore = new FakePublicationStore(input());
+            publicationStore.activeHash = "prior-ready-snapshot";
+            FakePipelineStore stalePipeline = freshPipelineStore();
+            stalePipeline.staleDataset = dataset;
+
+            assertThatThrownBy(() -> service(publicationStore, stalePipeline).publish())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining(
+                    dataset == MarketDataPipelineDataset.EQUITY_HISTORY
+                        ? "history data is stale"
+                        : "fundamentals data is stale"
+                );
+
+            assertThat(publicationStore.loadCalls).isZero();
+            assertThat(publicationStore.activeHash).isEqualTo("prior-ready-snapshot");
+            assertThat(publicationStore.activatedPublication).isNull();
+        }
     }
 
     @Test
@@ -88,6 +223,14 @@ class EquitySummaryPublicationServiceTests {
         FakePublicationStore publicationStore,
         MarketDataPipelineStore pipelineStore
     ) {
+        return service(publicationStore, pipelineStore, 100);
+    }
+
+    private EquitySummaryPublicationService service(
+        FakePublicationStore publicationStore,
+        MarketDataPipelineStore pipelineStore,
+        int maxUniverseSize
+    ) {
         return new EquitySummaryPublicationService(
             publicationStore,
             pipelineStore,
@@ -95,7 +238,7 @@ class EquitySummaryPublicationServiceTests {
             mapper,
             clock,
             "NSE_BSE_EQUITIES",
-            100
+            maxUniverseSize
         );
     }
 
@@ -126,6 +269,23 @@ class EquitySummaryPublicationServiceTests {
         return record;
     }
 
+    private List<JsonNode> syntheticInputs(int count) throws Exception {
+        JsonNode template = input();
+        List<JsonNode> inputs = new ArrayList<>(count);
+        for (int index = 0; index < count; index++) {
+            ObjectNode record = (ObjectNode) template.deepCopy();
+            record.put("instrument_key", String.format(
+                java.util.Locale.ROOT,
+                "XNSE|ISIN:INE%010d",
+                index + 1
+            ));
+            record.put("ticker", String.format(java.util.Locale.ROOT, "SYN%05d", index + 1));
+            record.put("history_json", "[]");
+            inputs.add(record);
+        }
+        return inputs;
+    }
+
     private String historyJson() throws Exception {
         var candles = mapper.createArrayNode();
         LocalDate first = LocalDate.parse("2025-10-01");
@@ -142,24 +302,47 @@ class EquitySummaryPublicationServiceTests {
     }
 
     private final class FakePublicationStore implements EquityPublicationStore {
-        private final JsonNode input;
+        private final List<JsonNode> inputs;
         private final List<JsonNode> writtenRows = new ArrayList<>();
         private String activeHash;
         private String stagedHash;
         private String stagedPublication;
         private String activatedPublication;
+        private int stagedTotalSymbols = -1;
+        private int expectedRows = -1;
         private int writeCalls;
         private int loadCalls;
         private boolean valid = true;
+        private boolean omitLastRecordOnWrite;
+        private boolean failDuringWrite;
 
         private FakePublicationStore(JsonNode input) {
-            this.input = input;
+            this(List.of(input));
+        }
+
+        private FakePublicationStore(List<JsonNode> inputs) {
+            List<JsonNode> copiedInputs = new ArrayList<>(inputs.size());
+            for (JsonNode input : inputs) {
+                copiedInputs.add(input.deepCopy());
+            }
+            copiedInputs.sort(Comparator.comparing(this::instrumentKey));
+            this.inputs = List.copyOf(copiedInputs);
         }
 
         @Override
         public List<JsonNode> loadInputsAfter(String cursor, int limit) {
             loadCalls++;
-            return cursor.isEmpty() ? List.of(input.deepCopy()) : List.of();
+            List<JsonNode> page = new ArrayList<>();
+            for (JsonNode input : inputs) {
+                if (!cursor.isEmpty() && instrumentKey(input).compareTo(cursor) <= 0) {
+                    continue;
+                }
+                page.add(input.deepCopy());
+                if (page.size() == limit) {
+                    break;
+                }
+            }
+            return List.copyOf(page);
         }
 
         @Override
@@ -184,17 +367,27 @@ class EquitySummaryPublicationServiceTests {
         ) {
             stagedPublication = publicationId;
             stagedHash = contentHash;
+            stagedTotalSymbols = totalSymbols;
         }
 
         @Override
         public void writeRows(String universeKey, String publicationId, List<JsonNode> rows) {
             writeCalls++;
             writtenRows.clear();
-            rows.forEach(row -> writtenRows.add(row.deepCopy()));
+            int rowsToPersist = failDuringWrite
+                ? rows.size() / 2
+                : omitLastRecordOnWrite ? Math.max(0, rows.size() - 1) : rows.size();
+            for (int index = 0; index < rowsToPersist; index++) {
+                writtenRows.add(rows.get(index).deepCopy());
+            }
+            if (failDuringWrite) {
+                throw new IllegalStateException("synthetic mid-batch persistence failure");
+            }
         }
 
         @Override
         public boolean validate(String universeKey, String publicationId, int expectedRows) {
+            this.expectedRows = expectedRows;
             return valid && writtenRows.size() == expectedRows;
         }
 
@@ -218,12 +411,17 @@ class EquitySummaryPublicationServiceTests {
         ) {
             activatedPublication = publicationId;
         }
+
+        private String instrumentKey(JsonNode row) {
+            return row.path("instrument_key").asText("");
+        }
     }
 
     private static final class FakePipelineStore implements MarketDataPipelineStore {
         private final Instant completedAt;
         private int checkpointReads;
         private boolean changeAfterInitialChecks;
+        private MarketDataPipelineDataset staleDataset;
 
         private FakePipelineStore(Instant completedAt) {
             this.completedAt = completedAt;
@@ -239,9 +437,17 @@ class EquitySummaryPublicationServiceTests {
             ObjectNode checkpoint = new ObjectMapper().createObjectNode();
             checkpoint.put("running", false);
             checkpointReads++;
-            Instant value = changeAfterInitialChecks && checkpointReads > 4
-                ? completedAt.plusSeconds(60)
+            Duration staleBy = switch (dataset) {
+                case EQUITY_HISTORY -> Duration.ofDays(2);
+                case EQUITY_FUNDAMENTALS -> Duration.ofDays(8);
+                default -> Duration.ofHours(2);
+            };
+            Instant value = staleDataset == dataset
+                ? completedAt.minus(staleBy)
                 : completedAt;
+            value = changeAfterInitialChecks && checkpointReads > 4
+                ? completedAt.plusSeconds(60)
+                : value;
             checkpoint.put("completed_at", value.toString());
             return checkpoint;
         }
