@@ -25,6 +25,33 @@ class TursoMarketDataPipelineStoreTests {
     private final ObjectMapper mapper = new ObjectMapper();
 
     @Test
+    void loadsCatalogSourceVersionReadOnly() {
+        HttpTursoResearchRepository turso = mock(HttpTursoResearchRepository.class);
+        when(turso.executeScheduledJobStatement(anyString(), anyList()))
+            .thenReturn(mapper.createArrayNode().add(mapper.createObjectNode()
+                .put("source_version", "UPSTOX_FNO_MASTER_WITH_INCOMPLETE_BSE_CATALOG")));
+        TursoMarketDataPipelineStore store =
+            new TursoMarketDataPipelineStore(turso, mapper, 100, 1024);
+
+        assertThat(store.loadCheckpointSourceVersion(
+            "UPSTOX+BSE",
+            MarketDataPipelineDataset.INSTRUMENT_CATALOG
+        )).isEqualTo("UPSTOX_FNO_MASTER_WITH_INCOMPLETE_BSE_CATALOG");
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Object>> args = ArgumentCaptor.forClass(List.class);
+        verify(turso).executeScheduledJobStatement(sql.capture(), args.capture());
+        assertThat(sql.getValue())
+            .contains("SELECT source_version FROM investiq_source_sync_state")
+            .doesNotContain("UPDATE", "INSERT", "DELETE");
+        assertThat(args.getValue()).containsExactly(
+            "UPSTOX+BSE",
+            "INSTRUMENT_CATALOG"
+        );
+    }
+
+    @Test
     void summarizesAllRowsAndCandlesForAHistorySourceWithAReadOnlyQuery() {
         HttpTursoResearchRepository turso = mock(HttpTursoResearchRepository.class);
         ObjectNode row = mapper.createObjectNode()
@@ -213,6 +240,36 @@ class TursoMarketDataPipelineStoreTests {
             .contains("FROM investiq_source_sync_state")
             .contains("source = 'UPSTOX+BSE'")
             .doesNotContain("equity_scanner_features");
+    }
+
+    @Test
+    void ordinaryHistoryInstrumentPagesSelectOnlyActiveUpstoxIdentities() {
+        HttpTursoResearchRepository turso = mock(HttpTursoResearchRepository.class);
+        ObjectNode row = mapper.createObjectNode()
+            .put("instrument_key", "NSE_EQ|INE0000000001")
+            .put("ticker", "ALPHA")
+            .put("exchange", "NSE")
+            .put("mic", "XNSE")
+            .put("source_payload_json", "{}")
+            .put("provider_ids_json", "{}");
+        when(turso.executeScheduledJobStatement(anyString(), anyList()))
+            .thenReturn(mapper.createArrayNode().add(row));
+        TursoMarketDataPipelineStore store =
+            new TursoMarketDataPipelineStore(turso, mapper, 10, 1024);
+
+        assertThat(store.loadCanonicalInstrumentsAfter("", 10))
+            .extracting(instrument -> instrument.instrumentKey())
+            .containsExactly("NSE_EQ|INE0000000001");
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Object>> args = ArgumentCaptor.forClass(List.class);
+        verify(turso).executeScheduledJobStatement(sql.capture(), args.capture());
+        assertThat(sql.getValue())
+            .contains("FROM investiq_instruments")
+            .contains("WHERE is_active = 1 AND identity_source = 'UPSTOX'")
+            .contains("ORDER BY instrument_key LIMIT ?");
+        assertThat(args.getValue()).containsExactly("", 10);
     }
 
     @Test

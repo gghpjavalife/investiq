@@ -423,6 +423,8 @@ class InvestiqEquityReadServiceTests {
         publication.put("catalog_last_succeeded_at", completed);
         ObjectNode stats = (ObjectNode) mapper.readTree(publication.path("stats_json").asText());
         ((ObjectNode) stats.path("source_versions")).put("catalog", completed);
+        stats.put("catalog_completeness", "DEGRADED_BSE");
+        stats.putArray("warnings").add("BSE catalog is incomplete.");
         publication.put("stats_json", mapper.writeValueAsString(stats));
         when(store.loadActivePublication(UNIVERSE)).thenReturn(
             mapper.createObjectNode().put("publication_id", PUBLICATION)
@@ -447,6 +449,9 @@ class InvestiqEquityReadServiceTests {
         var catalog = service(store, "investiq").catalog();
         assertThat(catalog.totalSymbols()).isEqualTo(1);
         assertThat(catalog.stats()).doesNotContainKey("stale_sources");
+        assertThat(catalog.stats().get("catalog_completeness")).isEqualTo("DEGRADED_BSE");
+        assertThat(catalog.stats().get("warnings"))
+            .isEqualTo(List.of("BSE catalog is incomplete."));
     }
 
     @Test

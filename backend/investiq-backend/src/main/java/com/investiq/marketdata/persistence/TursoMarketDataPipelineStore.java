@@ -68,9 +68,25 @@ public class TursoMarketDataPipelineStore implements MarketDataPipelineStore {
 
     @Override
     public List<MarketDataInstrument> loadInstrumentsAfter(String cursor, int limit) {
+        return loadInstrumentPage(cursor, limit, false);
+    }
+
+    @Override
+    public List<MarketDataInstrument> loadCanonicalInstrumentsAfter(String cursor, int limit) {
+        return loadInstrumentPage(cursor, limit, true);
+    }
+
+    private List<MarketDataInstrument> loadInstrumentPage(
+        String cursor,
+        int limit,
+        boolean canonicalOnly
+    ) {
         if (limit < 1) {
             throw new IllegalArgumentException("Instrument page size must be positive.");
         }
+        String identityFilter = canonicalOnly
+            ? "AND identity_source = 'UPSTOX' "
+            : "";
         JsonNode rows = turso.executeScheduledJobStatement(
             "SELECT instrument_key, ticker, exchange, mic, source_payload_json, "
                 + "provider_ids_json, "
@@ -84,7 +100,9 @@ public class TursoMarketDataPipelineStore implements MarketDataPipelineStore {
                 + "WHERE source = 'UPSTOX+BSE' AND dataset = 'INSTRUMENT_CATALOG' "
                 + "LIMIT 1) AS instrument_catalog_last_succeeded_at "
                 + "FROM investiq_instruments "
-                + "WHERE is_active = 1 AND instrument_key > ? "
+                + "WHERE is_active = 1 "
+                + identityFilter
+                + "AND instrument_key > ? "
                 + "ORDER BY instrument_key LIMIT ?",
             List.of(cursor == null ? "" : cursor, limit)
         );
@@ -315,6 +333,22 @@ public class TursoMarketDataPipelineStore implements MarketDataPipelineStore {
                 exception
             );
         }
+    }
+
+    @Override
+    public String loadCheckpointSourceVersion(
+        String source,
+        MarketDataPipelineDataset dataset
+    ) {
+        JsonNode rows = turso.executeScheduledJobStatement(
+            "SELECT source_version FROM investiq_source_sync_state "
+                + "WHERE source = ? AND dataset = ? LIMIT 1",
+            List.of(source, dataset.name())
+        );
+        if (rows == null || !rows.isArray() || rows.isEmpty()) {
+            return null;
+        }
+        return nullableText(rows.get(0).path("source_version"));
     }
 
     @Override

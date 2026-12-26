@@ -252,7 +252,9 @@ public class ManualPipelineExecutionService {
         }
         boolean standaloneQuoteRefresh =
             request.jobKeys().equals(List.of("market-quotes-sync"));
-        if (!standaloneQuoteRefresh
+        boolean standaloneHistorySync =
+            request.jobKeys().equals(List.of("equity-history-sync"));
+        if (!standaloneQuoteRefresh && !standaloneHistorySync
             && !PIPELINE_ORDER.subList(0, request.jobKeys().size()).equals(request.jobKeys())) {
             throw new ResponseStatusException(
                 HttpStatus.BAD_REQUEST,

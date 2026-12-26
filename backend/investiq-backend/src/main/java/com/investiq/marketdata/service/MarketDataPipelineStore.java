@@ -15,7 +15,23 @@ public interface MarketDataPipelineStore {
         }
     }
 
+    default String loadCheckpointSourceVersion(
+        String source,
+        MarketDataPipelineDataset dataset
+    ) {
+        return null;
+    }
+
     List<MarketDataInstrument> loadInstrumentsAfter(String cursor, int limit);
+
+    default List<MarketDataInstrument> loadCanonicalInstrumentsAfter(
+        String cursor,
+        int limit
+    ) {
+        throw new UnsupportedOperationException(
+            "The configured store must enforce canonical Upstox instrument selection."
+        );
+    }
 
     default List<LegacyInstrumentIdentityMapping> loadVerifiedLegacyInstrumentMappings() {
         return List.of();

@@ -1327,7 +1327,7 @@ public class MarketDataPipelineService {
             sourceName, dataset, "RUNNING", checkpoint(true, cursor), null, null
         );
         while (true) {
-            List<MarketDataInstrument> instruments = store.loadInstrumentsAfter(
+            List<MarketDataInstrument> instruments = store.loadCanonicalInstrumentsAfter(
                 cursor,
                 historyPageSize
             );
@@ -1620,7 +1620,11 @@ public class MarketDataPipelineService {
     }
 
     private JsonNode mergeCandles(JsonNode previous, JsonNode fetched) {
-        return EquityCandleHistory.mergeByTradeDate(objectMapper, previous, fetched);
+        return EquityCandleHistory.mergePreservingExistingByTradeDate(
+            objectMapper,
+            previous,
+            fetched
+        );
     }
 
     private LocalDate latestDate(JsonNode candles) {

@@ -356,13 +356,15 @@ class TursoEquityPublicationStoreTests {
     }
 
     @Test
-    void selectsCanonicalAliasesAndPreservesLegacyOnlyFundamentals() throws Exception {
-        String canonicalKey = "NSE_EQ|INE000PAIR0001";
+    void excludesVerifiedAliasPreserves16SingletonsAndUsesCanonicalHistory() throws Exception {
+        List<String> singletonKeys = new ArrayList<>(16);
+        String canonicalKey = "NSE_EQ|INE0000000001";
         String legacyPairKey = legacyInstrumentKey(canonicalKey);
-        String otherCanonicalKey = "NSE_EQ|INE000OTHER0001";
-        List<String> singletonSymbols = List.of(
-            "EBIX", "GLFL", "MBLINFRA", "MIRZAINT", "TICL"
-        );
+        String canonicalHistory = "["
+            + "{\"trade_date\":\"2026-01-02\",\"open\":\"12.0\",\"high\":\"13.0\","
+            + "\"low\":\"11.0\",\"close\":\"12.5\",\"volume\":\"100\"},"
+            + "{\"trade_date\":\"2026-01-03\",\"open\":\"13.0\",\"high\":\"14.0\","
+            + "\"low\":\"12.0\",\"close\":\"13.5\",\"volume\":\"200\"}]";
         try (Connection connection = DriverManager.getConnection(
             "jdbc:sqlite:" + temporaryDirectory.resolve("identity-reconciliation.sqlite")
         )) {
@@ -378,7 +380,7 @@ class TursoEquityPublicationStoreTests {
                 "MIC_ISIN",
                 "{\"upstox_instrument_key\":\"" + canonicalKey + "\"}",
                 "PAIR",
-                "INE000PAIR0001"
+                "INE0000000001"
             );
             insertCatalogInstrument(
                 connection,
@@ -388,47 +390,39 @@ class TursoEquityPublicationStoreTests {
                 "LEGACY_PROVIDER_KEY",
                 "{\"legacy_gghp\":\"" + canonicalKey + "\"}",
                 "PAIR",
-                "INE000PAIR0001"
+                "INE0000000001"
             );
-            insertCatalogInstrument(
-                connection,
-                otherCanonicalKey,
-                "OTHER",
-                "UPSTOX",
-                "MIC_ISIN",
-                "{\"upstox_instrument_key\":\"" + otherCanonicalKey + "\"}",
-                "OTHER",
-                "INE000OTHER0001"
-            );
-            for (String ticker : singletonSymbols) {
-                String singletonKey = "NSE_EQ|INE" + ticker;
+            for (int index = 1; index <= 16; index++) {
+                String ticker = String.format(java.util.Locale.ROOT, "SINGLETON%02d", index);
+                String singletonCanonicalKey = "NSE_EQ|INE"
+                    + String.format(java.util.Locale.ROOT, "%010d", 900000 + index);
+                String singletonKey = legacyInstrumentKey(singletonCanonicalKey);
+                singletonKeys.add(singletonKey);
                 insertCatalogInstrument(
                     connection,
-                    legacyInstrumentKey(singletonKey),
+                    singletonKey,
                     ticker,
                     "LEGACY_GGHP",
                     "LEGACY_PROVIDER_KEY",
-                    "{\"legacy_gghp\":\"" + singletonKey + "\"}",
+                    "{\"legacy_gghp\":\"" + singletonCanonicalKey + "\"}",
                     ticker,
-                    "INE" + ticker
+                    "INE" + String.format(java.util.Locale.ROOT, "%010d", 900000 + index)
                 );
-                insertFundamental(
-                    connection,
-                    ticker,
-                    legacyInstrumentKey(singletonKey)
-                );
+                insertFundamental(connection, ticker, singletonKey);
             }
+            insertBseListing(connection);
             insertHistory(
                 connection,
                 canonicalKey,
                 "UPSTOX",
-                "[{\"trade_date\":\"2026-01-02\",\"close\":\"12.0\"}]"
+                canonicalHistory
             );
             insertHistory(
                 connection,
                 canonicalKey,
                 "LEGACY_GGHP_RECONCILED",
-                "[{\"trade_date\":\"2026-01-01\",\"close\":\"11.0\"}]"
+                "[{\"trade_date\":\"2026-01-01\",\"close\":\"11.0\"},"
+                    + "{\"trade_date\":\"2026-01-02\",\"close\":\"999.0\"}]"
             );
 
             HttpTursoResearchRepository turso = mock(HttpTursoResearchRepository.class);
@@ -441,24 +435,38 @@ class TursoEquityPublicationStoreTests {
             TursoEquityPublicationStore store =
                 new TursoEquityPublicationStore(turso, mapper);
 
+            EquityPublicationStore.InputCoverage coverage = store.loadInputCoverage();
+            assertThat(coverage.activeInstrumentCount()).isEqualTo(19);
+            assertThat(coverage.verifiedLegacyAliasCount()).isEqualTo(1);
+            assertThat(coverage.expectedUniqueCount()).isEqualTo(18);
+
             List<JsonNode> inputs = store.loadInputsAfter("", 100, "synthetic");
 
-            assertThat(inputs).hasSize(7);
+            assertThat(inputs).hasSize(18);
             assertThat(inputs).extracting(row -> row.path("instrument_key").asText())
-                .contains(canonicalKey, otherCanonicalKey)
-                .doesNotContain(legacyPairKey);
+                .doesNotContain(legacyPairKey)
+                .contains("BSE_EQ|INE000BSE0001");
+            assertThat(inputs.stream()
+                .filter(row -> row.path("identity_source").asText().equals("LEGACY_GGHP"))
+                .count())
+                .isEqualTo(16);
+            assertThat(inputs.stream()
+                .filter(row -> row.path("identity_source").asText().equals("BSE_LISTING"))
+                .count())
+                .isEqualTo(1);
             assertThat(inputs.stream()
                 .map(row -> row.path("mic").asText() + "|" + row.path("ticker").asText())
                 .distinct()
                 .toList())
-                .hasSize(7);
-            for (String ticker : singletonSymbols) {
+                .hasSize(18);
+            for (int index = 1; index <= 16; index++) {
+                String ticker = String.format(java.util.Locale.ROOT, "SINGLETON%02d", index);
                 JsonNode singleton = inputs.stream()
                     .filter(row -> ticker.equals(row.path("ticker").asText()))
                     .findFirst()
                     .orElseThrow();
                 assertThat(singleton.path("instrument_key").asText())
-                    .isEqualTo(legacyInstrumentKey("NSE_EQ|INE" + ticker));
+                    .isEqualTo(singletonKeys.get(index - 1));
                 assertThat(singleton.path("fundamentals_json").asText())
                     .contains("\"symbol\":\"" + ticker + "\"");
             }
@@ -466,14 +474,8 @@ class TursoEquityPublicationStoreTests {
                 .filter(row -> canonicalKey.equals(row.path("instrument_key").asText()))
                 .findFirst()
                 .orElseThrow();
-            JsonNode mergedHistory = mapper.readTree(
-                canonicalInput.path("history_json").asText()
-            );
-            assertThat(mergedHistory).hasSize(2);
-            assertThat(mergedHistory.get(0).path("trade_date").asText())
-                .isEqualTo("2026-01-01");
-            assertThat(mergedHistory.get(1).path("trade_date").asText())
-                .isEqualTo("2026-01-02");
+            assertThat(canonicalInput.path("history_json").asText())
+                .isEqualTo(canonicalHistory);
         }
     }
 
@@ -589,6 +591,21 @@ class TursoEquityPublicationStoreTests {
             statement.setString(6, identitySource);
             statement.setString(7, providerIds);
             statement.setString(8, "2026-01-01T00:00:00Z");
+            statement.executeUpdate();
+        }
+    }
+
+    private void insertBseListing(Connection connection) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+            "INSERT INTO investiq_instruments ("
+                + "instrument_key, mic, exchange, identity_scheme, ticker, segment, "
+                + "instrument_type, trading_symbol, isin, identity_source, "
+                + "provider_ids_json, source_payload_json, synced_at"
+                + ") VALUES (?, 'XBOM', 'BSE', 'MIC_ISIN', 'BSEONLY', 'BSE_EQ', "
+                + "'EQ', 'BSEONLY', 'INE000BSE0001', 'BSE_LISTING', '{}', '{}', ?)"
+        )) {
+            statement.setString(1, "BSE_EQ|INE000BSE0001");
+            statement.setString(2, "2026-01-01T00:00:00Z");
             statement.executeUpdate();
         }
     }

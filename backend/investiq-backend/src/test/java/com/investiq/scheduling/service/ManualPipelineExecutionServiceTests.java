@@ -96,6 +96,33 @@ class ManualPipelineExecutionServiceTests {
     }
 
     @Test
+    void runsStandaloneHistorySyncWithoutRunningOtherStagesOrPublication() {
+        DurableMemoryRepository repository = new DurableMemoryRepository();
+        JobExecutionCoordinator coordinator = coordinator(repository, true);
+        MarketDataPipelineService pipeline = mock(MarketDataPipelineService.class);
+        EquitySummaryPublicationService publication =
+            mock(EquitySummaryPublicationService.class);
+        ManualPipelineExecutionService service = service(
+            coordinator, pipeline, publication, repository, false
+        );
+
+        var result = service.execute(
+            new ManualPipelineExecutionRequest(RUN_ID, List.of("equity-history-sync")),
+            OPERATOR_TOKEN
+        );
+
+        assertThat(coordinator.status().enabled()).isFalse();
+        assertThat(result.schedulingEnabled()).isFalse();
+        assertThat(result.jobs()).extracting(job -> job.jobKey())
+            .containsExactly("equity-history-sync");
+        verify(pipeline).executeScheduled("equity-history-sync");
+        verify(pipeline, never()).executeScheduled("instrument-catalog-sync");
+        verify(pipeline, never()).executeScheduled("equity-fundamentals-sync");
+        verify(pipeline, never()).executeScheduled("market-quotes-sync");
+        verify(publication, never()).publish();
+    }
+
+    @Test
     void rejectsUnauthorizedRequestsBeforeExecutingAnyStage() {
         DurableMemoryRepository repository = new DurableMemoryRepository();
         MarketDataPipelineService pipeline = mock(MarketDataPipelineService.class);
@@ -109,6 +136,17 @@ class ManualPipelineExecutionServiceTests {
 
         assertThatThrownBy(() -> service.execute(
             new ManualPipelineExecutionRequest(RUN_ID, FULL_PIPELINE),
+            "incorrect-token"
+        ))
+            .isInstanceOf(ResponseStatusException.class)
+            .extracting(failure -> ((ResponseStatusException) failure).getStatusCode())
+            .isEqualTo(HttpStatus.FORBIDDEN);
+
+        assertThatThrownBy(() -> service.execute(
+            new ManualPipelineExecutionRequest(
+                RUN_ID,
+                List.of("equity-history-sync")
+            ),
             "incorrect-token"
         ))
             .isInstanceOf(ResponseStatusException.class)
@@ -308,6 +346,32 @@ class ManualPipelineExecutionServiceTests {
             new ManualPipelineExecutionRequest(
                 RUN_ID,
                 List.of("instrument-catalog-sync", "equity-history-sync")
+            ),
+            OPERATOR_TOKEN
+        ))
+            .isInstanceOf(ResponseStatusException.class)
+            .extracting(failure -> ((ResponseStatusException) failure).getStatusCode())
+            .isEqualTo(HttpStatus.BAD_REQUEST);
+
+        verify(pipeline, never()).executeScheduled(org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    void rejectsStandaloneHistoryCombinedWithOtherStagesBeforeExecution() {
+        DurableMemoryRepository repository = new DurableMemoryRepository();
+        MarketDataPipelineService pipeline = mock(MarketDataPipelineService.class);
+        ManualPipelineExecutionService service = service(
+            coordinator(repository, true),
+            pipeline,
+            mock(EquitySummaryPublicationService.class),
+            repository,
+            false
+        );
+
+        assertThatThrownBy(() -> service.execute(
+            new ManualPipelineExecutionRequest(
+                RUN_ID,
+                List.of("equity-history-sync", "market-quotes-sync")
             ),
             OPERATOR_TOKEN
         ))

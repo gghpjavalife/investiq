@@ -21,9 +21,25 @@ public final class EquityCandleHistory {
         JsonNode previous,
         JsonNode incoming
     ) {
+        return mergeInPriorityOrder(objectMapper, previous, incoming);
+    }
+
+    public static ArrayNode mergePreservingExistingByTradeDate(
+        ObjectMapper objectMapper,
+        JsonNode existing,
+        JsonNode incoming
+    ) {
+        return mergeInPriorityOrder(objectMapper, incoming, existing);
+    }
+
+    private static ArrayNode mergeInPriorityOrder(
+        ObjectMapper objectMapper,
+        JsonNode lowerPriority,
+        JsonNode higherPriority
+    ) {
         TreeMap<LocalDate, JsonNode> byDate = new TreeMap<>();
-        addCandles(byDate, previous);
-        addCandles(byDate, incoming);
+        addCandles(byDate, lowerPriority);
+        addCandles(byDate, higherPriority);
         ArrayNode merged = objectMapper.createArrayNode();
         byDate.values().forEach(candle -> merged.add(candle.deepCopy()));
         return merged;

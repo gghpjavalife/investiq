@@ -158,15 +158,19 @@ class MarketDataPipelineServiceTests {
     }
 
     @Test
-    void historySyncMergesOverlapWithoutDroppingOlderCandles() {
-        FakeStore store = new FakeStore(mapper, List.of(instrument(FIRST_KEY)));
+    void historySyncPreservesExistingOverlapAndAddsMissingCandles() {
+        FakeStore store = new FakeStore(mapper, List.of(
+            instrument(FIRST_KEY),
+            instrument("LEGACY_GGHP|LEGACY-1")
+        ));
         ArrayNode previous = mapper.createArrayNode();
         LocalDate firstDate = LocalDate.parse("2025-01-01");
         for (int index = 0; index < 258; index++) {
             previous.add(candle(firstDate.plusDays(index).toString(), "12.3400"));
         }
         previous.add(candle("2025-12-31", "12.3400"));
-        previous.add(candle("2026-01-02", "13.5000"));
+        ObjectNode existingOverlap = candle("2026-01-02", "13.5000");
+        previous.add(existingOverlap);
         store.histories.put(FIRST_KEY, previous);
         FakeSource source = new FakeSource(mapper);
         source.history = List.of(candle("2026-01-02", "13.7500"), candle("2026-01-05", "14.0000"));
@@ -177,9 +181,39 @@ class MarketDataPipelineServiceTests {
         assertThat(changed).isEqualTo(1);
         assertThat(result).hasSize(261);
         assertThat(result.get(0).path("close").asText()).isEqualTo("12.3400");
-        assertThat(result.get(259).path("close").asText()).isEqualTo("13.7500");
+        assertThat(result.get(259)).isEqualTo(existingOverlap);
         assertThat(result.get(260).path("trade_date").asText()).isEqualTo("2026-01-05");
         assertThat(source.lastHistoryFromDate).isEqualTo(LocalDate.parse("2025-12-30"));
+        assertThat(source.historyFetchCount.keySet()).containsExactly(FIRST_KEY);
+        assertThat(store.histories).doesNotContainKey("LEGACY_GGHP|LEGACY-1");
+        assertThat(store.checkpoint("UPSTOX", MarketDataPipelineDataset.EQUITY_HISTORY)
+            .path("status").asText()).isEqualTo("SUCCEEDED");
+        assertThat(store.checkpoint("UPSTOX", MarketDataPipelineDataset.EQUITY_HISTORY)
+            .path("running").asBoolean()).isFalse();
+    }
+
+    @Test
+    void historySyncSelectsCanonicalInstrumentsAndCompletesItsCheckpoint() {
+        FakeStore store = new FakeStore(mapper, List.of(
+            instrument(FIRST_KEY),
+            instrument("LEGACY_GGHP|LEGACY-1"),
+            instrument(SECOND_KEY)
+        ));
+        FakeSource source = new FakeSource(mapper);
+        source.history = List.of(candle("2026-01-05", "14.0000"));
+
+        service(source, store, 10).execute("equity-history-sync");
+
+        assertThat(source.historyFetchCount.keySet()).containsExactly(FIRST_KEY, SECOND_KEY);
+        assertThat(store.histories.keySet()).containsExactly(FIRST_KEY, SECOND_KEY);
+        JsonNode checkpoint = store.checkpoint(
+            "UPSTOX",
+            MarketDataPipelineDataset.EQUITY_HISTORY
+        );
+        assertThat(checkpoint.path("status").asText()).isEqualTo("SUCCEEDED");
+        assertThat(checkpoint.path("running").asBoolean()).isFalse();
+        assertThat(checkpoint.path("source_version").asText())
+            .isEqualTo(checkpoint.path("completed_at").asText());
     }
 
     @Test
@@ -1017,6 +1051,20 @@ class MarketDataPipelineServiceTests {
         public List<MarketDataInstrument> loadInstrumentsAfter(String cursor, int limit) {
             return instruments.stream()
                 .filter(instrument -> instrument.instrumentKey().compareTo(cursor) > 0)
+                .limit(limit)
+                .toList();
+        }
+
+        @Override
+        public List<MarketDataInstrument> loadCanonicalInstrumentsAfter(
+            String cursor,
+            int limit
+        ) {
+            return instruments.stream()
+                .filter(instrument -> instrument.instrumentKey()
+                    .matches("(NSE_EQ|BSE_EQ)\\|.+"))
+                .filter(instrument -> instrument.instrumentKey().compareTo(cursor) > 0)
+                .sorted(java.util.Comparator.comparing(MarketDataInstrument::instrumentKey))
                 .limit(limit)
                 .toList();
         }

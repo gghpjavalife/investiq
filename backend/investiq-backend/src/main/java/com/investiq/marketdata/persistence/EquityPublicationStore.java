@@ -4,7 +4,23 @@ import com.fasterxml.jackson.databind.JsonNode;
 import java.util.List;
 
 public interface EquityPublicationStore {
+    record InputCoverage(int activeInstrumentCount, int verifiedLegacyAliasCount) {
+        public InputCoverage {
+            if (activeInstrumentCount < 0
+                || verifiedLegacyAliasCount < 0
+                || verifiedLegacyAliasCount > activeInstrumentCount) {
+                throw new IllegalArgumentException("Publication input coverage is invalid.");
+            }
+        }
+
+        public int expectedUniqueCount() {
+            return activeInstrumentCount - verifiedLegacyAliasCount;
+        }
+    }
+
     List<JsonNode> loadInputsAfter(String cursor, int limit);
+
+    InputCoverage loadInputCoverage();
 
     default List<JsonNode> loadInputsAfter(
         String cursor,

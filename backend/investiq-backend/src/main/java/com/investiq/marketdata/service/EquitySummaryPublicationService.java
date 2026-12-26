@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.investiq.equities.service.JevEligibilityPolicy;
 import com.investiq.marketdata.persistence.EquityPublicationStore;
@@ -42,6 +43,9 @@ public class EquitySummaryPublicationService {
     private static final String QUOTE_SOURCE = "UPSTOX";
     private static final String FUNDAMENTALS_SOURCE = "YAHOO_QUERY";
     private static final String UNIVERSE_VERSION = "jev-stage2-v1";
+    private static final String COMPLETE_CATALOG_VERSION = "UPSTOX_NSE_FO_MASTER_V1";
+    private static final String INCOMPLETE_BSE_CATALOG_VERSION =
+        "UPSTOX_FNO_MASTER_WITH_INCOMPLETE_BSE_CATALOG";
     private static final int PAGE_SIZE = 25;
     private static final Duration PUBLICATION_LEASE_DURATION = Duration.ofHours(1);
     private static final Duration PUBLICATION_LEASE_HEARTBEAT = Duration.ofMinutes(5);
@@ -207,6 +211,9 @@ public class EquitySummaryPublicationService {
             "catalog", CATALOG_SOURCE, MarketDataPipelineDataset.INSTRUMENT_CATALOG,
             Duration.ofHours(12)
         );
+        String catalogSourceVersion = requireCatalogSourceVersion();
+        boolean bseCatalogDegraded =
+            INCOMPLETE_BSE_CATALOG_VERSION.equals(catalogSourceVersion);
         String historyVersion = requireFresh(
             "history", HISTORY_SOURCE, MarketDataPipelineDataset.EQUITY_HISTORY,
             Duration.ofHours(24)
@@ -219,6 +226,9 @@ public class EquitySummaryPublicationService {
             "fundamentals", FUNDAMENTALS_SOURCE,
             MarketDataPipelineDataset.EQUITY_FUNDAMENTALS, Duration.ofDays(7)
         );
+        EquityPublicationStore.InputCoverage inputCoverage =
+            publicationStore.loadInputCoverage();
+        int expectedInputCount = inputCoverage.expectedUniqueCount();
 
         JsonNode macroCheckpoint = pipelineStore.loadCheckpoint(
             "YAHOO_FINANCE",
@@ -230,6 +240,7 @@ public class EquitySummaryPublicationService {
         JsonNode marketRegime = publicationStore.loadMarketRegime(macroVersion);
         String snapshotVersion = hash(objectMapper.valueToTree(List.of(
             catalogVersion,
+            catalogSourceVersion,
             historyVersion,
             quoteVersion,
             fundamentalsVersion,
@@ -289,6 +300,11 @@ public class EquitySummaryPublicationService {
         if (candidates.isEmpty()) {
             throw new IllegalStateException("No active instruments are available to publish.");
         }
+        if (candidates.size() != expectedInputCount) {
+            throw new IllegalStateException(
+                "Equity publication input coverage changed during snapshot calculation."
+            );
+        }
 
         List<JevEligibilityPolicy.Input> gateInputs = candidates.stream()
             .map(this::gateInput)
@@ -314,6 +330,7 @@ public class EquitySummaryPublicationService {
                 .getBytes(StandardCharsets.UTF_8));
             snapshotDigest.update((byte) '\n');
         }
+        snapshotDigest.update(snapshotVersion.getBytes(StandardCharsets.UTF_8));
         String snapshotHash = HexFormat.of().formatHex(snapshotDigest.digest());
         if (snapshotHash.equals(publicationStore.activeContentHash(universeKey))) {
             return 0;
@@ -332,6 +349,15 @@ public class EquitySummaryPublicationService {
         stats.put("rejected_symbols", publicationRows.stream()
             .filter(row -> !row.path("summary").path("stage2_passed").asBoolean())
             .count());
+        stats.put("catalog_completeness", bseCatalogDegraded ? "DEGRADED_BSE" : "COMPLETE");
+        stats.put("catalog_source_version", catalogSourceVersion);
+        if (bseCatalogDegraded) {
+            ArrayNode warnings = stats.putArray("warnings");
+            warnings.add(
+                "BSE catalog is incomplete; persisted active identities are included, "
+                    + "but newly listed BSE instruments may be absent."
+            );
+        }
         ObjectNode sourceVersions = stats.putObject("source_versions");
         sourceVersions.put("catalog", catalogVersion);
         sourceVersions.put("history", historyVersion);
@@ -355,6 +381,11 @@ public class EquitySummaryPublicationService {
             "catalog", CATALOG_SOURCE, MarketDataPipelineDataset.INSTRUMENT_CATALOG,
             Duration.ofHours(12), catalogVersion
         );
+        if (!catalogSourceVersion.equals(requireCatalogSourceVersion())) {
+            throw new IllegalStateException(
+                "Equity publication is blocked: catalog changed during snapshot calculation."
+            );
+        }
         requireUnchanged(
             "history", HISTORY_SOURCE, MarketDataPipelineDataset.EQUITY_HISTORY,
             Duration.ofHours(24), historyVersion
@@ -388,6 +419,20 @@ public class EquitySummaryPublicationService {
             );
         }
         return publicationRows.size();
+    }
+
+    private String requireCatalogSourceVersion() {
+        String sourceVersion = pipelineStore.loadCheckpointSourceVersion(
+            CATALOG_SOURCE,
+            MarketDataPipelineDataset.INSTRUMENT_CATALOG
+        );
+        if (!COMPLETE_CATALOG_VERSION.equals(sourceVersion)
+            && !INCOMPLETE_BSE_CATALOG_VERSION.equals(sourceVersion)) {
+            throw new IllegalStateException(
+                "Equity publication is blocked: catalog source version is unsupported."
+            );
+        }
+        return sourceVersion;
     }
 
     private Candidate candidate(

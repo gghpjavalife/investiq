@@ -41,3 +41,24 @@ future dates based on weekday or holiday assumptions.
 Only scheduled quote synchronization and priority Stage 3 enrichment depend
 on the equity cash session. Historical backfills, fundamentals, reconciliation,
 and validated publication remain independent of market closure.
+
+## One-shot Upstox V3 availability probe
+
+The provider-only probe checks the selected canonical instrument for
+2025-12-03 through 2025-12-08. It starts an isolated, non-web Spring context
+with the `local` and `upstox-history-verifier` profiles, loads the existing
+Upstox token property, and invokes `fetchDailyHistoryV3` directly. The
+verifier-only profile keeps its configuration out of the normal application
+context. It does not initialize pipeline, scheduler,
+database, checkpoint, or publication components. Running it makes one live
+Upstox provider request; do not use it as a backfill command.
+
+```powershell
+C:\Tools\apache-maven-3.9.11\bin\mvn.cmd -f backend\investiq-backend\pom.xml `
+  "-Dspring-boot.run.main-class=com.investiq.marketdata.service.UpstoxHistoryAvailabilityVerifier" `
+  spring-boot:run
+```
+
+Expected trading-date coverage is reported only when a verified local NSE
+equity-cash calendar covers the full range. Otherwise the probe reports it as
+unverified rather than inferring sessions from weekdays.

@@ -62,7 +62,7 @@ class EquitySummaryPublicationServiceTests {
     @Test
     void publishesSyntheticUniversesAcrossTheFormerLimitAndFullUniverseSize()
         throws Exception {
-        for (int expectedRows : List.of(2499, 2500, 2501, 2827)) {
+        for (int expectedRows : List.of(2499, 2500, 2501, 2827, 2854)) {
             FakePublicationStore publicationStore =
                 new FakePublicationStore(syntheticInputs(expectedRows));
 
@@ -79,6 +79,82 @@ class EquitySummaryPublicationServiceTests {
             assertThat(publicationStore.writtenRows).hasSize(expectedRows);
             assertThat(publicationStore.activatedPublication)
                 .isEqualTo(publicationStore.stagedPublication);
+        }
+    }
+
+    @Test
+    void publishesFreshIncompleteBseCatalogWithAnExplicitWarning() throws Exception {
+        FakePublicationStore completeCatalogStore = new FakePublicationStore(input());
+        assertThat(service(completeCatalogStore, freshPipelineStore()).publish()).isEqualTo(1);
+
+        FakePublicationStore publicationStore = new FakePublicationStore(input());
+        FakePipelineStore pipelineStore = freshPipelineStore();
+        pipelineStore.catalogSourceVersion =
+            "UPSTOX_FNO_MASTER_WITH_INCOMPLETE_BSE_CATALOG";
+
+        assertThat(service(publicationStore, pipelineStore).publish()).isEqualTo(1);
+        assertThat(publicationStore.writtenRows.get(0).path("decision"))
+            .isEqualTo(completeCatalogStore.writtenRows.get(0).path("decision"));
+        assertThat(publicationStore.writtenRows.get(0).path("summary"))
+            .isEqualTo(completeCatalogStore.writtenRows.get(0).path("summary"));
+        assertThat(publicationStore.stagedPublication)
+            .isNotEqualTo(completeCatalogStore.stagedPublication);
+        assertThat(publicationStore.stagedStats.path("catalog_completeness").asText())
+            .isEqualTo("DEGRADED_BSE");
+        assertThat(publicationStore.stagedStats.path("catalog_source_version").asText())
+            .isEqualTo("UPSTOX_FNO_MASTER_WITH_INCOMPLETE_BSE_CATALOG");
+        assertThat(publicationStore.stagedStats.path("warnings").get(0).asText())
+            .contains("BSE catalog is incomplete")
+            .contains("newly listed BSE instruments may be absent");
+        assertThat(publicationStore.stagedStats.path("source_versions").path("history").asText())
+            .isEqualTo("2026-01-06T11:30:00Z");
+    }
+
+    @Test
+    void rejectsUnsupportedCatalogVersionsAndInputCoverageMismatch() throws Exception {
+        FakePublicationStore unsupportedStore = new FakePublicationStore(input());
+        FakePipelineStore unsupportedCatalog = freshPipelineStore();
+        unsupportedCatalog.catalogSourceVersion = "BSE_CATALOG_WITHOUT_UPSTOX_FNO_MASTER";
+
+        assertThatThrownBy(() -> service(unsupportedStore, unsupportedCatalog).publish())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("catalog source version is unsupported");
+        assertThat(unsupportedStore.loadCalls).isZero();
+        assertThat(unsupportedStore.stagedPublication).isNull();
+
+        FakePublicationStore incompleteCoverage = new FakePublicationStore(input());
+        incompleteCoverage.inputCoverage = new EquityPublicationStore.InputCoverage(2, 0);
+        assertThatThrownBy(() -> service(incompleteCoverage, freshPipelineStore()).publish())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("input coverage changed");
+        assertThat(incompleteCoverage.stagedPublication).isNull();
+        assertThat(incompleteCoverage.activeHash).isNull();
+    }
+
+    @Test
+    void degradedCatalogDoesNotBypassStaleHistoryOrQuoteRequirements() throws Exception {
+        for (MarketDataPipelineDataset dataset : List.of(
+            MarketDataPipelineDataset.EQUITY_HISTORY,
+            MarketDataPipelineDataset.EQUITY_QUOTES
+        )) {
+            FakePublicationStore publicationStore = new FakePublicationStore(input());
+            publicationStore.activeHash = "prior-ready-snapshot";
+            FakePipelineStore pipelineStore = freshPipelineStore();
+            pipelineStore.catalogSourceVersion =
+                "UPSTOX_FNO_MASTER_WITH_INCOMPLETE_BSE_CATALOG";
+            pipelineStore.staleDataset = dataset;
+
+            assertThatThrownBy(() -> service(publicationStore, pipelineStore).publish())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining(
+                    dataset == MarketDataPipelineDataset.EQUITY_HISTORY
+                        ? "history data is stale"
+                        : "quotes data is stale"
+                );
+            assertThat(publicationStore.loadCalls).isZero();
+            assertThat(publicationStore.stagedPublication).isNull();
+            assertThat(publicationStore.activeHash).isEqualTo("prior-ready-snapshot");
+            assertThat(publicationStore.activatedPublication).isNull();
         }
     }
 
@@ -345,6 +421,8 @@ class EquitySummaryPublicationServiceTests {
         private String stagedHash;
         private String stagedPublication;
         private String activatedPublication;
+        private JsonNode stagedStats;
+        private EquityPublicationStore.InputCoverage inputCoverage;
         private int stagedTotalSymbols = -1;
         private int expectedRows = -1;
         private int writeCalls;
@@ -364,6 +442,12 @@ class EquitySummaryPublicationServiceTests {
             }
             copiedInputs.sort(Comparator.comparing(this::instrumentKey));
             this.inputs = List.copyOf(copiedInputs);
+            this.inputCoverage = new EquityPublicationStore.InputCoverage(inputs.size(), 0);
+        }
+
+        @Override
+        public EquityPublicationStore.InputCoverage loadInputCoverage() {
+            return inputCoverage;
         }
 
         @Override
@@ -405,6 +489,7 @@ class EquitySummaryPublicationServiceTests {
             stagedPublication = publicationId;
             stagedHash = contentHash;
             stagedTotalSymbols = totalSymbols;
+            stagedStats = stats.deepCopy();
         }
 
         @Override
@@ -457,6 +542,7 @@ class EquitySummaryPublicationServiceTests {
     private static final class FakePipelineStore implements MarketDataPipelineStore {
         private final Instant completedAt;
         private int checkpointReads;
+        private String catalogSourceVersion = "UPSTOX_NSE_FO_MASTER_V1";
         private boolean changeAfterInitialChecks;
         private MarketDataPipelineDataset staleDataset;
         private MarketDataPipelineDataset runningDataset;
@@ -491,6 +577,14 @@ class EquitySummaryPublicationServiceTests {
                 checkpoint.put("completed_at", value.toString());
             }
             return checkpoint;
+        }
+
+        @Override
+        public String loadCheckpointSourceVersion(
+            String source,
+            MarketDataPipelineDataset dataset
+        ) {
+            return catalogSourceVersion;
         }
 
         @Override

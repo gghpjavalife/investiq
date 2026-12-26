@@ -28,6 +28,7 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class TursoEquityPublicationStore implements EquityPublicationStore {
     private static final int WRITE_BATCH_SIZE = 20;
+    private static final int COVERAGE_SCAN_PAGE_SIZE = 500;
     private static final Pattern SAFE_JSON_PATH = Pattern.compile("[A-Za-z0-9_]+");
     private static final DateTimeFormatter DATABASE_TIMESTAMP =
         DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSSSSSSS'Z'")
@@ -94,6 +95,53 @@ public class TursoEquityPublicationStore implements EquityPublicationStore {
             cached.forEach(row -> result.add(row.deepCopy()));
         }
         return List.copyOf(result);
+    }
+
+    @Override
+    public InputCoverage loadInputCoverage() {
+        int activeInstrumentCount = 0;
+        int verifiedLegacyAliasCount = 0;
+        String cursor = "";
+        while (true) {
+            JsonNode rows = turso.executeScheduledJobStatement(
+                "SELECT i.instrument_key, i.identity_source, i.ticker, i.exchange, i.mic, "
+                    + "i.trading_symbol, i.isin, i.provider_ids_json, "
+                    + "canonical.instrument_key AS canonical_instrument_key, "
+                    + "canonical.identity_source AS canonical_identity_source, "
+                    + "canonical.ticker AS canonical_ticker, "
+                    + "canonical.exchange AS canonical_exchange, "
+                    + "canonical.mic AS canonical_mic, "
+                    + "canonical.trading_symbol AS canonical_trading_symbol, "
+                    + "canonical.isin AS canonical_isin "
+                    + "FROM investiq_instruments i "
+                    + "LEFT JOIN investiq_instruments canonical "
+                    + "ON canonical.instrument_key = "
+                    + "json_extract(i.provider_ids_json, '$.legacy_gghp') "
+                    + "AND canonical.is_active = 1 "
+                    + "WHERE i.is_active = 1 AND i.instrument_key > ? "
+                    + "ORDER BY i.instrument_key LIMIT ?",
+                List.of(cursor, COVERAGE_SCAN_PAGE_SIZE)
+            );
+            if (rows == null || !rows.isArray()) {
+                throw new IllegalStateException(
+                    "Turso returned an invalid publication coverage page."
+                );
+            }
+            if (rows.isEmpty()) {
+                break;
+            }
+            for (JsonNode row : rows) {
+                activeInstrumentCount++;
+                if (isVerifiedLegacyAlias(row)) {
+                    verifiedLegacyAliasCount++;
+                }
+                cursor = text(row, "instrument_key");
+            }
+            if (rows.size() < COVERAGE_SCAN_PAGE_SIZE) {
+                break;
+            }
+        }
+        return new InputCoverage(activeInstrumentCount, verifiedLegacyAliasCount);
     }
 
     private JsonNode loadInputPage(String cursor, int limit) {
@@ -193,7 +241,8 @@ public class TursoEquityPublicationStore implements EquityPublicationStore {
                 + "LEFT JOIN investiq_equity_history h "
                 + "ON h.instrument_key = i.instrument_key AND h.source = 'UPSTOX' "
                 + "LEFT JOIN investiq_equity_history reconciled "
-                + "ON reconciled.instrument_key = i.instrument_key "
+                + "ON i.identity_source = 'LEGACY_GGHP' "
+                + "AND reconciled.instrument_key = i.instrument_key "
                 + "AND reconciled.source = 'LEGACY_GGHP_RECONCILED' "
                 + "WHERE i.is_active = 1 AND i.instrument_key > ? "
                 + "ORDER BY i.instrument_key LIMIT ?",
@@ -227,6 +276,9 @@ public class TursoEquityPublicationStore implements EquityPublicationStore {
     }
 
     private void mergeReconciledHistory(JsonNode row) {
+        if (!"LEGACY_GGHP".equals(text(row, "identity_source"))) {
+            return;
+        }
         String canonicalRaw = text(row, "history_json");
         String reconciledRaw = text(row, "reconciled_history_json");
         if (reconciledRaw == null || reconciledRaw.isBlank()) {
