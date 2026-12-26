@@ -21,3 +21,23 @@ may require authentication according to the framework defaults.
 - OIDC is activated with `investiq.security.oidc-enabled=true`.
 - Never commit credentials. Supply local or OIDC configuration through
   environment variables or a secret manager.
+
+## Market trading calendars
+
+Versioned NSE and BSE calendars belong in
+`src/main/resources/market-calendars/nse.json` and `bse.json`. Add a segment
+entry only from an official exchange calendar or circular. Each entry must
+declare its verified coverage, regular sessions, holiday events, special
+sessions, official source URLs, and last-verified dates. Special sessions take
+precedence over holidays and regular weekly schedules.
+
+The backend caches parsed snapshots in memory and reloads the resource set at
+startup and at most every six hours when a calendar is queried. It does not
+fetch exchange or market-data providers during refresh. Dates outside verified
+coverage (or segments without a snapshot) remain `UNKNOWN`; jobs are skipped
+only when all relevant exchange sessions are confirmed `CLOSED`. Do not add
+future dates based on weekday or holiday assumptions.
+
+Only scheduled quote synchronization and priority Stage 3 enrichment depend
+on the equity cash session. Historical backfills, fundamentals, reconciliation,
+and validated publication remain independent of market closure.

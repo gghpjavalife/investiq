@@ -9,6 +9,8 @@ import com.investiq.marketdata.service.MarketDataCache.Kind;
 import com.investiq.marketdata.service.MarketDataPipelineDataset;
 import com.investiq.marketdata.service.MarketDataPipelineRecord;
 import com.investiq.marketdata.service.MarketDataPipelineStore;
+import com.investiq.marketdata.service.MarketDataPipelineStore.HistorySourceSummary;
+import com.investiq.marketdata.service.LegacyInstrumentIdentityMapping;
 import com.investiq.portfolio.repository.HttpTursoResearchRepository;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -95,6 +97,20 @@ public class TursoMarketDataPipelineStore implements MarketDataPipelineStore {
 
     @Override
     public List<MarketDataInstrument> loadInstrumentsByKeys(List<String> instrumentKeys) {
+        return loadInstrumentsByKeys(instrumentKeys, false);
+    }
+
+    @Override
+    public List<MarketDataInstrument> loadActiveCanonicalInstrumentsByKeys(
+        List<String> instrumentKeys
+    ) {
+        return loadInstrumentsByKeys(instrumentKeys, true);
+    }
+
+    private List<MarketDataInstrument> loadInstrumentsByKeys(
+        List<String> instrumentKeys,
+        boolean canonicalOnly
+    ) {
         List<String> keys = instrumentKeys == null
             ? List.of()
             : instrumentKeys.stream().filter(key -> key != null && !key.isBlank())
@@ -122,6 +138,7 @@ public class TursoMarketDataPipelineStore implements MarketDataPipelineStore {
                     + "WHERE source = 'UPSTOX+BSE' AND dataset = 'INSTRUMENT_CATALOG' "
                     + "LIMIT 1) AS instrument_catalog_last_succeeded_at "
                     + "FROM investiq_instruments WHERE is_active = 1 "
+                    + (canonicalOnly ? "AND identity_source = 'UPSTOX' " : "")
                     + "AND instrument_key IN (" + placeholders + ") "
                     + "ORDER BY instrument_key",
                 new ArrayList<>(page)
@@ -136,6 +153,62 @@ public class TursoMarketDataPipelineStore implements MarketDataPipelineStore {
             }
         }
         return List.copyOf(instruments);
+    }
+
+    @Override
+    public List<LegacyInstrumentIdentityMapping> loadVerifiedLegacyInstrumentMappings() {
+        JsonNode rows = turso.executeScheduledJobStatement(
+            "SELECT legacy.instrument_key AS legacy_instrument_key, "
+                + "legacy.identity_source AS legacy_identity_source, "
+                + "legacy.ticker AS legacy_ticker, "
+                + "legacy.exchange AS legacy_exchange, "
+                + "legacy.mic AS legacy_mic, "
+                + "legacy.trading_symbol AS legacy_trading_symbol, "
+                + "legacy.isin AS legacy_isin, "
+                + "legacy.provider_ids_json AS legacy_provider_ids_json, "
+                + "canonical.instrument_key AS canonical_instrument_key, "
+                + "canonical.identity_source AS canonical_identity_source, "
+                + "canonical.ticker AS canonical_ticker, "
+                + "canonical.exchange AS canonical_exchange, "
+                + "canonical.mic AS canonical_mic, "
+                + "canonical.trading_symbol AS canonical_trading_symbol, "
+                + "canonical.isin AS canonical_isin "
+                + "FROM investiq_instruments legacy "
+                + "JOIN investiq_instruments canonical "
+                + "ON canonical.instrument_key = "
+                + "json_extract(legacy.provider_ids_json, '$.legacy_gghp') "
+                + "WHERE legacy.is_active = 1 AND canonical.is_active = 1 "
+                + "AND legacy.identity_source = 'LEGACY_GGHP' "
+                + "AND canonical.identity_source = 'UPSTOX'",
+            List.of()
+        );
+        if (rows == null || !rows.isArray()) {
+            throw new IllegalStateException(
+                "Turso returned invalid legacy instrument identity mappings."
+            );
+        }
+        List<LegacyInstrumentIdentityMapping> mappings = new ArrayList<>();
+        for (JsonNode row : rows) {
+            LegacyInstrumentIdentityMapping.verified(
+                objectMapper,
+                nullableText(row.path("legacy_instrument_key")),
+                nullableText(row.path("legacy_identity_source")),
+                nullableText(row.path("legacy_ticker")),
+                nullableText(row.path("legacy_exchange")),
+                nullableText(row.path("legacy_mic")),
+                nullableText(row.path("legacy_trading_symbol")),
+                nullableText(row.path("legacy_isin")),
+                nullableText(row.path("legacy_provider_ids_json")),
+                nullableText(row.path("canonical_instrument_key")),
+                nullableText(row.path("canonical_identity_source")),
+                nullableText(row.path("canonical_ticker")),
+                nullableText(row.path("canonical_exchange")),
+                nullableText(row.path("canonical_mic")),
+                nullableText(row.path("canonical_trading_symbol")),
+                nullableText(row.path("canonical_isin"))
+            ).ifPresent(mappings::add);
+        }
+        return List.copyOf(mappings);
     }
 
     @Override
@@ -279,6 +352,29 @@ public class TursoMarketDataPipelineStore implements MarketDataPipelineStore {
             }
         }
         return Map.copyOf(histories);
+    }
+
+    @Override
+    public HistorySourceSummary summarizeHistorySource(String source) {
+        if (source == null || source.isBlank()) {
+            throw new IllegalArgumentException("A history source is required.");
+        }
+        JsonNode rows = turso.executeScheduledJobStatement(
+            "SELECT COUNT(*) AS record_count, "
+                + "COALESCE(SUM(json_array_length(candles_json)), 0) AS candle_count "
+                + "FROM investiq_equity_history WHERE source = ?",
+            List.of(source)
+        );
+        if (rows == null || !rows.isArray() || rows.size() != 1) {
+            throw new IllegalStateException("Turso returned an invalid history source summary.");
+        }
+        JsonNode row = rows.get(0);
+        int recordCount = row.path("record_count").asInt(-1);
+        int candleCount = row.path("candle_count").asInt(-1);
+        if (recordCount < 0 || candleCount < 0) {
+            throw new IllegalStateException("Turso returned invalid history source counts.");
+        }
+        return new HistorySourceSummary(recordCount, candleCount);
     }
 
     @Override

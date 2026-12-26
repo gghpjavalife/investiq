@@ -7,7 +7,19 @@ import java.util.Map;
 import java.util.Set;
 
 public interface MarketDataPipelineStore {
+    record HistorySourceSummary(int recordCount, int candleCount) {
+        public HistorySourceSummary {
+            if (recordCount < 0 || candleCount < 0) {
+                throw new IllegalArgumentException("History summary counts must not be negative.");
+            }
+        }
+    }
+
     List<MarketDataInstrument> loadInstrumentsAfter(String cursor, int limit);
+
+    default List<LegacyInstrumentIdentityMapping> loadVerifiedLegacyInstrumentMappings() {
+        return List.of();
+    }
 
     default List<MarketDataInstrument> loadInstrumentsByKeys(List<String> instrumentKeys) {
         if (instrumentKeys == null || instrumentKeys.isEmpty()) {
@@ -34,6 +46,14 @@ public interface MarketDataPipelineStore {
         return List.copyOf(found.values());
     }
 
+    default List<MarketDataInstrument> loadActiveCanonicalInstrumentsByKeys(
+        List<String> instrumentKeys
+    ) {
+        throw new UnsupportedOperationException(
+            "The configured store must enforce active canonical Upstox identity selection."
+        );
+    }
+
     default Set<String> loadFreshEnrichmentKeys(
         String source,
         List<String> instrumentKeys,
@@ -45,6 +65,8 @@ public interface MarketDataPipelineStore {
     JsonNode loadCheckpoint(String source, MarketDataPipelineDataset dataset);
 
     Map<String, JsonNode> loadHistories(String source, List<String> instrumentKeys);
+
+    HistorySourceSummary summarizeHistorySource(String source);
 
     int upsert(
         MarketDataPipelineDataset dataset,

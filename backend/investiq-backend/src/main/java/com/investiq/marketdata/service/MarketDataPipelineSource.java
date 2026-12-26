@@ -22,6 +22,28 @@ public interface MarketDataPipelineSource {
         return Set.of(sourceName(dataset));
     }
 
+    default void validateDailyHistoryV3Range(LocalDate fromDate, LocalDate toDate) {
+        throw new UnsupportedOperationException(
+            "The configured provider does not support Upstox V3 daily history."
+        );
+    }
+
+    default String resolveDailyHistoryV3InstrumentKey(MarketDataInstrument instrument) {
+        throw new UnsupportedOperationException(
+            "The configured provider does not support Upstox V3 daily history."
+        );
+    }
+
+    default List<MarketDataPipelineRecord> fetchDailyHistoryV3(
+        List<MarketDataInstrument> instruments,
+        LocalDate fromDate,
+        LocalDate toDate
+    ) {
+        throw new UnsupportedOperationException(
+            "The configured provider does not support Upstox V3 daily history."
+        );
+    }
+
     default List<MarketDataPipelineRecord> fetchSource(
         MarketDataPipelineDataset dataset,
         String recordSource,

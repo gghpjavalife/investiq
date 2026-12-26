@@ -100,6 +100,25 @@ class EquitySummaryPublicationServiceTests {
     }
 
     @Test
+    void rejectsUnresolvedDuplicateLogicalInstrumentsBeforeStaging() throws Exception {
+        ObjectNode duplicate = (ObjectNode) input().deepCopy();
+        duplicate.put("instrument_key", "NSE_EQ|INE0000000002");
+        duplicate.put("mic", " xnse ");
+        duplicate.put("ticker", " alpha ");
+        FakePublicationStore publicationStore =
+            new FakePublicationStore(List.of(input(), duplicate));
+        publicationStore.activeHash = "prior-ready-snapshot";
+
+        assertThatThrownBy(() -> service(publicationStore, freshPipelineStore(), 10_000)
+            .publish())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("duplicate MIC+ticker identity");
+
+        assertThat(publicationStore.stagedPublication).isNull();
+        assertThat(publicationStore.activeHash).isEqualTo("prior-ready-snapshot");
+    }
+
+    @Test
     void missingPersistedRecordCannotReplaceThePreviousReadyPublication()
         throws Exception {
         FakePublicationStore publicationStore =
@@ -177,6 +196,24 @@ class EquitySummaryPublicationServiceTests {
             .hasMessageContaining("quotes data is stale");
 
         assertThat(publicationStore.loadCalls).isZero();
+        assertThat(publicationStore.activatedPublication).isNull();
+    }
+
+    @Test
+    void runningQuoteCheckpointBlocksBeforeReadingInputsAndPreservesReadyPublication()
+        throws Exception {
+        FakePublicationStore publicationStore = new FakePublicationStore(input());
+        publicationStore.activeHash = "prior-ready-snapshot";
+        FakePipelineStore runningQuotes = freshPipelineStore();
+        runningQuotes.runningDataset = MarketDataPipelineDataset.EQUITY_QUOTES;
+
+        assertThatThrownBy(() -> service(publicationStore, runningQuotes).publish())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("quotes has no completed sync");
+
+        assertThat(publicationStore.loadCalls).isZero();
+        assertThat(publicationStore.stagedPublication).isNull();
+        assertThat(publicationStore.activeHash).isEqualTo("prior-ready-snapshot");
         assertThat(publicationStore.activatedPublication).isNull();
     }
 
@@ -422,6 +459,7 @@ class EquitySummaryPublicationServiceTests {
         private int checkpointReads;
         private boolean changeAfterInitialChecks;
         private MarketDataPipelineDataset staleDataset;
+        private MarketDataPipelineDataset runningDataset;
 
         private FakePipelineStore(Instant completedAt) {
             this.completedAt = completedAt;
@@ -435,7 +473,8 @@ class EquitySummaryPublicationServiceTests {
         @Override
         public JsonNode loadCheckpoint(String source, MarketDataPipelineDataset dataset) {
             ObjectNode checkpoint = new ObjectMapper().createObjectNode();
-            checkpoint.put("running", false);
+            boolean running = dataset == runningDataset;
+            checkpoint.put("running", running);
             checkpointReads++;
             Duration staleBy = switch (dataset) {
                 case EQUITY_HISTORY -> Duration.ofDays(2);
@@ -448,13 +487,20 @@ class EquitySummaryPublicationServiceTests {
             value = changeAfterInitialChecks && checkpointReads > 4
                 ? completedAt.plusSeconds(60)
                 : value;
-            checkpoint.put("completed_at", value.toString());
+            if (!running) {
+                checkpoint.put("completed_at", value.toString());
+            }
             return checkpoint;
         }
 
         @Override
         public Map<String, JsonNode> loadHistories(String source, List<String> keys) {
             return Map.of();
+        }
+
+        @Override
+        public HistorySourceSummary summarizeHistorySource(String source) {
+            return new HistorySourceSummary(0, 0);
         }
 
         @Override

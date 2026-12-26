@@ -25,6 +25,7 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -174,7 +175,7 @@ public class EquitySummaryPublicationService {
                 "Equity publication outside the local profile requires durable Turso leases."
             );
         }
-        String leaseKey = "equity-publication:" + universeKey;
+        String leaseKey = publicationLeaseKey(universeKey);
         String leaseOwner = UUID.randomUUID().toString();
         DurableJobLease lease = DurableJobLease.tryAcquire(
             leaseRepository,
@@ -191,6 +192,10 @@ public class EquitySummaryPublicationService {
             lease.assertOwned();
             return publishUnderLease(lease, leaseKey, leaseOwner);
         }
+    }
+
+    static String publicationLeaseKey(String universeKey) {
+        return "equity-publication:" + universeKey;
     }
 
     private int publishUnderLease(
@@ -235,6 +240,7 @@ public class EquitySummaryPublicationService {
         ));
         List<Candidate> candidates = new ArrayList<>();
         Set<String> instrumentKeys = new HashSet<>();
+        Set<String> logicalInstrumentKeys = new HashSet<>();
         String cursor = "";
         while (true) {
             List<JsonNode> page = publicationStore.loadInputsAfter(
@@ -255,6 +261,20 @@ public class EquitySummaryPublicationService {
                 if (!instrumentKeys.add(instrumentKey)) {
                     throw new IllegalStateException(
                         "Equity publication input contains a duplicate instrument key."
+                    );
+                }
+                String mic = text(input, "mic");
+                String ticker = text(input, "ticker");
+                if (mic == null || mic.isBlank() || ticker == null || ticker.isBlank()) {
+                    throw new IllegalStateException(
+                        "Equity publication input is missing its MIC or ticker."
+                    );
+                }
+                String logicalKey = mic.trim().toUpperCase(Locale.ROOT)
+                    + "|" + ticker.trim().toUpperCase(Locale.ROOT);
+                if (!logicalInstrumentKeys.add(logicalKey)) {
+                    throw new IllegalStateException(
+                        "Equity publication input contains a duplicate MIC+ticker identity."
                     );
                 }
                 if (candidates.size() >= maxUniverseSize) {

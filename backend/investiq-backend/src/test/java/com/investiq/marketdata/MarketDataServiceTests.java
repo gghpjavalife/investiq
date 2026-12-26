@@ -7,12 +7,18 @@ import com.investiq.marketdata.model.ProviderMarketDataSnapshot;
 import com.investiq.marketdata.service.MarketDataNormalizer;
 import com.investiq.marketdata.service.MarketDataProvider;
 import com.investiq.marketdata.service.MarketDataService;
+import com.investiq.marketdata.service.MarketExchange;
 import com.investiq.marketdata.service.MarketHoursService;
-import com.investiq.marketdata.service.MarketHolidayCalendar;
+import com.investiq.marketdata.service.MarketSegment;
+import com.investiq.marketdata.service.MarketTradingCalendarService;
+import com.investiq.marketdata.service.MarketTradingCalendarSnapshot;
 import java.time.Clock;
+import java.time.DayOfWeek;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.ZoneOffset;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -80,26 +86,27 @@ class MarketDataServiceTests {
                 return List.of(snapshot.instrument());
             }
         };
-        MarketHolidayCalendar noHolidays = new MarketHolidayCalendar() {
-            @Override
-            public boolean isHoliday(LocalDate date) {
-                return false;
-            }
-
-            @Override
-            public String source() {
-                return "TEST";
-            }
-
-            @Override
-            public boolean isConfigured() {
-                return true;
-            }
-        };
+        var calendar = new MarketTradingCalendarService(clock);
+        String sourceUrl = "https://www.nseindia.com/resources/exchange-communication-holidays";
+        calendar.refresh(List.of(new MarketTradingCalendarSnapshot(
+            MarketExchange.NSE,
+            MarketSegment.EQUITY_CASH,
+            LocalDate.parse("2026-01-01"),
+            LocalDate.parse("2026-12-31"),
+            EnumSet.range(DayOfWeek.MONDAY, DayOfWeek.FRIDAY),
+            List.of(new MarketTradingCalendarSnapshot.SessionWindow(
+                LocalTime.of(9, 15),
+                LocalTime.of(15, 30)
+            )),
+            List.of(),
+            List.of(),
+            sourceUrl,
+            LocalDate.parse("2026-11-01")
+        )));
         return new MarketDataService(
             provider,
             new MarketDataNormalizer(),
-            new MarketHoursService(noHolidays, clock),
+            new MarketHoursService(calendar, clock),
             clock,
             180
         );

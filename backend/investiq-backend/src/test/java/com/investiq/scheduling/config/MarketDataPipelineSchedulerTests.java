@@ -11,13 +11,20 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.investiq.marketdata.service.EquitySummaryPublicationService;
+import com.investiq.marketdata.service.MarketExchange;
 import com.investiq.marketdata.service.MarketDataPipelineService;
+import com.investiq.marketdata.service.MarketSegment;
+import com.investiq.marketdata.service.MarketTradingCalendarService;
+import com.investiq.marketdata.service.MarketTradingCalendarSnapshot;
 import com.investiq.marketdata.service.PriorityStage3EnrichmentService;
 import com.investiq.scheduling.model.JobExecutionState;
 import com.investiq.scheduling.service.InMemoryJobExecutionRepository;
 import com.investiq.scheduling.service.JobExecutionCoordinator;
 import java.time.Clock;
+import java.time.DayOfWeek;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -71,6 +78,72 @@ class MarketDataPipelineSchedulerTests {
             .filteredOn(job -> job.jobKey().equals("market-quotes-sync"))
             .singleElement()
             .satisfies(job -> assertThat(job.state()).isEqualTo(JobExecutionState.FAILED));
+    }
+
+    @Test
+    void confirmedClosedMarketsSkipQuotesWithoutBlockingPublication() {
+        MarketTradingCalendarService calendar = new MarketTradingCalendarService(CLOCK);
+        calendar.refresh(List.of(
+            closedCalendar(MarketExchange.NSE),
+            closedCalendar(MarketExchange.BSE)
+        ));
+        Harness harness = createHarness(
+            calendar,
+            "market-quotes-sync",
+            "equity-summary-publication"
+        );
+
+        quoteTask(harness).getRunnable().run();
+
+        verify(harness.pipeline(), times(0)).executeScheduled("market-quotes-sync");
+        assertThat(harness.coordinator().status().jobs())
+            .filteredOn(job -> job.jobKey().equals("market-quotes-sync"))
+            .singleElement()
+            .satisfies(job -> assertThat(job.state())
+                .isEqualTo(JobExecutionState.SKIPPED_MARKET_CLOSED));
+
+        harness.tasks().stream()
+            .filter(task -> task.getExpression().equals(PUBLICATION_CRON))
+            .findFirst()
+            .orElseThrow()
+            .getRunnable()
+            .run();
+        verify(harness.publication()).publish();
+        assertThat(harness.coordinator().status().jobs())
+            .filteredOn(job -> job.jobKey().equals("equity-summary-publication"))
+            .singleElement()
+            .satisfies(job -> assertThat(job.state()).isEqualTo(JobExecutionState.SUCCEEDED));
+    }
+
+    @Test
+    void holidayIndependentHistoryAndFundamentalsJobsStillRun() {
+        MarketTradingCalendarService calendar = new MarketTradingCalendarService(CLOCK);
+        calendar.refresh(List.of(
+            closedCalendar(MarketExchange.NSE),
+            closedCalendar(MarketExchange.BSE)
+        ));
+        Harness harness = createHarness(
+            calendar,
+            "equity-history-sync",
+            "equity-fundamentals-sync"
+        );
+
+        for (String jobKey : List.of("equity-history-sync", "equity-fundamentals-sync")) {
+            String cron = harness.coordinator().status().jobs().stream()
+                .filter(job -> job.jobKey().equals(jobKey))
+                .findFirst()
+                .orElseThrow()
+                .scheduleDescription();
+            harness.tasks().stream()
+                .filter(task -> task.getExpression().equals(cron))
+                .findFirst()
+                .orElseThrow()
+                .getRunnable()
+                .run();
+        }
+
+        verify(harness.pipeline()).executeScheduled("equity-history-sync");
+        verify(harness.pipeline()).executeScheduled("equity-fundamentals-sync");
     }
 
     @Test
@@ -154,6 +227,13 @@ class MarketDataPipelineSchedulerTests {
     }
 
     private Harness createHarness(String... enabledJobKeys) {
+        return createHarness(new MarketTradingCalendarService(CLOCK), enabledJobKeys);
+    }
+
+    private Harness createHarness(
+        MarketTradingCalendarService tradingCalendar,
+        String... enabledJobKeys
+    ) {
         MockEnvironment environment = new MockEnvironment();
         environment.setActiveProfiles("local");
         for (String jobKey : enabledJobKeys) {
@@ -181,6 +261,7 @@ class MarketDataPipelineSchedulerTests {
             pipeline,
             publication,
             priorityStage3,
+            tradingCalendar,
             CLOCK
         );
         ScheduledTaskRegistrar registrar = new ScheduledTaskRegistrar();
@@ -191,6 +272,34 @@ class MarketDataPipelineSchedulerTests {
             publication,
             priorityStage3,
             registrar.getCronTaskList()
+        );
+    }
+
+    private MarketTradingCalendarSnapshot closedCalendar(MarketExchange exchange) {
+        String sourceUrl = exchange == MarketExchange.NSE
+            ? "https://www.nseindia.com/resources/exchange-communication-holidays"
+            : "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx";
+        LocalDate holiday = LocalDate.parse("2026-01-06");
+        return new MarketTradingCalendarSnapshot(
+            exchange,
+            MarketSegment.EQUITY_CASH,
+            LocalDate.parse("2026-01-01"),
+            LocalDate.parse("2026-12-31"),
+            java.util.EnumSet.range(DayOfWeek.MONDAY, DayOfWeek.FRIDAY),
+            List.of(new MarketTradingCalendarSnapshot.SessionWindow(
+                LocalTime.of(9, 15),
+                LocalTime.of(15, 30)
+            )),
+            List.of(new MarketTradingCalendarSnapshot.HolidayDeclaration(
+                holiday,
+                exchange,
+                MarketSegment.EQUITY_CASH,
+                sourceUrl,
+                LocalDate.parse("2026-01-01")
+            )),
+            List.of(),
+            sourceUrl,
+            LocalDate.parse("2026-01-01")
         );
     }
 

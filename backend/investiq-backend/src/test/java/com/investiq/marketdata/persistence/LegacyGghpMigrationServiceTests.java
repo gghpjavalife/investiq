@@ -1,9 +1,12 @@
 package com.investiq.marketdata.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.investiq.scheduling.service.InMemoryJobExecutionRepository;
+import com.investiq.scheduling.service.JobExecutionCoordinator;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -16,6 +19,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.core.io.ClassPathResource;
@@ -29,6 +33,34 @@ class LegacyGghpMigrationServiceTests {
 
     @TempDir
     Path temporaryDirectory;
+
+    @Test
+    void migrationCannotStartWhileReconciliationOwnsItsSharedLease() {
+        ObjectMapper mapper = new ObjectMapper();
+        LegacyMigrationProperties properties = new LegacyMigrationProperties();
+        properties.setEnabled(true);
+        InMemoryJobExecutionRepository leases = new InMemoryJobExecutionRepository();
+        String migrationLease = JobExecutionCoordinator.LEGACY_DATA_MIGRATION_JOB_KEY;
+        assertThat(leases.tryAcquire(migrationLease, "reconciliation-owner")).isTrue();
+        AtomicInteger sqlCalls = new AtomicInteger();
+        LegacyGghpMigrationService service = new LegacyGghpMigrationService(
+            (sql, arguments) -> {
+                sqlCalls.incrementAndGet();
+                return mapper.createArrayNode();
+            },
+            mapper,
+            Clock.fixed(Instant.parse("2026-12-25T10:00:00Z"), ZoneOffset.UTC),
+            properties,
+            leases
+        );
+
+        assertThatThrownBy(() -> service.run(LegacyMigrationProperties.Mode.RESUME))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("active reconciliation or migration");
+        assertThat(sqlCalls).hasValue(0);
+
+        leases.release(migrationLease, "reconciliation-owner");
+    }
 
     @Test
     void migratesCompleteRowsAndPreservesJsonNullsTimestampsAndDecimalText()

@@ -22,8 +22,14 @@ import org.springframework.core.env.Profiles;
 
 @Service
 public class JobExecutionCoordinator {
+    public static final String LEGACY_DATA_MIGRATION_JOB_KEY = "legacy-data-migration";
+    public static final String LEGACY_HISTORY_RECONCILIATION_JOB_KEY =
+        "legacy-instrument-history-reconciliation";
+
     private static final Duration LEASE_DURATION = Duration.ofHours(1);
     private static final Duration LEASE_HEARTBEAT_INTERVAL = Duration.ofMinutes(15);
+    private static final Set<String> MANUAL_ONLY_JOB_KEYS =
+        Set.of(LEGACY_HISTORY_RECONCILIATION_JOB_KEY);
     private static final Set<String> NON_EXECUTABLE_JOB_KEYS = Set.of(
         "technical-features",
         "jev-decisions",
@@ -54,11 +60,30 @@ public class JobExecutionCoordinator {
             "0 */15 8-16 * * MON-FRI"
         ),
         new JobSpec("equity-summary-publication", "Publish consistent equity summaries", "0 5 16 * * MON-FRI"),
+        new JobSpec(
+            LEGACY_HISTORY_RECONCILIATION_JOB_KEY,
+            "Reconcile legacy-only equity history on explicit operator confirmation",
+            "Disabled"
+        ),
         new JobSpec("market-data-cache-sync", "No supported cache-sync adapter; disabled", "Disabled"),
         new JobSpec("market-data-refresh", "No supported market-data-refresh adapter; disabled", "Disabled")
     );
 
     private record JobSpec(String key, String description, String defaultCron) { }
+
+    public static final class DuplicateExecutionException extends IllegalStateException {
+        public DuplicateExecutionException(String jobKey) {
+            super("A manual execution already exists for " + jobKey + ".");
+        }
+    }
+
+    public static List<String> coordinatedJobKeys() {
+        return PIPELINE_JOBS.stream()
+            .map(JobSpec::key)
+            .filter(jobKey -> !NON_EXECUTABLE_JOB_KEYS.contains(jobKey))
+            .filter(jobKey -> !MANUAL_ONLY_JOB_KEYS.contains(jobKey))
+            .toList();
+    }
 
     private final JobExecutionRepository repository;
     private final Clock clock;
@@ -176,7 +201,7 @@ public class JobExecutionCoordinator {
         String idempotencyKey,
         JobTask task
     ) {
-        return execute(jobKey, idempotencyKey, task, false);
+        return execute(jobKey, idempotencyKey, task, false, false);
     }
 
     JobExecution executeManually(
@@ -192,14 +217,90 @@ public class JobExecutionCoordinator {
         if (NON_EXECUTABLE_JOB_KEYS.contains(jobKey)) {
             throw new IllegalArgumentException("The requested job has no standalone adapter.");
         }
-        return execute(jobKey, idempotencyKey, task, true);
+        return execute(jobKey, idempotencyKey, task, true, false);
+    }
+
+    JobExecution executeManuallyOnce(
+        String jobKey,
+        String idempotencyKey,
+        JobTask task
+    ) {
+        if (!manualExecutionEnabled || schedulerEnabled) {
+            throw new IllegalStateException(
+                "Manual pipeline execution is disabled or automatic scheduling is active."
+            );
+        }
+        if (NON_EXECUTABLE_JOB_KEYS.contains(jobKey)) {
+            throw new IllegalArgumentException("The requested job has no standalone adapter.");
+        }
+        return execute(jobKey, idempotencyKey, task, true, true);
+    }
+
+    public JobExecution skipMarketClosed(String jobKey, String idempotencyKey) {
+        ScheduledJobDefinition definition = definition(jobKey);
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            throw new IllegalArgumentException("A non-empty idempotency key is required.");
+        }
+        Optional<JobExecution> existing =
+            repository.findByIdempotencyKey(jobKey, idempotencyKey);
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+
+        String executionId = UUID.randomUUID().toString();
+        Optional<DurableJobLease> acquiredLease = DurableJobLease.tryAcquire(
+            repository,
+            clock,
+            jobKey,
+            executionId,
+            LEASE_DURATION,
+            LEASE_HEARTBEAT_INTERVAL,
+            Thread.currentThread()
+        );
+        if (acquiredLease.isEmpty()) {
+            existing = repository.findByIdempotencyKey(jobKey, idempotencyKey);
+            if (existing.isPresent()) {
+                return existing.get();
+            }
+            JobExecution overlap = terminal(
+                definition,
+                idempotencyKey,
+                JobExecutionState.SKIPPED_OVERLAP,
+                0,
+                null,
+                null,
+                executionId
+            );
+            repository.save(overlap);
+            return overlap;
+        }
+
+        try (DurableJobLease lease = acquiredLease.get()) {
+            existing = repository.findByIdempotencyKey(jobKey, idempotencyKey);
+            if (existing.isPresent()) {
+                return existing.get();
+            }
+            lease.assertOwned();
+            JobExecution skipped = terminal(
+                definition,
+                idempotencyKey,
+                JobExecutionState.SKIPPED_MARKET_CLOSED,
+                0,
+                null,
+                "MARKET_CLOSED",
+                executionId
+            );
+            repository.save(skipped);
+            return skipped;
+        }
     }
 
     private JobExecution execute(
         String jobKey,
         String idempotencyKey,
         JobTask task,
-        boolean manual
+        boolean manual,
+        boolean rejectExisting
     ) {
         ScheduledJobDefinition definition = definition(jobKey);
         if (!manual && (!schedulerEnabled || !definition.enabled()
@@ -219,8 +320,12 @@ public class JobExecutionCoordinator {
         if (task == null) {
             throw new IllegalArgumentException("A job task is required.");
         }
+        repository.recoverExpiredRunningExecutions(jobKey, clock.instant());
         var existing = repository.findByIdempotencyKey(jobKey, idempotencyKey);
         if (existing.isPresent()) {
+            if (rejectExisting) {
+                throw new DuplicateExecutionException(jobKey);
+            }
             return existing.get();
         }
 
@@ -235,8 +340,12 @@ public class JobExecutionCoordinator {
             Thread.currentThread()
         );
         if (acquiredLease.isEmpty()) {
+            repository.recoverExpiredRunningExecutions(jobKey, clock.instant());
             existing = repository.findByIdempotencyKey(jobKey, idempotencyKey);
             if (existing.isPresent()) {
+                if (rejectExisting) {
+                    throw new DuplicateExecutionException(jobKey);
+                }
                 return existing.get();
             }
             Instant now = clock.instant();
@@ -257,8 +366,12 @@ public class JobExecutionCoordinator {
         DurableJobLease lease = acquiredLease.get();
 
         try {
+            repository.recoverExpiredRunningExecutions(jobKey, clock.instant());
             existing = repository.findByIdempotencyKey(jobKey, idempotencyKey);
             if (existing.isPresent()) {
+                if (rejectExisting) {
+                    throw new DuplicateExecutionException(jobKey);
+                }
                 return existing.get();
             }
             Instant startedAt = clock.instant();

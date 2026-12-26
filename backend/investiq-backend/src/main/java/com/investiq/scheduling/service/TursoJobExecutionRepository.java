@@ -6,6 +6,7 @@ import com.investiq.scheduling.model.JobExecution;
 import com.investiq.scheduling.model.JobExecutionState;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
@@ -60,6 +61,64 @@ public class TursoJobExecutionRepository implements JobExecutionRepository {
     }
 
     @Override
+    public List<JobExecution> findRunningExecutions(String jobKey) {
+        JsonNode rows = turso.executeScheduledJobStatement(
+            "SELECT execution_id, job_key, idempotency_key, status, "
+                + "started_at, finished_at, error_code, "
+                + "json_extract(metadata_json, '$.attempt') AS attempt, "
+                + "json_extract(metadata_json, '$.maxAttempts') AS max_attempts "
+                + "FROM investiq_job_executions "
+                + "WHERE job_key = ? AND status = 'RUNNING' "
+                + "ORDER BY started_at DESC",
+            List.of(jobKey)
+        );
+        List<JobExecution> executions = new ArrayList<>();
+        if (rows.isArray()) {
+            for (JsonNode row : rows) {
+                executions.add(execution(row));
+            }
+        }
+        return List.copyOf(executions);
+    }
+
+    @Override
+    public List<String> findActiveLeaseKeys(List<String> leaseKeys, Instant now) {
+        List<String> keys = leaseKeys == null
+            ? List.of()
+            : leaseKeys.stream().filter(key -> key != null && !key.isBlank())
+                .distinct().sorted().toList();
+        if (keys.isEmpty()) {
+            return List.of();
+        }
+        if (now == null) {
+            throw new IllegalArgumentException("Active lease lookup requires a timestamp.");
+        }
+        String placeholders = String.join(
+            ", ",
+            java.util.Collections.nCopies(keys.size(), "?")
+        );
+        List<Object> arguments = new ArrayList<>(keys);
+        arguments.add(timestamp(now));
+        JsonNode rows = turso.executeScheduledJobStatement(
+            "SELECT lease_key FROM investiq_job_leases "
+                + "WHERE lease_key IN (" + placeholders + ") AND expires_at > ? "
+                + "ORDER BY lease_key",
+            arguments
+        );
+        if (rows == null || !rows.isArray()) {
+            throw new IllegalStateException("Turso returned invalid active lease rows.");
+        }
+        List<String> active = new ArrayList<>();
+        for (JsonNode row : rows) {
+            String leaseKey = nullableText(row.path("lease_key"));
+            if (leaseKey != null && !leaseKey.isBlank()) {
+                active.add(leaseKey);
+            }
+        }
+        return List.copyOf(active);
+    }
+
+    @Override
     public boolean tryAcquire(String jobKey, String executionId) {
         Instant now = Instant.now();
         JsonNode rows = turso.executeScheduledJobStatement(
@@ -89,19 +148,41 @@ public class TursoJobExecutionRepository implements JobExecutionRepository {
 
     @Override
     public void recoverExpiredRunningExecutions(Instant now) {
+        recoverExpiredRunningExecutions(null, now);
+    }
+
+    @Override
+    public void recoverExpiredRunningExecutions(String jobKey, Instant now) {
+        if (jobKey != null && jobKey.isBlank()) {
+            throw new IllegalArgumentException("A scoped job key must not be blank.");
+        }
+        String jobFilter = jobKey == null ? "" : "AND job_key = ? ";
+        List<Object> arguments = new ArrayList<>();
+        arguments.add(timestamp(now));
+        arguments.add(timestamp(now));
+        if (jobKey != null) {
+            arguments.add(jobKey);
+        }
+        arguments.add(timestamp(now));
         turso.executeScheduledJobStatement(
             "UPDATE investiq_job_executions "
-                + "SET status = 'FAILED', finished_at = ?, error_code = 'INTERRUPTED_LEASE_EXPIRED', "
+                + "SET status = 'FAILED', finished_at = ?, "
+                + "error_code = 'INTERRUPTED_LEASE_EXPIRED', "
                 + "metadata_json = json_set(COALESCE(metadata_json, '{}'), "
-                + "'$.recoveryReason', 'lease-expired') "
+                + "'$.recoveryReason', CASE WHEN EXISTS ("
+                + "SELECT 1 FROM investiq_job_leases l "
+                + "WHERE l.lease_key = investiq_job_executions.job_key "
+                + "AND l.owner <> investiq_job_executions.execution_id "
+                + "AND l.expires_at > ?) THEN 'lease-superseded' ELSE 'lease-expired' END) "
                 + "WHERE status = 'RUNNING' "
+                + jobFilter
                 + "AND NOT EXISTS ("
                 + "SELECT 1 FROM investiq_job_leases l "
                 + "WHERE l.lease_key = investiq_job_executions.job_key "
                 + "AND l.owner = investiq_job_executions.execution_id "
                 + "AND l.expires_at > ?"
                 + ")",
-            List.of(timestamp(now), timestamp(now))
+            arguments
         );
     }
 
@@ -109,13 +190,14 @@ public class TursoJobExecutionRepository implements JobExecutionRepository {
     public boolean renew(String jobKey, String executionId, Instant expiresAt) {
         JsonNode rows = turso.executeScheduledJobStatement(
             "UPDATE investiq_job_leases SET expires_at = ?, updated_at = ? "
-                + "WHERE lease_key = ? AND owner = ? "
+                + "WHERE lease_key = ? AND owner = ? AND expires_at > ? "
                 + "RETURNING lease_key",
             List.of(
                 timestamp(expiresAt),
                 timestamp(Instant.now()),
                 jobKey,
-                executionId
+                executionId,
+                timestamp(Instant.now())
             )
         );
         return rows.isArray() && !rows.isEmpty();
@@ -134,6 +216,7 @@ public class TursoJobExecutionRepository implements JobExecutionRepository {
                 + "error_code = excluded.error_code, "
                 + "metadata_json = excluded.metadata_json "
                 + "WHERE investiq_job_executions.execution_id = excluded.execution_id "
+                + "AND investiq_job_executions.status = 'RUNNING' "
                 + "RETURNING execution_id",
             args(
                 execution.executionId(),
@@ -166,8 +249,11 @@ public class TursoJobExecutionRepository implements JobExecutionRepository {
         if (!rows.isArray() || rows.isEmpty()) {
             return Optional.empty();
         }
-        JsonNode row = rows.get(0);
-        return Optional.of(new JobExecution(
+        return Optional.of(execution(rows.get(0)));
+    }
+
+    private JobExecution execution(JsonNode row) {
+        return new JobExecution(
             row.path("execution_id").asText(),
             row.path("job_key").asText(),
             row.path("idempotency_key").asText(),
@@ -177,7 +263,7 @@ public class TursoJobExecutionRepository implements JobExecutionRepository {
             Instant.parse(row.path("started_at").asText()),
             parseTimestamp(row.path("finished_at")),
             nullableText(row.path("error_code"))
-        ));
+        );
     }
 
     private String timestamp(Instant value) {

@@ -20,7 +20,9 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
+import java.nio.charset.StandardCharsets;
 import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -354,6 +356,128 @@ class TursoEquityPublicationStoreTests {
     }
 
     @Test
+    void selectsCanonicalAliasesAndPreservesLegacyOnlyFundamentals() throws Exception {
+        String canonicalKey = "NSE_EQ|INE000PAIR0001";
+        String legacyPairKey = legacyInstrumentKey(canonicalKey);
+        String otherCanonicalKey = "NSE_EQ|INE000OTHER0001";
+        List<String> singletonSymbols = List.of(
+            "EBIX", "GLFL", "MBLINFRA", "MIRZAINT", "TICL"
+        );
+        try (Connection connection = DriverManager.getConnection(
+            "jdbc:sqlite:" + temporaryDirectory.resolve("identity-reconciliation.sqlite")
+        )) {
+            ScriptUtils.executeSqlScript(
+                connection,
+                new ClassPathResource("db/turso-migration/V001__investiq_market_data.sql")
+            );
+            insertCatalogInstrument(
+                connection,
+                canonicalKey,
+                "PAIR",
+                "UPSTOX",
+                "MIC_ISIN",
+                "{\"upstox_instrument_key\":\"" + canonicalKey + "\"}",
+                "PAIR",
+                "INE000PAIR0001"
+            );
+            insertCatalogInstrument(
+                connection,
+                legacyPairKey,
+                "PAIR",
+                "LEGACY_GGHP",
+                "LEGACY_PROVIDER_KEY",
+                "{\"legacy_gghp\":\"" + canonicalKey + "\"}",
+                "PAIR",
+                "INE000PAIR0001"
+            );
+            insertCatalogInstrument(
+                connection,
+                otherCanonicalKey,
+                "OTHER",
+                "UPSTOX",
+                "MIC_ISIN",
+                "{\"upstox_instrument_key\":\"" + otherCanonicalKey + "\"}",
+                "OTHER",
+                "INE000OTHER0001"
+            );
+            for (String ticker : singletonSymbols) {
+                String singletonKey = "NSE_EQ|INE" + ticker;
+                insertCatalogInstrument(
+                    connection,
+                    legacyInstrumentKey(singletonKey),
+                    ticker,
+                    "LEGACY_GGHP",
+                    "LEGACY_PROVIDER_KEY",
+                    "{\"legacy_gghp\":\"" + singletonKey + "\"}",
+                    ticker,
+                    "INE" + ticker
+                );
+                insertFundamental(
+                    connection,
+                    ticker,
+                    legacyInstrumentKey(singletonKey)
+                );
+            }
+            insertHistory(
+                connection,
+                canonicalKey,
+                "UPSTOX",
+                "[{\"trade_date\":\"2026-01-02\",\"close\":\"12.0\"}]"
+            );
+            insertHistory(
+                connection,
+                canonicalKey,
+                "LEGACY_GGHP_RECONCILED",
+                "[{\"trade_date\":\"2026-01-01\",\"close\":\"11.0\"}]"
+            );
+
+            HttpTursoResearchRepository turso = mock(HttpTursoResearchRepository.class);
+            when(turso.executeScheduledJobStatement(anyString(), anyList()))
+                .thenAnswer(invocation -> executeSql(
+                    connection,
+                    invocation.getArgument(0),
+                    invocation.getArgument(1)
+                ));
+            TursoEquityPublicationStore store =
+                new TursoEquityPublicationStore(turso, mapper);
+
+            List<JsonNode> inputs = store.loadInputsAfter("", 100, "synthetic");
+
+            assertThat(inputs).hasSize(7);
+            assertThat(inputs).extracting(row -> row.path("instrument_key").asText())
+                .contains(canonicalKey, otherCanonicalKey)
+                .doesNotContain(legacyPairKey);
+            assertThat(inputs.stream()
+                .map(row -> row.path("mic").asText() + "|" + row.path("ticker").asText())
+                .distinct()
+                .toList())
+                .hasSize(7);
+            for (String ticker : singletonSymbols) {
+                JsonNode singleton = inputs.stream()
+                    .filter(row -> ticker.equals(row.path("ticker").asText()))
+                    .findFirst()
+                    .orElseThrow();
+                assertThat(singleton.path("instrument_key").asText())
+                    .isEqualTo(legacyInstrumentKey("NSE_EQ|INE" + ticker));
+                assertThat(singleton.path("fundamentals_json").asText())
+                    .contains("\"symbol\":\"" + ticker + "\"");
+            }
+            JsonNode canonicalInput = inputs.stream()
+                .filter(row -> canonicalKey.equals(row.path("instrument_key").asText()))
+                .findFirst()
+                .orElseThrow();
+            JsonNode mergedHistory = mapper.readTree(
+                canonicalInput.path("history_json").asText()
+            );
+            assertThat(mergedHistory).hasSize(2);
+            assertThat(mergedHistory.get(0).path("trade_date").asText())
+                .isEqualTo("2026-01-01");
+            assertThat(mergedHistory.get(1).path("trade_date").asText())
+                .isEqualTo("2026-01-02");
+        }
+    }
+
+    @Test
     void resumesMatchingStagingPublicationAfterInsertConflict() {
         HttpTursoResearchRepository turso = mock(HttpTursoResearchRepository.class);
         when(turso.executeScheduledJobStatement(anyString(), anyList()))
@@ -438,6 +562,79 @@ class TursoEquityPublicationStoreTests {
             }
             statement.executeBatch();
         }
+    }
+
+    private void insertCatalogInstrument(
+        Connection connection,
+        String instrumentKey,
+        String ticker,
+        String identitySource,
+        String identityScheme,
+        String providerIds,
+        String tradingSymbol,
+        String isin
+    ) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+            "INSERT INTO investiq_instruments ("
+                + "instrument_key, mic, exchange, identity_scheme, ticker, "
+                + "trading_symbol, isin, identity_source, provider_ids_json, "
+                + "source_payload_json, synced_at"
+                + ") VALUES (?, 'XNSE', 'NSE', ?, ?, ?, ?, ?, ?, '{}', ?)"
+        )) {
+            statement.setString(1, instrumentKey);
+            statement.setString(2, identityScheme);
+            statement.setString(3, ticker);
+            statement.setString(4, tradingSymbol);
+            statement.setString(5, isin);
+            statement.setString(6, identitySource);
+            statement.setString(7, providerIds);
+            statement.setString(8, "2026-01-01T00:00:00Z");
+            statement.executeUpdate();
+        }
+    }
+
+    private void insertFundamental(
+        Connection connection,
+        String ticker,
+        String instrumentKey
+    ) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+            "INSERT INTO investiq_equity_fundamentals ("
+                + "source, provider_symbol, instrument_key, status, payload_json, synced_at"
+                + ") VALUES ('YAHOO_QUERY', ?, ?, 'OK', ?, ?)"
+        )) {
+            statement.setString(1, ticker + ".NS");
+            statement.setString(2, instrumentKey);
+            statement.setString(3, "{\"symbol\":\"" + ticker + "\",\"revenue\":1}");
+            statement.setString(4, "2026-01-01T00:00:00Z");
+            statement.executeUpdate();
+        }
+    }
+
+    private void insertHistory(
+        Connection connection,
+        String instrumentKey,
+        String source,
+        String candles
+    ) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+            "INSERT INTO investiq_equity_history ("
+                + "instrument_key, source, candles_json, bar_count, synced_at"
+                + ") VALUES (?, ?, ?, 1, ?)"
+        )) {
+            statement.setString(1, instrumentKey);
+            statement.setString(2, source);
+            statement.setString(3, candles);
+            statement.setString(4, "2026-01-01T00:00:00Z");
+            statement.executeUpdate();
+        }
+    }
+
+    private String legacyInstrumentKey(String canonicalKey) {
+        String encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(
+            canonicalKey.getBytes(StandardCharsets.UTF_8)
+        );
+        return "XNSE|LEGACY_GGHP:" + encoded;
     }
 
     private void insertPublicationLease(Connection connection) throws SQLException {

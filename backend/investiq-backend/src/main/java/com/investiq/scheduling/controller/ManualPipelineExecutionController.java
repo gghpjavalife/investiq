@@ -2,6 +2,9 @@ package com.investiq.scheduling.controller;
 
 import com.investiq.scheduling.model.ManualPipelineExecutionRequest;
 import com.investiq.scheduling.model.ManualPipelineExecutionResponse;
+import com.investiq.scheduling.model.ManualHistoryBackfillDryRunResponse;
+import com.investiq.scheduling.model.ManualHistoryBackfillExecutionResponse;
+import com.investiq.scheduling.model.ManualHistoryBackfillRequest;
 import com.investiq.scheduling.service.ManualPipelineExecutionService;
 import com.investiq.shared.dto.ApiResponse;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -38,5 +41,31 @@ public class ManualPipelineExecutionController {
         @RequestBody ManualPipelineExecutionRequest request
     ) {
         return ApiResponse.success(executionService.execute(request, operatorToken));
+    }
+
+    @PostMapping("/manual-history-backfill/dry-run")
+    public ApiResponse<ManualHistoryBackfillDryRunResponse> dryRunHistoryBackfill(
+        @RequestHeader(
+            name = ManualPipelineExecutionService.OPERATOR_HEADER,
+            required = false
+        ) String operatorToken,
+        @RequestBody ManualHistoryBackfillRequest request
+    ) {
+        return ApiResponse.success(
+            executionService.dryRunHistoryBackfill(request, operatorToken)
+        );
+    }
+
+    @PostMapping("/manual-history-backfill/execute")
+    public ApiResponse<ManualHistoryBackfillExecutionResponse> executeHistoryBackfill(
+        @RequestHeader(
+            name = ManualPipelineExecutionService.OPERATOR_HEADER,
+            required = false
+        ) String operatorToken,
+        @RequestBody ManualHistoryBackfillRequest request
+    ) {
+        return ApiResponse.success(
+            executionService.executeHistoryBackfill(request, operatorToken)
+        );
     }
 }

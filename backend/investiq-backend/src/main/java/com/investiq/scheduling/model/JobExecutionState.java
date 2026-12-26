@@ -6,5 +6,6 @@ public enum JobExecutionState {
     RUNNING,
     SUCCEEDED,
     FAILED,
-    SKIPPED_OVERLAP
+    SKIPPED_OVERLAP,
+    SKIPPED_MARKET_CLOSED
 }

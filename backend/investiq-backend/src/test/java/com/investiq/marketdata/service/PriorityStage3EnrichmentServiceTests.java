@@ -13,9 +13,14 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.investiq.marketdata.persistence.EquityPublicationStore;
 import java.time.Clock;
+import java.time.DayOfWeek;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.EnumSet;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 class PriorityStage3EnrichmentServiceTests {
@@ -69,17 +74,60 @@ class PriorityStage3EnrichmentServiceTests {
             mock(EquitySummaryPublicationService.class);
         when(publicationStore.loadActivePublication("NSE_BSE_EQUITIES"))
             .thenReturn(active(PUBLICATION_ID, 0));
+        Clock beforeSession = Clock.fixed(
+            Instant.parse("2026-01-06T02:00:00Z"),
+            ZoneOffset.UTC
+        );
+        MarketTradingCalendarService calendar = closedCalendar(beforeSession);
         PriorityStage3EnrichmentService service = service(
             publicationStore,
             pipeline,
             publication,
-            Clock.fixed(Instant.parse("2026-01-06T02:00:00Z"), ZoneOffset.UTC)
+            beforeSession,
+            calendar
         );
 
         var result = service.run("priority-1");
 
         assertThat(result.inScheduleWindow()).isFalse();
         verify(publicationStore, never()).loadActivePublication("NSE_BSE_EQUITIES");
+        verify(pipeline, never()).refreshPriorityEnrichment(
+            anyList(), org.mockito.ArgumentMatchers.anyString(),
+            org.mockito.ArgumentMatchers.anyString()
+        );
+    }
+
+    @Test
+    void closedExchangeCandidatesDoNotStartAnEnrichmentCheckpoint() {
+        EquityPublicationStore publicationStore = mock(EquityPublicationStore.class);
+        MarketDataPipelineService pipeline = mock(MarketDataPipelineService.class);
+        EquitySummaryPublicationService publication =
+            mock(EquitySummaryPublicationService.class);
+        when(publicationStore.loadActivePublication("NSE_BSE_EQUITIES"))
+            .thenReturn(active(PUBLICATION_ID, 1));
+        when(publicationStore.loadPriorityEnrichmentCandidates(
+            "NSE_BSE_EQUITIES", PUBLICATION_ID, 10
+        )).thenReturn(mapper.createArrayNode().add(
+            candidate("BSE_EQ|BSE_ONLY", true, 5, 1_000, 8)
+        ));
+        MarketTradingCalendarService calendar = new MarketTradingCalendarService(marketClock);
+        calendar.refresh(List.of(
+            calendarSnapshot(MarketExchange.NSE,
+                "https://www.nseindia.com/resources/exchange-communication-holidays"),
+            calendarSnapshot(MarketExchange.BSE,
+                "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx",
+                Set.of(LocalDate.parse("2026-01-06")))
+        ));
+
+        var result = service(
+            publicationStore,
+            pipeline,
+            publication,
+            marketClock,
+            calendar
+        ).run("priority-closed-bse");
+
+        assertThat(result.selected()).isZero();
         verify(pipeline, never()).refreshPriorityEnrichment(
             anyList(), org.mockito.ArgumentMatchers.anyString(),
             org.mockito.ArgumentMatchers.anyString()
@@ -178,13 +226,78 @@ class PriorityStage3EnrichmentServiceTests {
         EquitySummaryPublicationService publication,
         Clock clock
     ) {
-        return new PriorityStage3EnrichmentService(
+        return service(
             publicationStore,
             pipeline,
             publication,
             clock,
+            new MarketTradingCalendarService(clock)
+        );
+    }
+
+    private PriorityStage3EnrichmentService service(
+        EquityPublicationStore publicationStore,
+        MarketDataPipelineService pipeline,
+        EquitySummaryPublicationService publication,
+        Clock clock,
+        MarketTradingCalendarService tradingCalendar
+    ) {
+        return new PriorityStage3EnrichmentService(
+            publicationStore,
+            pipeline,
+            publication,
+            tradingCalendar,
+            clock,
             "NSE_BSE_EQUITIES",
             10
+        );
+    }
+
+    private MarketTradingCalendarService closedCalendar(Clock clock) {
+        MarketTradingCalendarService calendar = new MarketTradingCalendarService(clock);
+        calendar.refresh(List.of(
+            calendarSnapshot(MarketExchange.NSE,
+                "https://www.nseindia.com/resources/exchange-communication-holidays"),
+            calendarSnapshot(MarketExchange.BSE,
+                "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx")
+        ));
+        return calendar;
+    }
+
+    private MarketTradingCalendarSnapshot calendarSnapshot(
+        MarketExchange exchange,
+        String sourceUrl
+    ) {
+        return calendarSnapshot(exchange, sourceUrl, java.util.Set.of());
+    }
+
+    private MarketTradingCalendarSnapshot calendarSnapshot(
+        MarketExchange exchange,
+        String sourceUrl,
+        java.util.Set<LocalDate> holidayDates
+    ) {
+        return new MarketTradingCalendarSnapshot(
+            exchange,
+            MarketSegment.EQUITY_CASH,
+            LocalDate.parse("2026-01-01"),
+            LocalDate.parse("2026-12-31"),
+            EnumSet.range(DayOfWeek.MONDAY, DayOfWeek.FRIDAY),
+            List.of(new MarketTradingCalendarSnapshot.SessionWindow(
+                LocalTime.of(9, 15),
+                LocalTime.of(15, 30)
+            )),
+            holidayDates.stream()
+                .map(date -> new MarketTradingCalendarSnapshot.HolidayDeclaration(
+                    date,
+                    exchange,
+                    MarketSegment.EQUITY_CASH,
+                    sourceUrl,
+                    LocalDate.parse("2026-01-01")
+                ))
+                .toList(),
+            List.of(),
+            sourceUrl,
+            LocalDate.parse("2026-01-01")
         );
     }
 

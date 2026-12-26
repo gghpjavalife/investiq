@@ -27,6 +27,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.TreeMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.zip.GZIPInputStream;
@@ -57,11 +58,20 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
     private static final long OPTION_REQUEST_INTERVAL_NANOS = Duration.ofMillis(500).toNanos();
     private static final Object OPTION_REQUEST_PACING_LOCK = new Object();
     private static long lastOptionRequestStartedNanos = Long.MIN_VALUE;
+    private static final Duration V3_DAILY_REQUEST_INTERVAL = Duration.ofMillis(1_200);
+    private static final Object V3_DAILY_REQUEST_PACING_LOCK = new Object();
+    private static long nextV3DailyRequestNanos;
+    private static boolean v3DailyRequestPacingInitialized;
 
     private enum FnoEligibility {
         ELIGIBLE,
         INELIGIBLE,
         UNKNOWN
+    }
+
+    private enum HistoryApiVersion {
+        V2,
+        V3
     }
 
     private record FnoEligibilityIndex(
@@ -300,6 +310,43 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
             case EQUITY_FUNDAMENTALS -> fetchFundamentals(instruments);
             case RESEARCH_ENRICHMENT -> fetchResearchEnrichment(instruments);
         };
+    }
+
+    @Override
+    public void validateDailyHistoryV3Range(LocalDate fromDate, LocalDate toDate) {
+        if (fromDate == null || toDate == null || fromDate.isAfter(toDate)) {
+            throw new IllegalArgumentException("A valid history date range is required.");
+        }
+        if (fromDate.isBefore(LocalDate.of(2000, 1, 1))) {
+            throw new IllegalArgumentException(
+                "Upstox V3 daily history is available only from 2000-01-01."
+            );
+        }
+        if (fromDate.isBefore(toDate.minusYears(10))) {
+            throw new IllegalArgumentException(
+                "Upstox V3 daily history requests are limited to ten years."
+            );
+        }
+    }
+
+    @Override
+    public String resolveDailyHistoryV3InstrumentKey(MarketDataInstrument instrument) {
+        return upstoxHistoryInstrumentKey(instrument);
+    }
+
+    @Override
+    public List<MarketDataPipelineRecord> fetchDailyHistoryV3(
+        List<MarketDataInstrument> instruments,
+        LocalDate fromDate,
+        LocalDate toDate
+    ) {
+        return fetchHistory(
+            requireToken(),
+            instruments,
+            fromDate,
+            toDate,
+            HistoryApiVersion.V3
+        );
     }
 
     @Override
@@ -1290,24 +1337,45 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
         LocalDate fromDate,
         LocalDate toDate
     ) {
+        return fetchHistory(
+            token,
+            instruments,
+            fromDate,
+            toDate,
+            HistoryApiVersion.V2
+        );
+    }
+
+    private List<MarketDataPipelineRecord> fetchHistory(
+        String token,
+        List<MarketDataInstrument> instruments,
+        LocalDate fromDate,
+        LocalDate toDate,
+        HistoryApiVersion apiVersion
+    ) {
         if (instruments == null || instruments.isEmpty()) {
             return List.of();
         }
-        if (fromDate == null || toDate == null || fromDate.isAfter(toDate)) {
+        if (apiVersion == HistoryApiVersion.V3) {
+            validateDailyHistoryV3Range(fromDate, toDate);
+        } else if (fromDate == null || toDate == null || fromDate.isAfter(toDate)) {
             throw new IllegalArgumentException("A valid history date range is required.");
         }
         List<MarketDataPipelineRecord> records = new ArrayList<>();
         for (MarketDataInstrument instrument : instruments) {
             String providerInstrumentKey = upstoxHistoryInstrumentKey(instrument);
-            String url = upstoxBaseUrl + "/v2/historical-candle/"
-                + encode(providerInstrumentKey) + "/day/"
+            String url = upstoxBaseUrl
+                + (apiVersion == HistoryApiVersion.V3
+                    ? "/v3/historical-candle/" + encode(providerInstrumentKey) + "/days/1/"
+                    : "/v2/historical-candle/" + encode(providerInstrumentKey) + "/day/")
                 + toDate + "/" + fromDate;
             JsonNode response;
             try {
                 response = getJson(
                     url,
                     Map.of("Authorization", "Bearer " + token, "Accept", "application/json"),
-                    false
+                    false,
+                    apiVersion == HistoryApiVersion.V3
                 );
             } catch (IllegalStateException failure) {
                 throw new IllegalStateException(
@@ -1497,7 +1565,19 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
     }
 
     private JsonNode getJson(String url, Map<String, String> headers, boolean gzipAllowed) {
+        return getJson(url, headers, gzipAllowed, false);
+    }
+
+    private JsonNode getJson(
+        String url,
+        Map<String, String> headers,
+        boolean gzipAllowed,
+        boolean paceV3DailyRequest
+    ) {
         for (int attempt = 0; attempt < 3; attempt++) {
+            if (paceV3DailyRequest) {
+                paceV3DailyRequest();
+            }
             HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofSeconds(30))
                 .GET();
@@ -1510,7 +1590,7 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
                 int status = response.statusCode();
                 byte[] body = response.body();
                 if (status == 429 || status >= 500) {
-                    Duration delay = retryDelay(response, attempt);
+                    Duration delay = retryDelay(response, attempt, paceV3DailyRequest);
                     if (attempt == 2) {
                         throw new RetryableMarketDataException(
                             "Market-data provider remained unavailable (HTTP "
@@ -1556,18 +1636,51 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
     }
 
     private Duration retryDelay(HttpResponse<?> response, int attempt) {
+        return retryDelay(response, attempt, false);
+    }
+
+    private Duration retryDelay(
+        HttpResponse<?> response,
+        int attempt,
+        boolean honorFullRetryAfter
+    ) {
         if (response.statusCode() == 429) {
             Duration retryAfter = HttpRetryAfter.parse(
                 response.headers().firstValue("Retry-After").orElse(null),
                 Instant.now()
             );
             if (retryAfter != null) {
+                if (honorFullRetryAfter) {
+                    return retryAfter;
+                }
                 return retryAfter.compareTo(Duration.ofSeconds(10)) > 0
                     ? Duration.ofSeconds(10)
                     : retryAfter;
             }
         }
         return Duration.ofMillis(500L << attempt);
+    }
+
+    private void paceV3DailyRequest() {
+        synchronized (V3_DAILY_REQUEST_PACING_LOCK) {
+            if (v3DailyRequestPacingInitialized) {
+                long waitNanos = nextV3DailyRequestNanos - System.nanoTime();
+                if (waitNanos > 0) {
+                    try {
+                        TimeUnit.NANOSECONDS.sleep(waitNanos);
+                    } catch (InterruptedException exception) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(
+                            "Upstox V3 daily history request was interrupted.",
+                            exception
+                        );
+                    }
+                }
+            }
+            nextV3DailyRequestNanos =
+                System.nanoTime() + V3_DAILY_REQUEST_INTERVAL.toNanos();
+            v3DailyRequestPacingInitialized = true;
+        }
     }
 
     private String providerErrorDiagnostic(byte[] body) {

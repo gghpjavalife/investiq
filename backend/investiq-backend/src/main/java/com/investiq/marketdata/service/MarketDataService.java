@@ -48,7 +48,7 @@ public class MarketDataService {
             return new MarketDataSnapshot<>(null, unavailable("No quote is available for this instrument."));
         }
         ProviderMarketDataSnapshot raw = snapshot.get();
-        MarketDataMetadata metadata = metadata(raw.fetchedAt());
+        MarketDataMetadata metadata = metadata(key, raw.fetchedAt());
         MarketQuote quote = metadata.freshness() == MarketDataFreshness.FUTURE_TIMESTAMP
             ? null
             : normalizer.normalizeQuote(key, raw.quote());
@@ -65,7 +65,7 @@ public class MarketDataService {
             );
         }
         ProviderMarketDataSnapshot raw = snapshot.get();
-        MarketDataMetadata metadata = metadata(raw.fetchedAt());
+        MarketDataMetadata metadata = metadata(key, raw.fetchedAt());
         List<OhlcvBar> candles = metadata.freshness() == MarketDataFreshness.FUTURE_TIMESTAMP
             ? List.of()
             : normalizer.normalizeDailyCandles(raw.dailyCandles());
@@ -111,7 +111,7 @@ public class MarketDataService {
         );
     }
 
-    private MarketDataMetadata metadata(Instant fetchedAt) {
+    private MarketDataMetadata metadata(String instrumentKey, Instant fetchedAt) {
         Instant now = clock.instant();
         if (fetchedAt == null) {
             return unavailable("Provider did not supply a fetch timestamp.");
@@ -134,7 +134,11 @@ public class MarketDataService {
             fetchedAt,
             ageSeconds,
             quoteTtlSeconds,
-            marketHours.isMarketOpen(now),
+            marketHours.isMarketOpen(
+                marketExchange(instrumentKey),
+                MarketSegment.EQUITY_CASH,
+                now
+            ),
             MarketHoursService.MARKET_ZONE.getId(),
             message
         );
@@ -151,5 +155,10 @@ public class MarketDataService {
             MarketHoursService.MARKET_ZONE.getId(),
             message
         );
+    }
+
+    private MarketExchange marketExchange(String instrumentKey) {
+        String prefix = instrumentKey.substring(0, instrumentKey.indexOf('|'));
+        return MarketExchange.fromInstrumentExchange(prefix).orElse(MarketExchange.NSE);
     }
 }

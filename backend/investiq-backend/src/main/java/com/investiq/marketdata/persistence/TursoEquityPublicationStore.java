@@ -2,7 +2,10 @@ package com.investiq.marketdata.persistence;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.investiq.marketdata.service.EquityCandleHistory;
+import com.investiq.marketdata.service.LegacyInstrumentIdentityMapping;
 import com.investiq.marketdata.service.MarketDataCache;
 import com.investiq.marketdata.service.MarketDataCache.Kind;
 import com.investiq.portfolio.repository.HttpTursoResearchRepository;
@@ -95,43 +98,29 @@ public class TursoEquityPublicationStore implements EquityPublicationStore {
 
     private JsonNode loadInputPage(String cursor, int limit) {
         String now = Instant.now().toString();
-        JsonNode rows = turso.executeScheduledJobStatement(
-            "SELECT i.instrument_key, i.ticker, i.exchange, i.mic, i.segment, "
-                + "i.instrument_type, i.source_payload_json AS instrument_json, "
-                + "q.quote_payload_json AS quote_json, h.candles_json AS history_json, "
-                + "(SELECT f.payload_json FROM investiq_equity_fundamentals f "
-                + "WHERE f.instrument_key = i.instrument_key AND f.source = 'YAHOO_QUERY' "
-                + "ORDER BY f.last_success_at DESC LIMIT 1) AS fundamentals_json, "
-                + "(SELECT e.payload_json FROM investiq_equity_enrichment e "
-                + "WHERE e.instrument_key = i.instrument_key "
-                + "AND e.source = 'YAHOO_QUERY' AND e.expires_at >= ? "
-                + "ORDER BY e.fetched_at DESC LIMIT 1) AS yahoo_enrichment_json, "
-                + "(SELECT e.expires_at FROM investiq_equity_enrichment e "
-                + "WHERE e.instrument_key = i.instrument_key "
-                + "AND e.source = 'YAHOO_QUERY' AND e.expires_at >= ? "
-                + "ORDER BY e.fetched_at DESC LIMIT 1) AS yahoo_enrichment_expires_at, "
-                + "(SELECT e.payload_json FROM investiq_equity_enrichment e "
-                + "WHERE e.instrument_key = i.instrument_key "
-                + "AND e.source = 'UPSTOX_OPTIONS' AND e.expires_at >= ? "
-                + "ORDER BY e.fetched_at DESC LIMIT 1) AS options_enrichment_json, "
-                + "(SELECT e.expires_at FROM investiq_equity_enrichment e "
-                + "WHERE e.instrument_key = i.instrument_key "
-                + "AND e.source = 'UPSTOX_OPTIONS' AND e.expires_at >= ? "
-                + "ORDER BY e.fetched_at DESC LIMIT 1) AS options_enrichment_expires_at, "
-                + "q.quote_timestamp "
-                + "FROM investiq_instruments i "
-                + "LEFT JOIN investiq_equity_prices q "
-                + "ON q.instrument_key = i.instrument_key AND q.source = 'UPSTOX' "
-                + "LEFT JOIN investiq_equity_history h "
-                + "ON h.instrument_key = i.instrument_key AND h.source = 'UPSTOX' "
-                + "WHERE i.is_active = 1 AND i.instrument_key > ? "
-                + "ORDER BY i.instrument_key LIMIT ?",
-            List.of(now, now, now, now, cursor, limit)
-        );
-        if (rows == null || !rows.isArray()) {
-            throw new IllegalStateException("Turso returned an invalid publication input page.");
+        int scanPageSize = Math.max(limit, 100);
+        String scanCursor = cursor;
+        ArrayNode selectedRows = objectMapper.createArrayNode();
+        while (selectedRows.size() < limit) {
+            JsonNode rows = loadInputScanPage(scanCursor, scanPageSize, now);
+            if (rows.isEmpty()) {
+                break;
+            }
+            for (JsonNode row : rows) {
+                scanCursor = text(row, "instrument_key");
+                if (!isVerifiedLegacyAlias(row)) {
+                    mergeReconciledHistory(row);
+                    selectedRows.add(row);
+                    if (selectedRows.size() == limit) {
+                        break;
+                    }
+                }
+            }
+            if (rows.size() < scanPageSize) {
+                break;
+            }
         }
-        for (JsonNode row : rows) {
+        for (JsonNode row : selectedRows) {
             cacheSourceJson(
                 row, "instrument_json", Kind.INSTRUMENTS, "UPSTOX+BSE",
                 Duration.ofHours(12)
@@ -157,7 +146,109 @@ public class TursoEquityPublicationStore implements EquityPublicationStore {
                 expiryTtl(row, "options_enrichment_expires_at")
             );
         }
-        return rows.deepCopy();
+        return selectedRows;
+    }
+
+    private JsonNode loadInputScanPage(String cursor, int limit, String now) {
+        JsonNode rows = turso.executeScheduledJobStatement(
+            "SELECT i.instrument_key, i.ticker, i.exchange, i.mic, i.segment, "
+                + "i.instrument_type, i.source_payload_json AS instrument_json, "
+                + "i.identity_source, i.trading_symbol, i.isin, "
+                + "i.provider_ids_json, canonical.instrument_key AS canonical_instrument_key, "
+                + "canonical.identity_source AS canonical_identity_source, "
+                + "canonical.ticker AS canonical_ticker, "
+                + "canonical.exchange AS canonical_exchange, "
+                + "canonical.mic AS canonical_mic, "
+                + "canonical.trading_symbol AS canonical_trading_symbol, "
+                + "canonical.isin AS canonical_isin, "
+                + "q.quote_payload_json AS quote_json, h.candles_json AS history_json, "
+                + "reconciled.candles_json AS reconciled_history_json, "
+                + "(SELECT f.payload_json FROM investiq_equity_fundamentals f "
+                + "WHERE f.instrument_key = i.instrument_key AND f.source = 'YAHOO_QUERY' "
+                + "ORDER BY f.last_success_at DESC LIMIT 1) AS fundamentals_json, "
+                + "(SELECT e.payload_json FROM investiq_equity_enrichment e "
+                + "WHERE e.instrument_key = i.instrument_key "
+                + "AND e.source = 'YAHOO_QUERY' AND e.expires_at >= ? "
+                + "ORDER BY e.fetched_at DESC LIMIT 1) AS yahoo_enrichment_json, "
+                + "(SELECT e.expires_at FROM investiq_equity_enrichment e "
+                + "WHERE e.instrument_key = i.instrument_key "
+                + "AND e.source = 'YAHOO_QUERY' AND e.expires_at >= ? "
+                + "ORDER BY e.fetched_at DESC LIMIT 1) AS yahoo_enrichment_expires_at, "
+                + "(SELECT e.payload_json FROM investiq_equity_enrichment e "
+                + "WHERE e.instrument_key = i.instrument_key "
+                + "AND e.source = 'UPSTOX_OPTIONS' AND e.expires_at >= ? "
+                + "ORDER BY e.fetched_at DESC LIMIT 1) AS options_enrichment_json, "
+                + "(SELECT e.expires_at FROM investiq_equity_enrichment e "
+                + "WHERE e.instrument_key = i.instrument_key "
+                + "AND e.source = 'UPSTOX_OPTIONS' AND e.expires_at >= ? "
+                + "ORDER BY e.fetched_at DESC LIMIT 1) AS options_enrichment_expires_at, "
+                + "q.quote_timestamp "
+                + "FROM investiq_instruments i "
+                + "LEFT JOIN investiq_instruments canonical "
+                + "ON canonical.instrument_key = "
+                + "json_extract(i.provider_ids_json, '$.legacy_gghp') "
+                + "AND canonical.is_active = 1 "
+                + "LEFT JOIN investiq_equity_prices q "
+                + "ON q.instrument_key = i.instrument_key AND q.source = 'UPSTOX' "
+                + "LEFT JOIN investiq_equity_history h "
+                + "ON h.instrument_key = i.instrument_key AND h.source = 'UPSTOX' "
+                + "LEFT JOIN investiq_equity_history reconciled "
+                + "ON reconciled.instrument_key = i.instrument_key "
+                + "AND reconciled.source = 'LEGACY_GGHP_RECONCILED' "
+                + "WHERE i.is_active = 1 AND i.instrument_key > ? "
+                + "ORDER BY i.instrument_key LIMIT ?",
+            List.of(now, now, now, now, cursor, limit)
+        );
+        if (rows == null || !rows.isArray()) {
+            throw new IllegalStateException("Turso returned an invalid publication input page.");
+        }
+        return rows;
+    }
+
+    private boolean isVerifiedLegacyAlias(JsonNode row) {
+        return LegacyInstrumentIdentityMapping.verified(
+            objectMapper,
+            text(row, "instrument_key"),
+            text(row, "identity_source"),
+            text(row, "ticker"),
+            text(row, "exchange"),
+            text(row, "mic"),
+            text(row, "trading_symbol"),
+            text(row, "isin"),
+            text(row, "provider_ids_json"),
+            text(row, "canonical_instrument_key"),
+            text(row, "canonical_identity_source"),
+            text(row, "canonical_ticker"),
+            text(row, "canonical_exchange"),
+            text(row, "canonical_mic"),
+            text(row, "canonical_trading_symbol"),
+            text(row, "canonical_isin")
+        ).isPresent();
+    }
+
+    private void mergeReconciledHistory(JsonNode row) {
+        String canonicalRaw = text(row, "history_json");
+        String reconciledRaw = text(row, "reconciled_history_json");
+        if (reconciledRaw == null || reconciledRaw.isBlank()) {
+            return;
+        }
+        try {
+            JsonNode canonical = canonicalRaw == null
+                ? null
+                : objectMapper.readTree(canonicalRaw);
+            JsonNode reconciled = objectMapper.readTree(reconciledRaw);
+            JsonNode merged = EquityCandleHistory.mergeByTradeDate(
+                objectMapper,
+                reconciled,
+                canonical
+            );
+            ((ObjectNode) row).put("history_json", merged.toString());
+        } catch (com.fasterxml.jackson.core.JsonProcessingException exception) {
+            throw new IllegalStateException(
+                "Stored equity history contains invalid JSON.",
+                exception
+            );
+        }
     }
 
     private void cacheSourceJson(

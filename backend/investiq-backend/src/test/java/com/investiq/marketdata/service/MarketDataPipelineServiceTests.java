@@ -8,13 +8,17 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.time.Clock;
+import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -25,6 +29,8 @@ import org.junit.jupiter.api.Test;
 class MarketDataPipelineServiceTests {
     private static final String FIRST_KEY = "NSE_EQ|INE000000001";
     private static final String SECOND_KEY = "NSE_EQ|INE000000002";
+    private static final Instant CATALOG_LAST_SUCCEEDED_AT =
+        Instant.parse("2026-01-05T00:00:00Z");
 
     private final ObjectMapper mapper = new ObjectMapper();
     private final Clock clock = Clock.fixed(
@@ -45,6 +51,49 @@ class MarketDataPipelineServiceTests {
         assertThat(store.checkpoint("UPSTOX+BSE", MarketDataPipelineDataset.INSTRUMENT_CATALOG)
             .path("running").asBoolean()).isFalse();
         assertThat(store.yahooMappingMarkerClears).isEqualTo(1);
+    }
+
+    @Test
+    void quoteSyncExcludesOnlyConfirmedClosedExchangeInstruments() {
+        Clock sessionClock = Clock.fixed(
+            Instant.parse("2026-01-06T04:00:00Z"),
+            ZoneOffset.UTC
+        );
+        MarketTradingCalendarService calendar =
+            new MarketTradingCalendarService(sessionClock);
+        calendar.refresh(List.of(
+            exchangeCalendar(MarketExchange.NSE, Set.of()),
+            exchangeCalendar(MarketExchange.BSE, Set.of(LocalDate.parse("2026-01-06")))
+        ));
+        MarketDataInstrument bse = new MarketDataInstrument(
+            "BSE_EQ|BSETEST",
+            "BSETEST",
+            "BSE",
+            "XBOM",
+            "{}",
+            "{}",
+            "SUCCEEDED",
+            "catalog-test-v1",
+            CATALOG_LAST_SUCCEEDED_AT
+        );
+        FakeSource source = new FakeSource(mapper);
+        FakeStore store = new FakeStore(
+            mapper,
+            List.of(bse, instrument(FIRST_KEY))
+        );
+        MarketDataPipelineService service = new MarketDataPipelineService(
+            source,
+            store,
+            new MarketHoursService(calendar, sessionClock),
+            mapper,
+            sessionClock,
+            10
+        );
+
+        service.executeScheduled("market-quotes-sync");
+
+        assertThat(source.quoteFetchCount).containsOnlyKeys(FIRST_KEY);
+        assertThat(source.quoteFetchCount).containsEntry(FIRST_KEY, 1);
     }
 
     @Test
@@ -134,6 +183,155 @@ class MarketDataPipelineServiceTests {
     }
 
     @Test
+    void historyBackfillDryRunDoesNotCallProviderOrWrite() {
+        FakeStore store = new FakeStore(mapper, List.of(instrument(FIRST_KEY)));
+        FakeSource source = new FakeSource(mapper);
+        MarketDataPipelineService service = service(source, store, 10);
+        LocalDate fromDate = LocalDate.parse("2025-12-03");
+        LocalDate toDate = LocalDate.parse("2025-12-08");
+
+        var dryRun = service.dryRunHistoryBackfill(
+            fromDate,
+            toDate,
+            List.of(FIRST_KEY)
+        );
+
+        assertThat(dryRun.selectedInstrumentCount()).isEqualTo(1);
+        assertThat(dryRun.estimatedProviderRequests()).isEqualTo(1);
+        assertThat(dryRun.expectedPersistenceBatches()).isEqualTo(1);
+        assertThat(dryRun.expectedInvocations()).isEqualTo(1);
+        assertThat(dryRun.checkpointIdentity()).contains(fromDate.toString())
+            .contains(toDate.toString());
+        assertThat(source.dailyHistoryV3Requests).isEmpty();
+        assertThat(store.upsertSources).isEmpty();
+        assertThat(store.checkpoints).isEmpty();
+    }
+
+    @Test
+    void historyBackfillUsesCanonicalKeysAndPreservesExistingCandles() {
+        ArrayNode existing = mapper.createArrayNode()
+            .add(candle("2025-12-03", "12.34"));
+        FakeStore store = new FakeStore(mapper, List.of(
+            instrument(FIRST_KEY),
+            instrument(SECOND_KEY),
+            instrument("LEGACY_GGHP|LEGACY-1")
+        ));
+        store.histories.put(FIRST_KEY, existing);
+        FakeSource source = new FakeSource(mapper);
+        source.dailyHistoryV3ByKey.put(FIRST_KEY, List.of(
+            candle("2025-12-02", "10.00"),
+            candle("2025-12-03", "99.99"),
+            candle("2025-12-04", "13.00"),
+            candle("2025-12-09", "14.00")
+        ));
+        source.emptyDailyHistoryV3Keys.add(SECOND_KEY);
+        LocalDate fromDate = LocalDate.parse("2025-12-03");
+        LocalDate toDate = LocalDate.parse("2025-12-08");
+
+        var result = service(source, store, 10).executeHistoryBackfill(
+            fromDate,
+            toDate,
+            List.of(SECOND_KEY, FIRST_KEY)
+        );
+
+        assertThat(result.complete()).isTrue();
+        assertThat(source.dailyHistoryV3Requests).containsExactly(FIRST_KEY, SECOND_KEY);
+        assertThat(source.dailyHistoryV3FromDate).isEqualTo(fromDate);
+        assertThat(source.dailyHistoryV3ToDate).isEqualTo(toDate);
+        assertThat(store.canonicalSelectionCalls).isEqualTo(1);
+        assertThat(store.lastHistoryReadSource).isEqualTo("UPSTOX");
+        assertThat(store.upsertSources).containsOnly("UPSTOX");
+        assertThat(store.histories.get(FIRST_KEY)).hasSize(2);
+        assertThat(store.histories.get(FIRST_KEY).get(0).path("trade_date").asText())
+            .isEqualTo("2025-12-03");
+        assertThat(store.histories.get(FIRST_KEY).get(0).path("close").asText())
+            .isEqualTo("12.34");
+        assertThat(store.histories.get(FIRST_KEY).get(1).path("trade_date").asText())
+            .isEqualTo("2025-12-04");
+        assertThat(store.histories).doesNotContainKey(SECOND_KEY);
+        assertThat(store.noHistoryMarkers).isEmpty();
+        assertThat(store.checkpoint(
+            result.checkpointIdentity(),
+            MarketDataPipelineDataset.EQUITY_HISTORY
+        ).path("status").asText()).isEqualTo("SUCCEEDED");
+        assertThat(store.checkpoint(
+            result.checkpointIdentity(),
+            MarketDataPipelineDataset.EQUITY_HISTORY
+        ).path("running").asBoolean()).isFalse();
+        assertThat(store.checkpoints).doesNotContainKey(
+            "UPSTOX:" + MarketDataPipelineDataset.EQUITY_HISTORY
+        );
+    }
+
+    @Test
+    void historyBackfillResumesByRangeSpecificCheckpointWithoutRepeatingCompletedKeys() {
+        List<MarketDataInstrument> instruments = java.util.stream.IntStream.range(1, 402)
+            .mapToObj(index -> instrument(
+                "NSE_EQ|BACKFILL" + String.format(Locale.ROOT, "%04d", index)
+            ))
+            .toList();
+        List<String> keys = instruments.stream()
+            .map(MarketDataInstrument::instrumentKey)
+            .toList();
+        FakeStore store = new FakeStore(mapper, instruments);
+        FakeSource source = new FakeSource(mapper);
+        source.emptyDailyHistoryV3Keys.addAll(keys);
+        MarketDataPipelineService service = service(source, store, 10);
+        LocalDate fromDate = LocalDate.parse("2025-12-03");
+        LocalDate toDate = LocalDate.parse("2025-12-08");
+
+        var firstRun = service.executeHistoryBackfill(fromDate, toDate, keys);
+        var resumedDryRun = service.dryRunHistoryBackfill(fromDate, toDate, keys);
+        var differentRangeDryRun = service.dryRunHistoryBackfill(
+            fromDate,
+            toDate.plusDays(1),
+            keys
+        );
+        var resumedRun = service.executeHistoryBackfill(fromDate, toDate, keys);
+
+        assertThat(firstRun.complete()).isFalse();
+        assertThat(firstRun.providerRequestsThisInvocation()).isEqualTo(400);
+        assertThat(firstRun.remainingProviderRequests()).isEqualTo(1);
+        assertThat(resumedDryRun.checkpointStatus()).isEqualTo("RUNNING");
+        assertThat(resumedDryRun.remainingProviderRequests()).isEqualTo(1);
+        assertThat(resumedDryRun.resumeAfterInstrumentKey())
+            .isEqualTo(keys.get(399));
+        assertThat(differentRangeDryRun.checkpointStatus()).isEqualTo("NOT_STARTED");
+        assertThat(differentRangeDryRun.resumeAfterInstrumentKey()).isEmpty();
+        assertThat(resumedRun.complete()).isTrue();
+        assertThat(resumedRun.providerRequestsThisInvocation()).isEqualTo(1);
+        assertThat(source.dailyHistoryV3Requests).hasSize(401);
+        assertThat(source.dailyHistoryV3Requests.subList(0, 400))
+            .containsExactlyElementsOf(keys.subList(0, 400));
+        assertThat(source.dailyHistoryV3Requests.get(400)).isEqualTo(keys.get(400));
+        assertThat(store.noHistoryMarkers).isEmpty();
+    }
+
+    @Test
+    void historyBackfillRejectsLegacyAndDuplicateInstrumentKeysBeforeProviderCalls() {
+        FakeStore store = new FakeStore(mapper, List.of(instrument(FIRST_KEY)));
+        FakeSource source = new FakeSource(mapper);
+        MarketDataPipelineService service = service(source, store, 10);
+        LocalDate fromDate = LocalDate.parse("2025-12-03");
+        LocalDate toDate = LocalDate.parse("2025-12-08");
+
+        assertThatThrownBy(() -> service.dryRunHistoryBackfill(
+            fromDate,
+            toDate,
+            List.of("LEGACY_GGHP|LEGACY-1")
+        )).isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("canonical");
+        assertThatThrownBy(() -> service.dryRunHistoryBackfill(
+            fromDate,
+            toDate,
+            List.of(FIRST_KEY, FIRST_KEY)
+        )).isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("duplicates");
+        assertThat(source.dailyHistoryV3Requests).isEmpty();
+        assertThat(store.canonicalSelectionCalls).isZero();
+    }
+
+    @Test
     void failureResumesAtDurableCursorAndDoesNotRepeatCompletedPage() {
         FakeStore store = new FakeStore(
             mapper,
@@ -148,12 +346,76 @@ class MarketDataPipelineServiceTests {
         assertThat(source.quoteFetchCount.get(FIRST_KEY)).isEqualTo(1);
         assertThat(store.checkpoint("UPSTOX", MarketDataPipelineDataset.EQUITY_QUOTES)
             .path("cursor").asText()).isEqualTo(FIRST_KEY);
+        assertThat(store.checkpoint("UPSTOX", MarketDataPipelineDataset.EQUITY_QUOTES)
+            .path("catalog_last_succeeded_at").asText())
+            .isEqualTo(CATALOG_LAST_SUCCEEDED_AT.toString());
 
         source.failOnKey = null;
         assertThat(service.execute("market-quotes-sync")).isEqualTo(1);
         assertThat(source.quoteFetchCount.get(FIRST_KEY)).isEqualTo(1);
         assertThat(source.quoteFetchCount.get(SECOND_KEY)).isEqualTo(2);
         assertThat(store.datasetRows.get(MarketDataPipelineDataset.EQUITY_QUOTES)).hasSize(2);
+    }
+
+    @Test
+    void quoteResumeRestartsFromStartWhenCatalogFingerprintIsMissing() {
+        FakeStore store = new FakeStore(
+            mapper,
+            List.of(instrument(FIRST_KEY), instrument(SECOND_KEY))
+        );
+        store.checkpoints.put(
+            "UPSTOX:" + MarketDataPipelineDataset.EQUITY_QUOTES,
+            mapper.createObjectNode()
+                .put("running", true)
+                .put("cursor", FIRST_KEY)
+                .put("checkpoint_updated_at", clock.instant().minusSeconds(30).toString())
+        );
+        FakeSource source = new FakeSource(mapper);
+        source.failOnKey = SECOND_KEY;
+
+        assertThatThrownBy(() -> service(source, store, 1).execute("market-quotes-sync"))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("synthetic provider failure");
+
+        assertThat(source.quoteFetchCount).containsEntry(FIRST_KEY, 1)
+            .containsEntry(SECOND_KEY, 1);
+        assertThat(store.checkpoint("UPSTOX", MarketDataPipelineDataset.EQUITY_QUOTES)
+            .path("cursor").asText()).isEqualTo(FIRST_KEY);
+        assertThat(store.checkpoint("UPSTOX", MarketDataPipelineDataset.EQUITY_QUOTES)
+            .path("catalog_last_succeeded_at").asText())
+            .isEqualTo(CATALOG_LAST_SUCCEEDED_AT.toString());
+    }
+
+    @Test
+    void quoteResumeRestartsFromStartWhenCatalogFingerprintChanged() {
+        Instant currentCatalogLastSucceededAt = CATALOG_LAST_SUCCEEDED_AT.plusSeconds(60);
+        FakeStore store = new FakeStore(
+            mapper,
+            List.of(
+                instrument(FIRST_KEY, currentCatalogLastSucceededAt),
+                instrument(SECOND_KEY, currentCatalogLastSucceededAt)
+            )
+        );
+        store.checkpoints.put(
+            "UPSTOX:" + MarketDataPipelineDataset.EQUITY_QUOTES,
+            mapper.createObjectNode()
+                .put("running", true)
+                .put("cursor", FIRST_KEY)
+                .put("catalog_last_succeeded_at", CATALOG_LAST_SUCCEEDED_AT.toString())
+                .put("checkpoint_updated_at", clock.instant().minusSeconds(30).toString())
+        );
+        FakeSource source = new FakeSource(mapper);
+        source.failOnKey = SECOND_KEY;
+
+        assertThatThrownBy(() -> service(source, store, 1).execute("market-quotes-sync"))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("synthetic provider failure");
+
+        assertThat(source.quoteFetchCount).containsEntry(FIRST_KEY, 1)
+            .containsEntry(SECOND_KEY, 1);
+        assertThat(store.checkpoint("UPSTOX", MarketDataPipelineDataset.EQUITY_QUOTES)
+            .path("catalog_last_succeeded_at").asText())
+            .isEqualTo(currentCatalogLastSucceededAt.toString());
     }
 
     @Test
@@ -407,7 +669,7 @@ class MarketDataPipelineServiceTests {
         return new MarketDataPipelineService(
             source,
             store,
-            new MarketHoursService(new WeekdayOnlyMarketHolidayCalendar(), clock),
+            new MarketHoursService(new MarketTradingCalendarService(clock), clock),
             mapper,
             clock,
             batchSize
@@ -415,8 +677,55 @@ class MarketDataPipelineServiceTests {
     }
 
     private MarketDataInstrument instrument(String key) {
-        return new MarketDataInstrument(key, key.substring(key.indexOf('|') + 1),
-            "NSE", "XNSE", "{}", "{}");
+        return instrument(key, CATALOG_LAST_SUCCEEDED_AT);
+    }
+
+    private MarketDataInstrument instrument(String key, Instant catalogLastSucceededAt) {
+        return new MarketDataInstrument(
+            key,
+            key.substring(key.indexOf('|') + 1),
+            "NSE",
+            "XNSE",
+            "{}",
+            "{}",
+            "SUCCEEDED",
+            "catalog-test-v1",
+            catalogLastSucceededAt
+        );
+    }
+
+    private MarketTradingCalendarSnapshot exchangeCalendar(
+        MarketExchange exchange,
+        Set<LocalDate> holidayDates
+    ) {
+        String sourceUrl = exchange == MarketExchange.NSE
+            ? "https://www.nseindia.com/resources/exchange-communication-holidays"
+            : "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx";
+        List<MarketTradingCalendarSnapshot.HolidayDeclaration> holidays =
+            holidayDates.stream()
+                .map(date -> new MarketTradingCalendarSnapshot.HolidayDeclaration(
+                    date,
+                    exchange,
+                    MarketSegment.EQUITY_CASH,
+                    sourceUrl,
+                    LocalDate.parse("2026-01-01")
+                ))
+                .toList();
+        return new MarketTradingCalendarSnapshot(
+            exchange,
+            MarketSegment.EQUITY_CASH,
+            LocalDate.parse("2026-01-01"),
+            LocalDate.parse("2026-12-31"),
+            EnumSet.range(DayOfWeek.MONDAY, DayOfWeek.FRIDAY),
+            List.of(new MarketTradingCalendarSnapshot.SessionWindow(
+                LocalTime.of(9, 15),
+                LocalTime.of(15, 30)
+            )),
+            holidays,
+            List.of(),
+            sourceUrl,
+            LocalDate.parse("2026-01-01")
+        );
     }
 
     private ObjectNode candle(String date, String close) {
@@ -434,6 +743,10 @@ class MarketDataPipelineServiceTests {
         private final ObjectMapper mapper;
         private final Map<String, Integer> quoteFetchCount = new LinkedHashMap<>();
         private final Map<String, Integer> historyFetchCount = new LinkedHashMap<>();
+        private final List<String> dailyHistoryV3Requests = new ArrayList<>();
+        private final Map<String, List<JsonNode>> dailyHistoryV3ByKey =
+            new LinkedHashMap<>();
+        private final Set<String> emptyDailyHistoryV3Keys = new java.util.HashSet<>();
         private final Map<String, Integer> enrichmentFetchCount = new LinkedHashMap<>();
         private final Map<String, Set<String>> enrichmentFailures = new LinkedHashMap<>();
         private List<JsonNode> history = List.of();
@@ -442,6 +755,8 @@ class MarketDataPipelineServiceTests {
         private String failOnKey;
         private String failHistoryOnKey;
         private LocalDate lastHistoryFromDate;
+        private LocalDate dailyHistoryV3FromDate;
+        private LocalDate dailyHistoryV3ToDate;
         private boolean omitQuotes;
         private String omitQuoteKey;
 
@@ -460,6 +775,47 @@ class MarketDataPipelineServiceTests {
         @Override
         public boolean supports(MarketDataPipelineDataset dataset) {
             return true;
+        }
+
+        @Override
+        public void validateDailyHistoryV3Range(LocalDate fromDate, LocalDate toDate) {
+            if (fromDate == null || toDate == null || fromDate.isAfter(toDate)) {
+                throw new IllegalArgumentException("Invalid V3 history date range.");
+            }
+        }
+
+        @Override
+        public String resolveDailyHistoryV3InstrumentKey(MarketDataInstrument instrument) {
+            return instrument.instrumentKey();
+        }
+
+        @Override
+        public List<MarketDataPipelineRecord> fetchDailyHistoryV3(
+            List<MarketDataInstrument> instruments,
+            LocalDate fromDate,
+            LocalDate toDate
+        ) {
+            dailyHistoryV3FromDate = fromDate;
+            dailyHistoryV3ToDate = toDate;
+            MarketDataInstrument instrument = instruments.get(0);
+            dailyHistoryV3Requests.add(instrument.instrumentKey());
+            if (emptyDailyHistoryV3Keys.contains(instrument.instrumentKey())) {
+                throw new NoHistoryAvailableException(instrument.instrumentKey(), List.of());
+            }
+            ArrayNode candles = mapper.createArrayNode();
+            dailyHistoryV3ByKey.getOrDefault(instrument.instrumentKey(), List.of())
+                .forEach(candles::add);
+            return List.of(new MarketDataPipelineRecord(
+                instrument.instrumentKey(),
+                instrument.instrumentKey(),
+                instrument.ticker(),
+                instrument.exchange(),
+                instrument.mic(),
+                candles,
+                Instant.parse("2026-01-06T12:00:00Z"),
+                null,
+                null
+            ));
         }
 
         @Override
@@ -627,9 +983,13 @@ class MarketDataPipelineServiceTests {
             new LinkedHashMap<>();
         private final Map<String, JsonNode> checkpoints = new LinkedHashMap<>();
         private final Map<String, JsonNode> histories = new LinkedHashMap<>();
+        private final List<String> upsertSources = new ArrayList<>();
+        private final List<String> noHistoryMarkers = new ArrayList<>();
         private final Map<String, Set<String>> freshEnrichment = new LinkedHashMap<>();
         private final Map<String, int[]> insufficientHistoryMarkers = new LinkedHashMap<>();
         private int yahooMappingMarkerClears;
+        private int canonicalSelectionCalls;
+        private String lastHistoryReadSource;
 
         private FakeStore(ObjectMapper mapper, List<MarketDataInstrument> instruments) {
             this.mapper = mapper;
@@ -670,6 +1030,19 @@ class MarketDataPipelineServiceTests {
         }
 
         @Override
+        public List<MarketDataInstrument> loadActiveCanonicalInstrumentsByKeys(
+            List<String> keys
+        ) {
+            canonicalSelectionCalls++;
+            Set<String> requested = Set.copyOf(keys);
+            return instruments.stream()
+                .filter(instrument -> requested.contains(instrument.instrumentKey()))
+                .filter(instrument -> instrument.instrumentKey()
+                    .matches("(NSE_EQ|BSE_EQ)\\|.+"))
+                .toList();
+        }
+
+        @Override
         public Set<String> loadFreshEnrichmentKeys(
             String source,
             List<String> keys,
@@ -687,6 +1060,7 @@ class MarketDataPipelineServiceTests {
 
         @Override
         public Map<String, JsonNode> loadHistories(String source, List<String> keys) {
+            lastHistoryReadSource = source;
             Map<String, JsonNode> result = new LinkedHashMap<>();
             keys.forEach(key -> {
                 if (histories.containsKey(key)) {
@@ -697,11 +1071,17 @@ class MarketDataPipelineServiceTests {
         }
 
         @Override
+        public HistorySourceSummary summarizeHistorySource(String source) {
+            return new HistorySourceSummary(0, 0);
+        }
+
+        @Override
         public int upsert(
             MarketDataPipelineDataset dataset,
             String source,
             List<MarketDataPipelineRecord> records
         ) {
+            upsertSources.add(source);
             Map<String, String> tableHashes =
                 hashes.computeIfAbsent(dataset, ignored -> new LinkedHashMap<>());
             Map<String, JsonNode> tableRows =
@@ -726,6 +1106,11 @@ class MarketDataPipelineServiceTests {
                 }
             }
             return changed;
+        }
+
+        @Override
+        public void markNoHistoryAvailable(String instrumentKey, int validBarCount) {
+            noHistoryMarkers.add(instrumentKey);
         }
 
         @Override

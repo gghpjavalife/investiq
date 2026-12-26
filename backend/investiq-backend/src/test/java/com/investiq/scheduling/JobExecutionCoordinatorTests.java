@@ -3,6 +3,7 @@ package com.investiq.scheduling;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.investiq.scheduling.model.JobExecution;
 import com.investiq.scheduling.model.JobExecutionState;
 import com.investiq.scheduling.model.JobStatusResponse;
 import com.investiq.scheduling.model.ScheduledJobDefinition;
@@ -310,6 +311,159 @@ class JobExecutionCoordinatorTests {
             null
         ).orElseThrow();
         second.close();
+    }
+
+    @Test
+    void recoversSupersededExecutionButPreservesTheCurrentLeaseOwner() {
+        var repository = new InMemoryJobExecutionRepository();
+        Instant oldStartedAt = Instant.parse("2026-11-16T09:00:00Z");
+        Instant currentStartedAt = Instant.parse("2026-11-16T09:01:00Z");
+        repository.save(runningExecution("owner-old", "old-run", oldStartedAt));
+        assertThat(repository.tryAcquire("test-job", "owner-current")).isTrue();
+        repository.save(runningExecution("owner-current", "current-run", currentStartedAt));
+
+        var result = coordinator(repository, true, ENABLED_JOB).execute(
+            "test-job",
+            "overlapping-run",
+            () -> {
+                throw new AssertionError("A held lease must prevent another task.");
+            }
+        );
+
+        assertThat(result.state()).isEqualTo(JobExecutionState.SKIPPED_OVERLAP);
+        assertThat(repository.findByIdempotencyKey("test-job", "old-run"))
+            .get()
+            .satisfies(execution -> {
+                assertThat(execution.state()).isEqualTo(JobExecutionState.FAILED);
+                assertThat(execution.errorCode()).isEqualTo("INTERRUPTED_LEASE_EXPIRED");
+            });
+        assertThat(repository.findByIdempotencyKey("test-job", "current-run"))
+            .get()
+            .satisfies(execution ->
+                assertThat(execution.state()).isEqualTo(JobExecutionState.RUNNING));
+    }
+
+    @Test
+    void recoveryPreservesRunningExecutionWithMatchingActiveLease() {
+        var repository = new InMemoryJobExecutionRepository();
+        JobExecution active = runningExecution(
+            "active-owner",
+            "active-run",
+            Instant.parse("2026-11-16T09:00:00Z")
+        );
+        assertThat(repository.tryAcquire("test-job", active.executionId())).isTrue();
+        repository.save(active);
+
+        repository.recoverExpiredRunningExecutions(
+            "test-job",
+            Instant.parse("2026-11-16T10:00:00Z")
+        );
+
+        assertThat(repository.findByIdempotencyKey("test-job", "active-run"))
+            .contains(active);
+    }
+
+    @Test
+    void recoveryMarksExecutionWithReleasedLeaseAsInterrupted() {
+        var repository = new InMemoryJobExecutionRepository();
+        JobExecution orphan = runningExecution(
+            "expired-owner",
+            "expired-run",
+            Instant.parse("2026-11-16T09:00:00Z")
+        );
+        assertThat(repository.tryAcquire("test-job", orphan.executionId())).isTrue();
+        repository.save(orphan);
+        repository.release("test-job", orphan.executionId());
+
+        repository.recoverExpiredRunningExecutions(
+            "test-job",
+            Instant.parse("2026-11-16T10:00:00Z")
+        );
+
+        assertThat(repository.findByIdempotencyKey("test-job", "expired-run"))
+            .get()
+            .satisfies(execution -> {
+                assertThat(execution.state()).isEqualTo(JobExecutionState.FAILED);
+                assertThat(execution.errorCode()).isEqualTo("INTERRUPTED_LEASE_EXPIRED");
+            });
+    }
+
+    @Test
+    void recoveryPreservesSuccessfulExecution() {
+        var repository = new InMemoryJobExecutionRepository();
+        JobExecution successful = new JobExecution(
+            "successful-owner",
+            "test-job",
+            "successful-run",
+            JobExecutionState.SUCCEEDED,
+            1,
+            3,
+            Instant.parse("2026-11-16T09:00:00Z"),
+            Instant.parse("2026-11-16T09:01:00Z"),
+            null
+        );
+        repository.save(successful);
+
+        repository.recoverExpiredRunningExecutions(
+            "test-job",
+            Instant.parse("2026-11-16T10:00:00Z")
+        );
+
+        assertThat(repository.findByIdempotencyKey("test-job", "successful-run"))
+            .contains(successful);
+    }
+
+    @Test
+    void recoveryIsIdempotentAndCannotOverwriteTerminalState() {
+        var repository = new InMemoryJobExecutionRepository();
+        repository.save(runningExecution(
+            "orphan-owner",
+            "orphan-run",
+            Instant.parse("2026-11-16T09:00:00Z")
+        ));
+        Instant recoveredAt = Instant.parse("2026-11-16T10:00:00Z");
+
+        repository.recoverExpiredRunningExecutions("test-job", recoveredAt);
+        JobExecution recovered = repository.findByIdempotencyKey(
+            "test-job",
+            "orphan-run"
+        ).orElseThrow();
+        repository.recoverExpiredRunningExecutions(
+            "test-job",
+            recoveredAt.plusSeconds(60)
+        );
+
+        assertThat(repository.findByIdempotencyKey("test-job", "orphan-run"))
+            .contains(recovered);
+        assertThatThrownBy(() -> repository.save(new JobExecution(
+            recovered.executionId(),
+            recovered.jobKey(),
+            recovered.idempotencyKey(),
+            JobExecutionState.SUCCEEDED,
+            recovered.attempt(),
+            recovered.maxAttempts(),
+            recovered.startedAt(),
+            recoveredAt.plusSeconds(120),
+            null
+        ))).isInstanceOf(IllegalStateException.class);
+    }
+
+    private JobExecution runningExecution(
+        String executionId,
+        String idempotencyKey,
+        Instant startedAt
+    ) {
+        return new JobExecution(
+            executionId,
+            "test-job",
+            idempotencyKey,
+            JobExecutionState.RUNNING,
+            1,
+            3,
+            startedAt,
+            null,
+            null
+        );
     }
 
     private JobExecutionCoordinator coordinator(

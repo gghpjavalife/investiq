@@ -11,9 +11,11 @@ import static org.mockito.Mockito.when;
 import com.investiq.marketdata.service.EquitySummaryPublicationService;
 import com.investiq.marketdata.service.MarketDataPipelineService;
 import com.investiq.scheduling.model.JobExecutionState;
+import com.investiq.scheduling.model.ManualHistoryBackfillRequest;
 import com.investiq.scheduling.model.ManualPipelineExecutionRequest;
 import com.investiq.scheduling.model.ScheduledJobDefinition;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -70,6 +72,30 @@ class ManualPipelineExecutionServiceTests {
     }
 
     @Test
+    void runsStandaloneQuoteRefreshWithoutRunningOtherStagesOrPublication() {
+        DurableMemoryRepository repository = new DurableMemoryRepository();
+        MarketDataPipelineService pipeline = mock(MarketDataPipelineService.class);
+        EquitySummaryPublicationService publication =
+            mock(EquitySummaryPublicationService.class);
+        ManualPipelineExecutionService service = service(
+            coordinator(repository, true), pipeline, publication, repository, false
+        );
+
+        var result = service.execute(
+            new ManualPipelineExecutionRequest(RUN_ID, List.of("market-quotes-sync")),
+            OPERATOR_TOKEN
+        );
+
+        assertThat(result.jobs()).extracting(job -> job.jobKey())
+            .containsExactly("market-quotes-sync");
+        verify(pipeline).executeScheduled("market-quotes-sync");
+        verify(pipeline, never()).executeScheduled("instrument-catalog-sync");
+        verify(pipeline, never()).executeScheduled("equity-fundamentals-sync");
+        verify(pipeline, never()).executeScheduled("equity-history-sync");
+        verify(publication, never()).publish();
+    }
+
+    @Test
     void rejectsUnauthorizedRequestsBeforeExecutingAnyStage() {
         DurableMemoryRepository repository = new DurableMemoryRepository();
         MarketDataPipelineService pipeline = mock(MarketDataPipelineService.class);
@@ -90,6 +116,158 @@ class ManualPipelineExecutionServiceTests {
             .isEqualTo(HttpStatus.FORBIDDEN);
 
         verify(pipeline, never()).executeScheduled(org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    void historyBackfillRequiresOperatorAuthenticationAndExplicitConfirmation() {
+        DurableMemoryRepository repository = new DurableMemoryRepository();
+        MarketDataPipelineService pipeline = mock(MarketDataPipelineService.class);
+        ManualPipelineExecutionService service = service(
+            coordinator(repository, true),
+            pipeline,
+            mock(EquitySummaryPublicationService.class),
+            repository,
+            false
+        );
+        ManualHistoryBackfillRequest unconfirmed = backfillRequest(false);
+
+        assertThatThrownBy(() -> service.executeHistoryBackfill(
+            unconfirmed,
+            "incorrect-token"
+        )).isInstanceOf(ResponseStatusException.class)
+            .extracting(failure -> ((ResponseStatusException) failure).getStatusCode())
+            .isEqualTo(HttpStatus.FORBIDDEN);
+        assertThatThrownBy(() -> service.executeHistoryBackfill(
+            unconfirmed,
+            OPERATOR_TOKEN
+        )).isInstanceOf(ResponseStatusException.class)
+            .extracting(failure -> ((ResponseStatusException) failure).getStatusCode())
+            .isEqualTo(HttpStatus.BAD_REQUEST);
+
+        verify(pipeline, never()).dryRunHistoryBackfill(
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.anyList()
+        );
+        verify(pipeline, never()).executeHistoryBackfill(
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.anyList()
+        );
+    }
+
+    @Test
+    void confirmedHistoryBackfillUsesDurableCoordinatorAndRejectsDuplicateRunId() {
+        DurableMemoryRepository repository = new DurableMemoryRepository();
+        JobExecutionCoordinator coordinator = coordinator(repository, true);
+        MarketDataPipelineService pipeline = mock(MarketDataPipelineService.class);
+        ManualPipelineExecutionService service = service(
+            coordinator,
+            pipeline,
+            mock(EquitySummaryPublicationService.class),
+            repository,
+            false
+        );
+        var dryRun = new MarketDataPipelineService.HistoryBackfillDryRun(
+            java.time.LocalDate.parse("2025-12-03"),
+            java.time.LocalDate.parse("2025-12-08"),
+            1,
+            1,
+            1,
+            100,
+            1,
+            400,
+            1,
+            "checkpoint-id",
+            "NOT_STARTED",
+            ""
+        );
+        var execution = new MarketDataPipelineService.HistoryBackfillExecution(
+            false,
+            1,
+            1,
+            0,
+            1,
+            1,
+            0,
+            "checkpoint-id",
+            "NSE_EQ|INE000000001"
+        );
+        when(pipeline.dryRunHistoryBackfill(
+            dryRun.fromDate(),
+            dryRun.toDate(),
+            List.of("NSE_EQ|INE000000001")
+        )).thenReturn(dryRun);
+        when(pipeline.executeHistoryBackfill(
+            dryRun.fromDate(),
+            dryRun.toDate(),
+            List.of("NSE_EQ|INE000000001")
+        )).thenReturn(execution);
+        ManualHistoryBackfillRequest confirmed = backfillRequest(true);
+
+        var result = service.executeHistoryBackfill(confirmed, OPERATOR_TOKEN);
+
+        assertThat(result.executionStatus()).isEqualTo(JobExecutionState.SUCCEEDED.name());
+        assertThat(result.complete()).isFalse();
+        assertThat(result.remainingProviderRequests()).isZero();
+        assertThat(coordinator.status().enabled()).isFalse();
+        assertThatThrownBy(() -> service.executeHistoryBackfill(
+            confirmed,
+            OPERATOR_TOKEN
+        )).isInstanceOf(ResponseStatusException.class)
+            .extracting(failure -> ((ResponseStatusException) failure).getStatusCode())
+            .isEqualTo(HttpStatus.CONFLICT);
+        verify(pipeline).executeHistoryBackfill(
+            dryRun.fromDate(),
+            dryRun.toDate(),
+            List.of("NSE_EQ|INE000000001")
+        );
+    }
+
+    @Test
+    void historyBackfillRejectsAnActiveConflictingHistoryLease() {
+        DurableMemoryRepository repository = new DurableMemoryRepository();
+        JobExecutionCoordinator coordinator = coordinator(repository, true);
+        MarketDataPipelineService pipeline = mock(MarketDataPipelineService.class);
+        ManualPipelineExecutionService service = service(
+            coordinator,
+            pipeline,
+            mock(EquitySummaryPublicationService.class),
+            repository,
+            false
+        );
+        when(pipeline.dryRunHistoryBackfill(
+            java.time.LocalDate.parse("2025-12-03"),
+            java.time.LocalDate.parse("2025-12-08"),
+            List.of("NSE_EQ|INE000000001")
+        )).thenReturn(new MarketDataPipelineService.HistoryBackfillDryRun(
+            java.time.LocalDate.parse("2025-12-03"),
+            java.time.LocalDate.parse("2025-12-08"),
+            1, 1, 1, 100, 1, 400, 1,
+            "checkpoint-id", "NOT_STARTED", ""
+        ));
+
+        try (DurableJobLease ignored = DurableJobLease.tryAcquire(
+            repository,
+            Clock.fixed(Instant.parse("2026-01-06T12:00:00Z"), ZoneOffset.UTC),
+            "equity-history-sync",
+            "existing-history-run",
+            Duration.ofHours(1),
+            Duration.ofMinutes(15),
+            Thread.currentThread()
+        ).orElseThrow()) {
+            assertThatThrownBy(() -> service.executeHistoryBackfill(
+                backfillRequest(true),
+                OPERATOR_TOKEN
+            )).isInstanceOf(ResponseStatusException.class)
+                .extracting(failure -> ((ResponseStatusException) failure).getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT);
+        }
+        verify(pipeline, never()).executeHistoryBackfill(
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.anyList()
+        );
     }
 
     @Test
@@ -249,6 +427,16 @@ class ManualPipelineExecutionServiceTests {
             "Asia/Kolkata",
             0,
             environment
+        );
+    }
+
+    private ManualHistoryBackfillRequest backfillRequest(boolean confirmed) {
+        return new ManualHistoryBackfillRequest(
+            RUN_ID,
+            java.time.LocalDate.parse("2025-12-03"),
+            java.time.LocalDate.parse("2025-12-08"),
+            List.of("NSE_EQ|INE000000001"),
+            confirmed
         );
     }
 

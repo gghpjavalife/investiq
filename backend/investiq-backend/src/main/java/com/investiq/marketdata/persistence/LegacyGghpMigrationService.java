@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.investiq.scheduling.service.DurableJobLease;
 import com.investiq.scheduling.service.InMemoryJobExecutionRepository;
+import com.investiq.scheduling.service.JobExecutionCoordinator;
 import com.investiq.scheduling.service.JobExecutionRepository;
 import java.io.IOException;
 import java.io.InputStream;
@@ -176,6 +177,24 @@ public class LegacyGghpMigrationService {
         );
     }
 
+    LegacyGghpMigrationService(
+        MigrationSqlClient sqlClient,
+        ObjectMapper objectMapper,
+        Clock clock,
+        LegacyMigrationProperties properties,
+        JobExecutionRepository leaseRepository
+    ) {
+        this(
+            sqlClient,
+            objectMapper,
+            clock,
+            properties,
+            leaseRepository,
+            "memory",
+            true
+        );
+    }
+
     private LegacyGghpMigrationService(
         MigrationSqlClient sqlClient,
         ObjectMapper objectMapper,
@@ -202,6 +221,30 @@ public class LegacyGghpMigrationService {
             return report(mode, "BLOCKED", List.of());
         }
 
+        String leaseOwner = UUID.randomUUID().toString();
+        DurableJobLease lease = DurableJobLease.tryAcquire(
+            leaseRepository,
+            clock,
+            JobExecutionCoordinator.LEGACY_DATA_MIGRATION_JOB_KEY,
+            leaseOwner,
+            Duration.ofHours(1),
+            Duration.ofMinutes(15),
+            Thread.currentThread()
+        ).orElseThrow(() -> new IllegalStateException(
+            "Legacy data migration is blocked by an active reconciliation or migration."
+        ));
+        try (lease) {
+            lease.assertOwned();
+            LegacyMigrationReport result = runUnderLease(mode, leaseOwner);
+            lease.assertOwned();
+            return result;
+        }
+    }
+
+    private LegacyMigrationReport runUnderLease(
+        LegacyMigrationProperties.Mode mode,
+        String executionId
+    ) {
         List<LegacyMigrationReport.TableResult> tableResults = new ArrayList<>();
         Map<LegacyGghpTable, TableSchema> schemas = new LinkedHashMap<>();
         try {
@@ -296,7 +339,6 @@ public class LegacyGghpMigrationService {
                 );
             }
 
-            String executionId = UUID.randomUUID().toString();
             saveExecution(executionId, "RUNNING", null, 0);
             long rowsRead = 0;
             Map<LegacyGghpTable, TableTotals> totals = new HashMap<>();

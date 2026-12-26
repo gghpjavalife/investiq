@@ -2,6 +2,9 @@ package com.investiq.scheduling.config;
 
 import com.investiq.marketdata.service.MarketDataPipelineService;
 import com.investiq.marketdata.service.EquitySummaryPublicationService;
+import com.investiq.marketdata.service.MarketExchange;
+import com.investiq.marketdata.service.MarketSegment;
+import com.investiq.marketdata.service.MarketTradingCalendarService;
 import com.investiq.marketdata.service.PriorityStage3EnrichmentService;
 import com.investiq.marketdata.service.RetryableMarketDataException;
 import com.investiq.scheduling.model.JobExecution;
@@ -10,6 +13,7 @@ import com.investiq.scheduling.model.JobStatusResponse;
 import com.investiq.scheduling.service.JobExecutionCoordinator;
 import com.investiq.scheduling.service.RetryableJobException;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -49,6 +53,7 @@ public class MarketDataPipelineScheduler implements SchedulingConfigurer {
     private final MarketDataPipelineService pipeline;
     private final EquitySummaryPublicationService publication;
     private final PriorityStage3EnrichmentService priorityStage3;
+    private final MarketTradingCalendarService tradingCalendar;
     private final Clock clock;
 
     public MarketDataPipelineScheduler(
@@ -56,12 +61,14 @@ public class MarketDataPipelineScheduler implements SchedulingConfigurer {
         MarketDataPipelineService pipeline,
         EquitySummaryPublicationService publication,
         PriorityStage3EnrichmentService priorityStage3,
+        MarketTradingCalendarService tradingCalendar,
         Clock clock
     ) {
         this.coordinator = coordinator;
         this.pipeline = pipeline;
         this.publication = publication;
         this.priorityStage3 = priorityStage3;
+        this.tradingCalendar = tradingCalendar;
         this.clock = clock;
     }
 
@@ -92,11 +99,46 @@ public class MarketDataPipelineScheduler implements SchedulingConfigurer {
                 () -> execute(job),
                 new CronTrigger(job.scheduleDescription(), ZoneId.of(job.timezone()))
             ));
+            if (job.jobKey().equals("market-quotes-sync")) {
+                registrar.addTriggerTask(
+                    () -> execute(job),
+                    new MarketSpecialSessionTrigger(
+                        tradingCalendar,
+                        clock,
+                        MarketSegment.EQUITY_CASH,
+                        Duration.ofMinutes(3)
+                    )
+                );
+            } else if (job.jobKey().equals("equity-priority-stage3-enrichment")) {
+                registrar.addTriggerTask(
+                    () -> execute(job),
+                    new MarketSpecialSessionTrigger(
+                        tradingCalendar,
+                        clock,
+                        MarketSegment.EQUITY_CASH,
+                        Duration.ofMinutes(15)
+                    )
+                );
+            }
         }
     }
 
     private void execute(JobStatusResponse job) {
         String idempotencyKey = idempotencyKey(job);
+        if (isTradingSessionDependent(job.jobKey())
+            && allSupportedEquityMarketsConfirmedClosed()) {
+            JobExecution skipped = coordinator.skipMarketClosed(
+                job.jobKey(),
+                idempotencyKey
+            );
+            LOGGER.info(
+                "Skipped scheduled job {} because NSE and BSE equity sessions are confirmed "
+                    + "closed; execution state is {}.",
+                job.jobKey(),
+                skipped.state()
+            );
+            return;
+        }
         JobExecution execution = coordinator.execute(
             job.jobKey(),
             idempotencyKey,
@@ -118,6 +160,21 @@ public class MarketDataPipelineScheduler implements SchedulingConfigurer {
                 publication::publish
             );
         }
+    }
+
+    private boolean isTradingSessionDependent(String jobKey) {
+        return jobKey.equals("market-quotes-sync")
+            || jobKey.equals("equity-priority-stage3-enrichment");
+    }
+
+    private boolean allSupportedEquityMarketsConfirmedClosed() {
+        Instant now = clock.instant();
+        return java.util.Arrays.stream(MarketExchange.values())
+            .allMatch(exchange -> tradingCalendar.isConfirmedClosed(
+                exchange,
+                MarketSegment.EQUITY_CASH,
+                now
+            ));
     }
 
     private void executePriorityStage3(String idempotencyKey) {

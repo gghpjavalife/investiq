@@ -258,6 +258,143 @@ class UpstoxYahooMarketDataSourceTests {
     }
 
     @Test
+    void dailyHistoryV3UsesExplicitInclusiveRangeAndNormalizesCandles() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        AtomicReference<String> requestedPath = new AtomicReference<>();
+        AtomicReference<String> authorization = new AtomicReference<>();
+        server.createContext("/v3/historical-candle/", exchange -> {
+            requestedPath.set(exchange.getRequestURI().getRawPath());
+            authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            respond(exchange, 200,
+                "{\"status\":\"success\",\"data\":{\"candles\":["
+                    + "[\"2025-12-03T00:00:00+05:30\",100,120,90,110,2000,0],"
+                    + "[\"2025-12-08T00:00:00+05:30\",105,125,100,115,2500,0]"
+                    + "]}}");
+        });
+        server.start();
+        try {
+            UpstoxYahooMarketDataSource source = new UpstoxYahooMarketDataSource(
+                mapper,
+                HttpClient.newHttpClient(),
+                "http://127.0.0.1:" + server.getAddress().getPort(),
+                "http://chart.test",
+                "fixture-token",
+                new NoopYahooGateway()
+            );
+            MarketDataInstrument canonical = new MarketDataInstrument(
+                "NSE_EQ|INE123",
+                "EXAMPLE",
+                "NSE",
+                "XNSE",
+                "{}",
+                "{\"upstox_instrument_key\":\"NSE_EQ|INE123\"}"
+            );
+
+            List<MarketDataPipelineRecord> records = source.fetchDailyHistoryV3(
+                List.of(canonical),
+                LocalDate.parse("2025-12-03"),
+                LocalDate.parse("2025-12-08")
+            );
+
+            assertThat(requestedPath.get()).isEqualTo(
+                "/v3/historical-candle/NSE_EQ%7CINE123/days/1/2025-12-08/2025-12-03"
+            );
+            assertThat(authorization.get()).isEqualTo("Bearer fixture-token");
+            assertThat(records).hasSize(1);
+            assertThat(records.get(0).instrumentKey()).isEqualTo("NSE_EQ|INE123");
+            assertThat(records.get(0).payload()).hasSize(2);
+            assertThat(records.get(0).payload().get(0).path("trade_date").asText())
+                .isEqualTo("2025-12-03");
+            assertThat(records.get(0).payload().get(1).path("trade_date").asText())
+                .isEqualTo("2025-12-08");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void dailyHistoryV3RetriesRateLimitedRequests() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        AtomicInteger requests = new AtomicInteger();
+        server.createContext("/v3/historical-candle/", exchange -> {
+            if (requests.incrementAndGet() == 1) {
+                exchange.getResponseHeaders().add("Retry-After", "0");
+                respond(exchange, 429, "{}");
+                return;
+            }
+            respond(exchange, 200,
+                "{\"status\":\"success\",\"data\":{\"candles\":["
+                    + "[\"2025-12-03T00:00:00+05:30\",100,120,90,110,2000,0]"
+                    + "]}}");
+        });
+        server.start();
+        try {
+            UpstoxYahooMarketDataSource source = new UpstoxYahooMarketDataSource(
+                mapper,
+                HttpClient.newHttpClient(),
+                "http://127.0.0.1:" + server.getAddress().getPort(),
+                "http://chart.test",
+                "fixture-token",
+                new NoopYahooGateway()
+            );
+            MarketDataInstrument canonical = new MarketDataInstrument(
+                "NSE_EQ|INE123",
+                "EXAMPLE",
+                "NSE",
+                "XNSE",
+                "{}",
+                "{}"
+            );
+
+            var records = source.fetchDailyHistoryV3(
+                List.of(canonical),
+                LocalDate.parse("2025-12-03"),
+                LocalDate.parse("2025-12-08")
+            );
+
+            assertThat(requests).hasValue(2);
+            assertThat(records).hasSize(1);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void dailyHistoryV3RejectsUnsupportedDateRangesBeforeRequest() {
+        UpstoxYahooMarketDataSource source = new UpstoxYahooMarketDataSource(
+            mapper,
+            HttpClient.newHttpClient(),
+            "http://127.0.0.1:1",
+            "http://chart.test",
+            "fixture-token",
+            new NoopYahooGateway()
+        );
+        MarketDataInstrument canonical = new MarketDataInstrument(
+            "NSE_EQ|INE123",
+            "EXAMPLE",
+            "NSE",
+            "XNSE",
+            "{}",
+            "{\"upstox_instrument_key\":\"NSE_EQ|INE123\"}"
+        );
+
+        assertThatThrownBy(() -> source.fetchDailyHistoryV3(
+            List.of(canonical),
+            LocalDate.parse("1999-12-31"),
+            LocalDate.parse("2000-01-01")
+        ))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("2000-01-01");
+        assertThatThrownBy(() -> source.fetchDailyHistoryV3(
+            List.of(canonical),
+            LocalDate.parse("2015-12-07"),
+            LocalDate.parse("2025-12-08")
+        ))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("ten years");
+    }
+
+    @Test
     void missingProviderKeyIsProviderMappingUnavailable() {
         UpstoxYahooMarketDataSource source = new UpstoxYahooMarketDataSource(
             mapper,

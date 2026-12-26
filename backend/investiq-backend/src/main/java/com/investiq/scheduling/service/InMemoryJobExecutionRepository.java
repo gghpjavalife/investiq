@@ -1,8 +1,11 @@
 package com.investiq.scheduling.service;
 
 import com.investiq.scheduling.model.JobExecution;
+import com.investiq.scheduling.model.JobExecutionState;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
+import java.util.function.Predicate;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import org.springframework.stereotype.Repository;
@@ -36,6 +39,26 @@ public class InMemoryJobExecutionRepository implements JobExecutionRepository {
     }
 
     @Override
+    public List<JobExecution> findRunningExecutions(String jobKey) {
+        return executionsByKey.values().stream()
+            .filter(execution -> execution.jobKey().equals(jobKey))
+            .filter(execution -> execution.state() == JobExecutionState.RUNNING)
+            .toList();
+    }
+
+    @Override
+    public List<String> findActiveLeaseKeys(List<String> leaseKeys, Instant now) {
+        if (leaseKeys == null || leaseKeys.isEmpty()) {
+            return List.of();
+        }
+        return leaseKeys.stream()
+            .filter(activeOwners::containsKey)
+            .distinct()
+            .sorted()
+            .toList();
+    }
+
+    @Override
     public boolean tryAcquire(String jobKey, String executionId) {
         return activeOwners.putIfAbsent(jobKey, executionId) == null;
     }
@@ -47,11 +70,26 @@ public class InMemoryJobExecutionRepository implements JobExecutionRepository {
 
     @Override
     public void save(JobExecution execution) {
-        executionsByKey.put(
-            index(execution.jobKey(), execution.idempotencyKey()),
-            execution
+        String executionKey = index(execution.jobKey(), execution.idempotencyKey());
+        JobExecution existing = executionsByKey.get(executionKey);
+        if (existing != null
+            && (existing.state() != JobExecutionState.RUNNING
+                || !existing.executionId().equals(execution.executionId()))) {
+            throw new IllegalStateException(
+                "A terminal or differently-owned job execution cannot be overwritten."
+            );
+        }
+        executionsByKey.put(executionKey, execution);
+        latestByJob.compute(execution.jobKey(), (jobKey, latest) ->
+            latest == null
+                || latest.executionId().equals(execution.executionId())
+                || execution.startedAt().isAfter(latest.startedAt())
+                || (execution.startedAt().equals(latest.startedAt())
+                    && execution.state() == JobExecutionState.RUNNING
+                    && latest.state() != JobExecutionState.RUNNING)
+                ? execution
+                : latest
         );
-        latestByJob.put(execution.jobKey(), execution);
     }
 
     @Override
@@ -61,9 +99,19 @@ public class InMemoryJobExecutionRepository implements JobExecutionRepository {
 
     @Override
     public void recoverExpiredRunningExecutions(Instant now) {
+        recoverRunningExecutions(now, execution -> true);
+    }
+
+    @Override
+    public void recoverExpiredRunningExecutions(String jobKey, Instant now) {
+        recoverRunningExecutions(now, execution -> execution.jobKey().equals(jobKey));
+    }
+
+    private void recoverRunningExecutions(Instant now, Predicate<JobExecution> inScope) {
         for (JobExecution execution : executionsByKey.values()) {
-            if (execution.state() == com.investiq.scheduling.model.JobExecutionState.RUNNING
-                && !activeOwners.containsKey(execution.jobKey())) {
+            if (execution.state() == JobExecutionState.RUNNING
+                && inScope.test(execution)
+                && !execution.executionId().equals(activeOwners.get(execution.jobKey()))) {
                 save(new JobExecution(
                     execution.executionId(),
                     execution.jobKey(),
@@ -73,7 +121,7 @@ public class InMemoryJobExecutionRepository implements JobExecutionRepository {
                     execution.maxAttempts(),
                     execution.startedAt(),
                     now,
-                    "INTERRUPTED_NO_ACTIVE_LEASE"
+                    "INTERRUPTED_LEASE_EXPIRED"
                 ));
             }
         }

@@ -3,11 +3,7 @@ package com.investiq.marketdata.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.investiq.marketdata.persistence.EquityPublicationStore;
 import java.time.Clock;
-import java.time.DayOfWeek;
 import java.time.Instant;
-import java.time.LocalTime;
-import java.time.ZoneId;
-import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -17,10 +13,6 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class PriorityStage3EnrichmentService {
-    private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
-    private static final LocalTime PRIORITY_WINDOW_START = LocalTime.of(8, 30);
-    private static final LocalTime PRIORITY_WINDOW_END = LocalTime.of(16, 15);
-
     public record Result(
         boolean inScheduleWindow,
         int selected,
@@ -33,6 +25,7 @@ public class PriorityStage3EnrichmentService {
     private final EquityPublicationStore publicationStore;
     private final MarketDataPipelineService pipeline;
     private final EquitySummaryPublicationService publication;
+    private final MarketTradingCalendarService tradingCalendar;
     private final Clock clock;
     private final String universeKey;
     private final int maxUniverseSize;
@@ -41,6 +34,7 @@ public class PriorityStage3EnrichmentService {
         EquityPublicationStore publicationStore,
         MarketDataPipelineService pipeline,
         EquitySummaryPublicationService publication,
+        MarketTradingCalendarService tradingCalendar,
         Clock clock,
         @Value("${investiq.market-data.publication.universe-key:NSE_BSE_EQUITIES}")
         String universeKey,
@@ -54,6 +48,7 @@ public class PriorityStage3EnrichmentService {
         this.publicationStore = publicationStore;
         this.pipeline = pipeline;
         this.publication = publication;
+        this.tradingCalendar = tradingCalendar;
         this.clock = clock;
         this.universeKey = universeKey;
         this.maxUniverseSize = maxUniverseSize;
@@ -93,6 +88,9 @@ public class PriorityStage3EnrichmentService {
             );
         }
         List<String> selectedKeys = selectedInstrumentKeys(rows);
+        if (selectedKeys.isEmpty()) {
+            return new Result(true, 0, 0, 0, 0, false);
+        }
         MarketDataPipelineService.PriorityStage3RefreshResult refreshed =
             pipeline.refreshPriorityEnrichment(
                 selectedKeys, publicationId, idempotencyKey
@@ -125,12 +123,13 @@ public class PriorityStage3EnrichmentService {
     }
 
     private boolean isWithinScheduleWindow(Instant instant) {
-        ZonedDateTime local = instant.atZone(IST);
-        DayOfWeek weekday = local.getDayOfWeek();
-        LocalTime time = local.toLocalTime();
-        return weekday != DayOfWeek.SATURDAY && weekday != DayOfWeek.SUNDAY
-            && !time.isBefore(PRIORITY_WINDOW_START)
-            && !time.isAfter(PRIORITY_WINDOW_END);
+        return java.util.Arrays.stream(MarketExchange.values())
+            .map(exchange -> tradingCalendar.status(
+                exchange,
+                MarketSegment.EQUITY_CASH,
+                instant
+            ).state())
+            .anyMatch(state -> state != MarketTradingCalendarStatus.State.CLOSED);
     }
 
     private List<String> selectedInstrumentKeys(JsonNode rows) {
@@ -143,11 +142,28 @@ public class PriorityStage3EnrichmentService {
                     "The active publication contains a missing or duplicate instrument key."
                 );
             }
-            if (isFnoEligible(row) || meetsRelaxedBaseline(row)) {
+            if ((isFnoEligible(row) || meetsRelaxedBaseline(row))
+                && !isConfirmedMarketClosed(row)) {
                 selected.add(key);
             }
         }
         return List.copyOf(selected);
+    }
+
+    private boolean isConfirmedMarketClosed(JsonNode row) {
+        String exchangeValue = row.path("exchange").asText();
+        if (exchangeValue.isBlank()) {
+            String key = row.path("instrument_key").asText();
+            int separator = key.indexOf('|');
+            exchangeValue = separator < 0 ? "" : key.substring(0, separator);
+        }
+        return MarketExchange.fromInstrumentExchange(exchangeValue)
+            .map(exchange -> tradingCalendar.isConfirmedClosed(
+                exchange,
+                MarketSegment.EQUITY_CASH,
+                clock.instant()
+            ))
+            .orElse(false);
     }
 
     private boolean isFnoEligible(JsonNode row) {

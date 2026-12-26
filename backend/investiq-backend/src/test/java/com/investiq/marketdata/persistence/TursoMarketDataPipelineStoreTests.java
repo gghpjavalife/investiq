@@ -14,6 +14,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.investiq.marketdata.service.MarketDataPipelineDataset;
 import com.investiq.marketdata.service.MarketDataPipelineRecord;
+import com.investiq.marketdata.service.MarketDataPipelineStore.HistorySourceSummary;
 import com.investiq.portfolio.repository.HttpTursoResearchRepository;
 import java.time.Instant;
 import java.util.List;
@@ -22,6 +23,34 @@ import org.mockito.ArgumentCaptor;
 
 class TursoMarketDataPipelineStoreTests {
     private final ObjectMapper mapper = new ObjectMapper();
+
+    @Test
+    void summarizesAllRowsAndCandlesForAHistorySourceWithAReadOnlyQuery() {
+        HttpTursoResearchRepository turso = mock(HttpTursoResearchRepository.class);
+        ObjectNode row = mapper.createObjectNode()
+            .put("record_count", 3)
+            .put("candle_count", 19);
+        when(turso.executeScheduledJobStatement(anyString(), anyList()))
+            .thenReturn(mapper.createArrayNode().add(row));
+        TursoMarketDataPipelineStore store =
+            new TursoMarketDataPipelineStore(turso, mapper, 100, 1024);
+
+        HistorySourceSummary summary =
+            store.summarizeHistorySource("LEGACY_GGHP_RECONCILED");
+
+        assertThat(summary.recordCount()).isEqualTo(3);
+        assertThat(summary.candleCount()).isEqualTo(19);
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Object>> args = ArgumentCaptor.forClass(List.class);
+        verify(turso).executeScheduledJobStatement(sql.capture(), args.capture());
+        assertThat(sql.getValue())
+            .contains("SELECT COUNT(*)")
+            .contains("json_array_length(candles_json)")
+            .contains("FROM investiq_equity_history WHERE source = ?")
+            .doesNotContain("DELETE", "UPDATE", "INSERT");
+        assertThat(args.getValue()).containsExactly("LEGACY_GGHP_RECONCILED");
+    }
 
     @Test
     void historyUpsertUsesHashGuardAndPreservesExactCandleJson() {
@@ -103,6 +132,8 @@ class TursoMarketDataPipelineStoreTests {
         verify(turso).executeScheduledJobStatement(sql.capture(), args.capture());
         assertThat(sql.getValue())
             .contains("INSERT INTO investiq_equity_prices")
+            .contains("ON CONFLICT(instrument_key, source)")
+            .contains("content_hash IS NOT excluded.content_hash")
             .doesNotContain("equity_scanner_features", "equity_scanner_meta");
     }
 
@@ -182,6 +213,80 @@ class TursoMarketDataPipelineStoreTests {
             .contains("FROM investiq_source_sync_state")
             .contains("source = 'UPSTOX+BSE'")
             .doesNotContain("equity_scanner_features");
+    }
+
+    @Test
+    void selectedHistoryBackfillInstrumentsAreActiveCanonicalUpstoxRowsOnly() {
+        HttpTursoResearchRepository turso = mock(HttpTursoResearchRepository.class);
+        ObjectNode row = mapper.createObjectNode()
+            .put("instrument_key", "NSE_EQ|INE0000000001")
+            .put("ticker", "ALPHA")
+            .put("exchange", "NSE")
+            .put("mic", "XNSE")
+            .put("source_payload_json", "{}")
+            .put("provider_ids_json", "{}");
+        when(turso.executeScheduledJobStatement(anyString(), anyList()))
+            .thenReturn(mapper.createArrayNode().add(row));
+        TursoMarketDataPipelineStore store =
+            new TursoMarketDataPipelineStore(turso, mapper, 10, 1024);
+
+        var instruments = store.loadActiveCanonicalInstrumentsByKeys(
+            List.of("NSE_EQ|INE0000000001")
+        );
+
+        assertThat(instruments).hasSize(1);
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Object>> args = ArgumentCaptor.forClass(List.class);
+        verify(turso).executeScheduledJobStatement(sql.capture(), args.capture());
+        assertThat(sql.getValue())
+            .contains("FROM investiq_instruments WHERE is_active = 1")
+            .contains("identity_source = 'UPSTOX'")
+            .contains("instrument_key IN (?)")
+            .doesNotContain("LEGACY_GGHP");
+        assertThat(args.getValue()).containsExactly("NSE_EQ|INE0000000001");
+    }
+
+    @Test
+    void loadsOnlyLegacyMappingsWhoseDecodedKeysAndMetadataMatch() {
+        String canonicalKey = "NSE_EQ|INE000SYN0001";
+        String encodedLegacyKey = java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(canonicalKey.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        ObjectNode row = mapper.createObjectNode()
+            .put("legacy_instrument_key", "XNSE|LEGACY_GGHP:" + encodedLegacyKey)
+            .put("legacy_identity_source", "LEGACY_GGHP")
+            .put("legacy_ticker", "SYNTHETIC")
+            .put("legacy_exchange", "NSE")
+            .put("legacy_mic", "XNSE")
+            .put("legacy_trading_symbol", "SYNTHETIC")
+            .put("legacy_isin", "INE000SYN0001")
+            .put("legacy_provider_ids_json",
+                "{\"legacy_gghp\":\"" + canonicalKey + "\"}")
+            .put("canonical_instrument_key", canonicalKey)
+            .put("canonical_identity_source", "UPSTOX")
+            .put("canonical_ticker", "SYNTHETIC")
+            .put("canonical_exchange", "NSE")
+            .put("canonical_mic", "XNSE")
+            .put("canonical_trading_symbol", "SYNTHETIC")
+            .put("canonical_isin", "INE000SYN0001");
+        HttpTursoResearchRepository turso = mock(HttpTursoResearchRepository.class);
+        when(turso.executeScheduledJobStatement(anyString(), anyList()))
+            .thenReturn(mapper.createArrayNode().add(row));
+        TursoMarketDataPipelineStore store =
+            new TursoMarketDataPipelineStore(turso, mapper, 10, 1024);
+
+        var mappings = store.loadVerifiedLegacyInstrumentMappings();
+
+        assertThat(mappings).hasSize(1);
+        assertThat(mappings.get(0).legacyInstrumentKey())
+            .isEqualTo("XNSE|LEGACY_GGHP:" + encodedLegacyKey);
+        assertThat(mappings.get(0).canonicalInstrumentKey()).isEqualTo(canonicalKey);
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(turso).executeScheduledJobStatement(sql.capture(), anyList());
+        assertThat(sql.getValue())
+            .contains("json_extract(legacy.provider_ids_json, '$.legacy_gghp')")
+            .contains("legacy.identity_source = 'LEGACY_GGHP'")
+            .contains("canonical.identity_source = 'UPSTOX'");
     }
 
     @Test

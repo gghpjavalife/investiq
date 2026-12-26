@@ -5,6 +5,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.investiq.marketdata.service.EquitySummaryPublicationService;
 import com.investiq.marketdata.service.MarketDataPipelineService;
@@ -90,6 +91,58 @@ class ManualPipelineExecutionControllerTests {
             .andExpect(jsonPath("$.data.jobs[0].status").value("SUCCEEDED"));
 
         verify(pipeline).executeScheduled("instrument-catalog-sync");
+    }
+
+    @Test
+    void historyBackfillDryRunRouteRequiresOperatorTokenAndReturnsPlan() throws Exception {
+        var fromDate = java.time.LocalDate.parse("2025-12-03");
+        var toDate = java.time.LocalDate.parse("2025-12-08");
+        when(pipeline.dryRunHistoryBackfill(
+            fromDate,
+            toDate,
+            java.util.List.of("NSE_EQ|INE000000001")
+        )).thenReturn(new MarketDataPipelineService.HistoryBackfillDryRun(
+            fromDate,
+            toDate,
+            1,
+            1,
+            1,
+            100,
+            1,
+            400,
+            1,
+            "checkpoint-id",
+            "NOT_STARTED",
+            ""
+        ));
+        String request = """
+            {
+              "runId": "c7897812-f69f-4d05-bd01-aa619ed6d5f7",
+              "fromDate": "2025-12-03",
+              "toDate": "2025-12-08",
+              "instrumentKeys": ["NSE_EQ|INE000000001"],
+              "confirmed": false
+            }
+            """;
+
+        mockMvc.perform(post("/api/v1/scheduling/manual-history-backfill/dry-run")
+                .contentType("application/json")
+                .content(request))
+            .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/v1/scheduling/manual-history-backfill/dry-run")
+                .header(ManualPipelineExecutionService.OPERATOR_HEADER, OPERATOR_TOKEN)
+                .contentType("application/json")
+                .content(request))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.selectedInstrumentCount").value(1))
+            .andExpect(jsonPath("$.data.estimatedProviderRequests").value(1))
+            .andExpect(jsonPath("$.data.checkpointIdentity").value("checkpoint-id"));
+
+        verify(pipeline).dryRunHistoryBackfill(
+            fromDate,
+            toDate,
+            java.util.List.of("NSE_EQ|INE000000001")
+        );
     }
 
     private static final class DurableMemoryRepository
