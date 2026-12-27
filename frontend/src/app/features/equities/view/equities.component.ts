@@ -1548,6 +1548,9 @@ export class EquitiesComponent implements OnInit {
 
   scannerDecisionSummary(row: PublishedEquityScannerRow): string {
     const positiveChecks = row.positiveChecks;
+    if (row.recommendation === 'NOT RATED') {
+      return this.scannerGateReason(row);
+    }
     if (positiveChecks === null) {
       return this.scannerGateReason(row);
     }

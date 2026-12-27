@@ -230,18 +230,16 @@ public final class JevEligibilityPolicy {
             : input;
         int positives = positiveIndicatorCount(source.features());
         boolean coreGatesPassed = passesCoreGates(source, spreadGateSkipped, configured);
-        int score = coreGatesPassed ? technicalScore(source.features()) : 0;
+        boolean historyReady = source.historyBars() != null
+            && source.historyBars() >= configured.minHistoryBars();
+        int score = coreGatesPassed && historyReady ? technicalScore(source.features()) : 0;
         boolean passed = coreGatesPassed
             && !isReject(source.horizonTag())
-            && source.historyBars() != null
-            && source.historyBars() >= configured.minHistoryBars()
+            && historyReady
             && positives >= MIN_POSITIVE_CHECKS;
-        String signal = mapSignal(
-            positives,
-            source.relativeVolume(),
-            source.horizonTag(),
-            passed
-        );
+        String signal = historyReady
+            ? mapSignal(positives, source.relativeVolume(), source.horizonTag(), passed)
+            : "NOT RATED";
         List<String> rejectReasons = rejectionReasons(
             source,
             spreadGateSkipped,
@@ -346,8 +344,11 @@ public final class JevEligibilityPolicy {
 
             Double price = first(number(liveQuote.get("last_price")), number(technical.get("last_price")));
             Double dma200 = first(number(technical.get("dma_200")), number(technical.get("sma_200")));
+            Boolean structuralTrendPass = price == null || dma200 == null
+                ? null
+                : price > dma200;
             investmentCheck(shortChecks, missing, "structural_trend",
-                price == null || dma200 == null ? null : price > dma200);
+                structuralTrendPass);
 
             Double salesGrowth = metric(financials, true,
                 "quarterly_yoy_sales_growth_pct", "quarterly_sales_growth_yoy_pct",
@@ -465,7 +466,8 @@ public final class JevEligibilityPolicy {
             }
             investmentCheck(longChecks, missing, "five_year_median_valuation", valuationPass);
 
-            boolean passShort = bucketPasses(shortChecks)
+            boolean passShort = Boolean.TRUE.equals(structuralTrendPass)
+                && bucketPasses(shortChecks)
                 && !Boolean.FALSE.equals(marketRegimePass);
             boolean passLong = bucketPasses(longChecks);
             String tag = passShort && passLong ? "SHORT + LONG"
@@ -637,6 +639,9 @@ public final class JevEligibilityPolicy {
         int positives,
         String signal
     ) {
+        if (input.historyBars() == null || input.historyBars() < settings.minHistoryBars()) {
+            return "History < " + settings.minHistoryBars() + " bars";
+        }
         if (isReject(input.horizonTag())) {
             return "Horizon REJECT";
         }

@@ -13,12 +13,41 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import org.springframework.stereotype.Component;
 
 @Component
 public class TechnicalIndicatorCalculator {
     private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
     private static final int MINIMUM_HISTORY_BARS = 50;
+    private static final Map<String, Integer> INDICATOR_MINIMUM_BARS =
+        Collections.unmodifiableMap(new TreeMap<>(Map.ofEntries(
+        Map.entry("last_price", 1),
+        Map.entry("sma_20", 20),
+        Map.entry("sma_50", 50),
+        Map.entry("sma_200", 200),
+        Map.entry("ema_21", 21),
+        Map.entry("macd_line", 26),
+        Map.entry("macd_signal", 34),
+        Map.entry("macd_hist", 34),
+        Map.entry("rsi_14", 15),
+        Map.entry("bb_upper", 20),
+        Map.entry("bb_lower", 20),
+        Map.entry("bb_width_pct", 20),
+        Map.entry("atr_14", 14),
+        Map.entry("atr_percentile", 20),
+        Map.entry("squeeze_alert", 20),
+        Map.entry("adx_14", 27),
+        Map.entry("choppiness_14", 14),
+        Map.entry("mfi_14", 15),
+        Map.entry("vpt", 2),
+        Map.entry("rvol_20", 20),
+        Map.entry("stoch_k", 14),
+        Map.entry("roc_10", 11),
+        Map.entry("dist_52w_high_pct", 252),
+        Map.entry("vwap", 1),
+        Map.entry("above_vwap", 1)
+    )));
 
     private record Candle(double open, double high, double low, double close, double volume,
                           LocalDate date) { }
@@ -32,8 +61,8 @@ public class TechnicalIndicatorCalculator {
     public Map<String, Object> calculate(JsonNode history, JsonNode quote) {
         List<Candle> candles = normalizedCandles(history);
         appendOrReplaceLiveCandle(candles, quote);
-        if (candles.size() < MINIMUM_HISTORY_BARS) {
-            return Map.of();
+        if (candles.isEmpty()) {
+            return Map.of("history_readiness", historyReadiness(0));
         }
 
         int size = candles.size();
@@ -53,7 +82,7 @@ public class TechnicalIndicatorCalculator {
 
         double[] sma20 = rollingMean(close, 20, 20);
         double[] sma50 = rollingMean(close, 50, 50);
-        double[] sma200 = rollingMean(close, 200, 50);
+        double[] sma200 = rollingMean(close, 200, 200);
         double[] ema21 = ewm(close, 2.0 / 22.0);
         double[] ema12 = ewm(close, 2.0 / 13.0);
         double[] ema26 = ewm(close, 2.0 / 27.0);
@@ -192,7 +221,7 @@ public class TechnicalIndicatorCalculator {
             : Double.NaN;
         double[] stochastic = new double[size];
         double[] roc10 = new double[size];
-        double[] high252 = rollingMax(high, 252, 50);
+        double[] high252 = rollingMax(high, 252, 252);
         double[] distance52Week = new double[size];
         for (int index = 0; index < size; index++) {
             double range = high14[index] - low14[index];
@@ -215,32 +244,86 @@ public class TechnicalIndicatorCalculator {
             vwap = close[last];
         }
         Map<String, Object> result = new LinkedHashMap<>();
-        result.put("last_price", round(close[last], 2));
-        result.put("sma_20", round(sma20[last], 2));
-        result.put("sma_50", round(sma50[last], 2));
-        result.put("sma_200", round(sma200[last], 2));
-        result.put("ema_21", round(ema21[last], 2));
-        result.put("macd_line", round(macd[last], 4));
-        result.put("macd_signal", round(macdSignal[last], 4));
-        result.put("macd_hist", round(macdHistogram[last], 4));
-        result.put("rsi_14", round(rsi[last], 2));
-        result.put("bb_upper", round(bbUpper[last], 2));
-        result.put("bb_lower", round(bbLower[last], 2));
-        result.put("bb_width_pct", round(bbWidth[last], 2));
-        result.put("atr_14", round(atr[last], 2));
-        result.put("atr_percentile", round(atrPercentile, 1));
-        result.put("squeeze_alert", squeeze);
-        result.put("adx_14", round(adx[last], 2));
-        result.put("choppiness_14", round(choppiness[last], 2));
-        result.put("mfi_14", round(mfi[last], 2));
-        result.put("vpt", round(vpt[last], 2));
-        result.put("rvol_20", round(relativeVolume, 2));
-        result.put("stoch_k", round(stochastic[last], 2));
-        result.put("roc_10", round(roc10[last], 2));
-        result.put("dist_52w_high_pct", round(distance52Week[last], 2));
-        result.put("vwap", round(vwap, 2));
-        result.put("above_vwap", close[last] >= vwap);
+        result.put("last_price", roundWhenReady(close[last], size, "last_price", 2));
+        result.put("sma_20", roundWhenReady(sma20[last], size, "sma_20", 2));
+        result.put("sma_50", roundWhenReady(sma50[last], size, "sma_50", 2));
+        result.put("sma_200", roundWhenReady(sma200[last], size, "sma_200", 2));
+        result.put("ema_21", roundWhenReady(ema21[last], size, "ema_21", 2));
+        result.put("macd_line", roundWhenReady(macd[last], size, "macd_line", 4));
+        result.put("macd_signal", roundWhenReady(macdSignal[last], size, "macd_signal", 4));
+        result.put("macd_hist", roundWhenReady(macdHistogram[last], size, "macd_hist", 4));
+        result.put("rsi_14", roundWhenReady(rsi[last], size, "rsi_14", 2));
+        result.put("bb_upper", roundWhenReady(bbUpper[last], size, "bb_upper", 2));
+        result.put("bb_lower", roundWhenReady(bbLower[last], size, "bb_lower", 2));
+        result.put("bb_width_pct", roundWhenReady(bbWidth[last], size, "bb_width_pct", 2));
+        result.put("atr_14", roundWhenReady(atr[last], size, "atr_14", 2));
+        result.put("atr_percentile",
+            roundWhenReady(atrPercentile, size, "atr_percentile", 1));
+        result.put("squeeze_alert", ready(size, "squeeze_alert") ? squeeze : null);
+        result.put("adx_14", roundWhenReady(adx[last], size, "adx_14", 2));
+        result.put("choppiness_14",
+            roundWhenReady(choppiness[last], size, "choppiness_14", 2));
+        result.put("mfi_14", roundWhenReady(mfi[last], size, "mfi_14", 2));
+        result.put("vpt", roundWhenReady(vpt[last], size, "vpt", 2));
+        result.put("rvol_20", roundWhenReady(relativeVolume, size, "rvol_20", 2));
+        result.put("stoch_k", roundWhenReady(stochastic[last], size, "stoch_k", 2));
+        result.put("roc_10", roundWhenReady(roc10[last], size, "roc_10", 2));
+        result.put("dist_52w_high_pct",
+            roundWhenReady(distance52Week[last], size, "dist_52w_high_pct", 2));
+        result.put("vwap", roundWhenReady(vwap, size, "vwap", 2));
+        result.put("above_vwap", ready(size, "above_vwap") && close[last] >= vwap);
+        result.put("history_readiness", historyReadiness(size));
         return Collections.unmodifiableMap(result);
+    }
+
+    private Map<String, Object> historyReadiness(int bars) {
+        Map<String, Integer> unavailable = new LinkedHashMap<>();
+        INDICATOR_MINIMUM_BARS.forEach((indicator, requiredBars) -> {
+            if (bars < requiredBars) {
+                unavailable.put(indicator, requiredBars);
+            }
+        });
+        String status = bars < MINIMUM_HISTORY_BARS
+            ? "INSUFFICIENT_HISTORY"
+            : unavailable.isEmpty() ? "READY" : "PARTIAL";
+        String message = bars < MINIMUM_HISTORY_BARS
+            ? "Technical verdict not rated: " + bars + "/" + MINIMUM_HISTORY_BARS
+                + " history bars available."
+            : unavailable.isEmpty()
+                ? "All indicator lookbacks are available."
+                : "Some indicators are unavailable until their full lookback is present.";
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("status", status);
+        result.put("bars_available", bars);
+        result.put("technical_screen_minimum_bars", MINIMUM_HISTORY_BARS);
+        result.put("verdict_minimum_bars", MINIMUM_HISTORY_BARS);
+        result.put("positive_checks_required", 8);
+        result.put("indicator_minimum_bars", INDICATOR_MINIMUM_BARS);
+        result.put("unavailable_indicators", unavailable);
+        result.put("message", message);
+        return Collections.unmodifiableMap(result);
+    }
+
+    private boolean ready(int bars, String indicator) {
+        return bars >= INDICATOR_MINIMUM_BARS.get(indicator);
+    }
+
+    private Double roundWhenReady(
+        double value,
+        int bars,
+        String indicator,
+        int digits
+    ) {
+        return ready(bars, indicator) ? round(value, digits) : null;
+    }
+
+    private Double roundWhenReady(
+        Double value,
+        int bars,
+        String indicator,
+        int digits
+    ) {
+        return ready(bars, indicator) ? round(value, digits) : null;
     }
 
     private List<Candle> normalizedCandles(JsonNode history) {

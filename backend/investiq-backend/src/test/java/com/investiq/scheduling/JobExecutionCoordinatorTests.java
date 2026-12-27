@@ -3,6 +3,9 @@ package com.investiq.scheduling;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.investiq.scheduling.model.JobExecution;
 import com.investiq.scheduling.model.JobExecutionState;
 import com.investiq.scheduling.model.JobStatusResponse;
@@ -22,6 +25,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.mock.env.MockEnvironment;
 
 class JobExecutionCoordinatorTests {
@@ -56,6 +60,102 @@ class JobExecutionCoordinatorTests {
         assertThat(successful.attempt()).isEqualTo(2);
         assertThat(duplicate.executionId()).isEqualTo(successful.executionId());
         assertThat(attempts.get()).isEqualTo(2);
+    }
+
+    @Test
+    void logsLocalPipelineFailureWithExecutionContextAndSafeStackTrace() {
+        var repository = new InMemoryJobExecutionRepository();
+        var environment = new MockEnvironment();
+        environment.setDefaultProfiles("local");
+        environment.setProperty("investiq.logging.pipeline-failures-enabled", "true");
+        environment.setProperty(
+            "investiq.scheduling.jobs.equity-history-sync.enabled",
+            "true"
+        );
+        var coordinator = new JobExecutionCoordinator(
+            repository,
+            Clock.fixed(Instant.parse("2026-11-16T10:00:00Z"), ZoneOffset.UTC),
+            true,
+            "Asia/Kolkata",
+            0,
+            environment,
+            true
+        );
+        Logger logger = (Logger) LoggerFactory.getLogger(JobExecutionCoordinator.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+
+        try {
+            assertThatThrownBy(() -> coordinator.execute(
+                "equity-history-sync",
+                "logging-run",
+                () -> {
+                    throw new IllegalStateException(
+                        "unsafe-test-message",
+                        new IllegalArgumentException("unsafe-cause-message")
+                    );
+                }
+            )).isInstanceOf(IllegalStateException.class);
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+
+        ILoggingEvent event = appender.list.stream()
+            .filter(entry -> entry.getFormattedMessage().contains("pipeline_job_failure"))
+            .findFirst()
+            .orElseThrow();
+        assertThat(event.getFormattedMessage())
+            .contains(
+                "jobKey=equity-history-sync",
+                "executionId=",
+                "attempt=1",
+                "exceptionType=java.lang.IllegalStateException",
+                "rootCauseType=java.lang.IllegalArgumentException",
+                "JobExecutionCoordinatorTests"
+            )
+            .doesNotContain("unsafe-test-message", "unsafe-cause-message");
+        assertThat(event.getMDCPropertyMap())
+            .containsEntry("jobKey", "equity-history-sync")
+            .containsEntry("attempt", "1");
+        assertThat(event.getMDCPropertyMap().get("executionId")).isNotBlank();
+    }
+
+    @Test
+    void doesNotLogDetailedPipelineFailuresOutsideLocalProfile() {
+        var coordinator = new JobExecutionCoordinator(
+            new InMemoryJobExecutionRepository(),
+            Clock.fixed(Instant.parse("2026-11-16T10:00:00Z"), ZoneOffset.UTC),
+            true,
+            "Asia/Kolkata",
+            0,
+            new MockEnvironment()
+                .withProperty("investiq.scheduling.execution-store", "turso")
+                .withProperty(
+                    "investiq.scheduling.jobs.equity-history-sync.enabled",
+                    "true"
+                ),
+            false
+        );
+        Logger logger = (Logger) LoggerFactory.getLogger(JobExecutionCoordinator.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+
+        try {
+            assertThatThrownBy(() -> coordinator.execute(
+                "equity-history-sync",
+                "non-local-logging-run",
+                () -> {
+                    throw new IllegalStateException("failure");
+                }
+            )).isInstanceOf(IllegalStateException.class);
+            assertThat(appender.list).isEmpty();
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
     }
 
     @Test
@@ -174,7 +274,8 @@ class JobExecutionCoordinatorTests {
             new MockEnvironment().withProperty(
                 "investiq.scheduling.jobs.market-quotes-sync.enabled",
                 "true"
-            )
+            ),
+            false
         );
 
         assertThat(coordinator.status().enabled()).isFalse();
@@ -226,7 +327,8 @@ class JobExecutionCoordinatorTests {
             true,
             "Asia/Kolkata",
             0,
-            environment
+            environment,
+            false
         );
 
         var jobs = coordinator.status().jobs();

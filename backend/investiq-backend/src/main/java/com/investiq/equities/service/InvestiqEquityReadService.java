@@ -10,8 +10,13 @@ import com.investiq.equities.dto.EquityScannerDetailsResponse;
 import com.investiq.equities.dto.EquitySummaryPageResponse;
 import com.investiq.equities.exception.EquityReadPathException;
 import com.investiq.marketdata.persistence.EquityPublicationStore;
+import com.investiq.marketdata.service.CanonicalHistoryAttestationService;
 import com.investiq.marketdata.service.MarketDataCache;
 import com.investiq.marketdata.service.MarketDataCache.Kind;
+import com.investiq.marketdata.service.MarketExchange;
+import com.investiq.marketdata.service.MarketHoursService;
+import com.investiq.marketdata.service.MarketSegment;
+import com.investiq.marketdata.service.MarketTradingCalendarStatus;
 import com.investiq.portfolio.model.PublishedEquityScannerCatalog;
 import com.investiq.portfolio.model.PublishedEquityScannerListing;
 import com.investiq.portfolio.model.PublishedEquityScannerRow;
@@ -22,6 +27,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -56,6 +62,7 @@ public class InvestiqEquityReadService {
     private final MarketDataCache cache;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    private final MarketHoursService marketHours;
     private final EquityReadSourceProperties readSource;
     private final String universeKey;
 
@@ -64,6 +71,7 @@ public class InvestiqEquityReadService {
         MarketDataCache cache,
         ObjectMapper objectMapper,
         Clock clock,
+        MarketHoursService marketHours,
         EquityReadSourceProperties readSource,
         @org.springframework.beans.factory.annotation.Value(
             "${investiq.market-data.publication.universe-key:NSE_BSE_EQUITIES}"
@@ -73,6 +81,7 @@ public class InvestiqEquityReadService {
         this.cache = cache;
         this.objectMapper = objectMapper;
         this.clock = clock;
+        this.marketHours = marketHours;
         this.readSource = readSource;
         if (universeKey == null || universeKey.isBlank()) {
             throw new IllegalArgumentException("A published equity universe is required.");
@@ -892,6 +901,9 @@ public class InvestiqEquityReadService {
         if (row.path("quotes_stale").asBoolean(false)) {
             staleSources.add("quotes");
         }
+        if (row.path("history_stale").asBoolean(false)) {
+            staleSources.add("history");
+        }
         ObjectNode mutableStats = stats.isObject()
             ? (ObjectNode) stats.deepCopy()
             : objectMapper.createObjectNode();
@@ -998,6 +1010,16 @@ public class InvestiqEquityReadService {
         ArrayNode sourceVersionMismatches,
         ObjectNode sourceVersionMismatchDetails
     ) {
+        String historyMode = "history".equals(source)
+            ? text(sourceVersions, "history_mode")
+            : null;
+        if (CanonicalHistoryAttestationService.MODE.equals(historyMode)) {
+            return verifyAttestedHistory(publication, sourceVersions, maxAge, oldest);
+        }
+        if (historyMode != null && !historyMode.isBlank()
+            && !"UPSTOX_SYNC".equals(historyMode)) {
+            throw integrityFailure("The active publication has an unsupported history source.");
+        }
         String expectedVersion = text(sourceVersions, source);
         String storedVersion = text(publication, source + "_source_version");
         String lastSucceededAt = text(publication, source + "_last_succeeded_at");
@@ -1138,6 +1160,119 @@ public class InvestiqEquityReadService {
                 exception
             );
         }
+    }
+
+    private Instant verifyAttestedHistory(
+        JsonNode publication,
+        JsonNode sourceVersions,
+        Duration maxAge,
+        Instant oldest
+    ) {
+        String expectedFingerprint = text(sourceVersions, "history");
+        String storedFingerprint = text(publication, "history_attestation_source_version");
+        String checkpointJson = text(publication, "history_attestation_checkpoint_json");
+        if (blank(expectedFingerprint)
+            || !expectedFingerprint.equals(storedFingerprint)
+            || !"SUCCEEDED".equals(text(publication, "history_attestation_status"))
+            || blank(checkpointJson)) {
+            throw integrityFailure(
+                "The active equity publication has missing or changed history attestation."
+            );
+        }
+        JsonNode checkpoint = parseJson(checkpointJson);
+        String validatedAt = text(checkpoint, "validated_at");
+        String latestDate = text(checkpoint, "latest_validated_trading_date");
+        int expectedCount = checkpoint.path("expected_canonical_instrument_count").asInt(-1);
+        int validatedCount = checkpoint.path("validated_canonical_instrument_count").asInt(-1);
+        int exemptCount = checkpoint.path("exempt_instrument_count").asInt(-1);
+        String freshnessStatus = text(checkpoint, "freshness_status");
+        int missingRequiredCount =
+            checkpoint.path("missing_required_trading_date_count").asInt(-1);
+        if (blank(freshnessStatus)) {
+            freshnessStatus = "FRESH";
+            missingRequiredCount = 0;
+        }
+        if (!expectedFingerprint.matches("[0-9a-f]{64}")
+            || !"SUCCEEDED".equals(text(checkpoint, "validation_status"))
+            || checkpoint.path("running").asBoolean(true)
+            || !expectedFingerprint.equals(text(checkpoint, "history_fingerprint"))
+            || !Objects.equals(validatedAt, text(checkpoint, "completed_at"))
+            || expectedCount < 1
+            || validatedCount < 0
+            || exemptCount < 0
+            || validatedCount + exemptCount != expectedCount
+            || !Set.of("FRESH", "DEGRADED").contains(freshnessStatus)
+            || missingRequiredCount < 0
+            || ("FRESH".equals(freshnessStatus) && missingRequiredCount != 0)
+            || ("DEGRADED".equals(freshnessStatus) && missingRequiredCount == 0)
+            || !Objects.equals(
+                text(sourceVersions, "catalog"),
+                text(checkpoint, "catalog_completed_at"))
+            || !Objects.equals(
+                text(publication, "catalog_source_version"),
+                text(checkpoint, "catalog_source_version"))) {
+            throw integrityFailure(
+                "The active equity publication has an invalid history attestation."
+            );
+        }
+        Instant validated;
+        Instant lastSucceeded;
+        try {
+            validated = Instant.parse(validatedAt);
+            lastSucceeded = Instant.parse(
+                text(publication, "history_attestation_last_succeeded_at")
+            );
+        } catch (RuntimeException exception) {
+            throw integrityFailure(
+                "The active equity publication has an invalid history attestation timestamp.",
+                exception
+            );
+        }
+        Instant now = clock.instant();
+        if (validated.isAfter(now)
+            || lastSucceeded.isAfter(now)
+            || Duration.between(validated, now).compareTo(maxAge) > 0
+            || Duration.between(lastSucceeded, now).compareTo(maxAge) > 0) {
+            throw integrityFailure(
+                "The active equity publication has stale history attestation."
+            );
+        }
+        String requiredDate;
+        try {
+            if (!marketHours.status().holidayCalendarConfigured()) {
+                throw new IllegalStateException("Exchange calendar is unavailable.");
+            }
+            LocalDate latest = marketHours.latestCompletedTradingDate(now);
+            Instant sessionCloseProbe = latest.atTime(
+                MarketHoursService.MARKET_CLOSE.minusSeconds(1)
+            ).atZone(MarketHoursService.MARKET_ZONE).toInstant();
+            if (marketHours.status(
+                MarketExchange.NSE,
+                MarketSegment.EQUITY_CASH,
+                sessionCloseProbe
+            ).state() == MarketTradingCalendarStatus.State.UNKNOWN) {
+                throw new IllegalStateException("Exchange calendar coverage is unavailable.");
+            }
+            requiredDate = latest.toString();
+        } catch (RuntimeException exception) {
+            throw integrityFailure(
+                "The current completed trading date could not be established.",
+                exception
+            );
+        }
+        if ("FRESH".equals(freshnessStatus) && !requiredDate.equals(latestDate)) {
+            throw integrityFailure(
+                "The active equity publication has history attestation for a stale trading date."
+            );
+        }
+        if ("DEGRADED".equals(freshnessStatus)) {
+            ((ObjectNode) publication).put("history_stale", true);
+            ((ObjectNode) publication).put(
+                "history_missing_required_trading_date_count",
+                missingRequiredCount
+            );
+        }
+        return oldest == null || validated.isBefore(oldest) ? validated : oldest;
     }
 
     private void verifyPublicationHash(JsonNode rows, String expectedHash, int expectedRows) {

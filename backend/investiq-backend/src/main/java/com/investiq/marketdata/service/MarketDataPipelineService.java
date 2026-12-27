@@ -23,12 +23,20 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 @Service
 public class MarketDataPipelineService {
+    private static final Logger LOGGER =
+        LoggerFactory.getLogger(MarketDataPipelineService.class);
+    private static final int DEFAULT_HISTORY_WRITE_BATCH_SIZE = 5;
+    private static final int MAX_HISTORY_WRITE_BATCH_SIZE = 25;
+    public static final int MAX_TARGETED_QUOTE_INSTRUMENTS = 30;
+
     private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
     private static final int HISTORY_LOOKBACK_DAYS = 380;
     private static final int HISTORY_OVERLAP_DAYS = 3;
@@ -93,6 +101,12 @@ public class MarketDataPipelineService {
         int rowsWritten
     ) { }
 
+    private record QuoteCheckpointSnapshot(
+        String completedAtValue,
+        Instant completedAt,
+        String sourceVersion
+    ) { }
+
     private final MarketDataPipelineSource source;
     private final MarketDataPipelineStore store;
     private final MarketHoursService marketHours;
@@ -100,6 +114,9 @@ public class MarketDataPipelineService {
     private final Clock clock;
     private final JobExecutionRepository executionRepository;
     private final int instrumentBatchSize;
+    private final int historyWriteBatchSize;
+    private final boolean pipelineFailureLoggingEnabled;
+    private final CanonicalHistoryAttestationService historyAttestationService;
 
     @Autowired
     public MarketDataPipelineService(
@@ -109,11 +126,26 @@ public class MarketDataPipelineService {
         ObjectMapper objectMapper,
         Clock clock,
         JobExecutionRepository executionRepository,
-        @Value("${investiq.market-data.instrument-batch-size:500}") int instrumentBatchSize
+        @Value("${investiq.market-data.instrument-batch-size:500}") int instrumentBatchSize,
+        @Value("${investiq.market-data.history-write-batch-size:5}") int historyWriteBatchSize,
+        @Value("${investiq.logging.pipeline-failures-enabled:false}")
+            boolean pipelineFailureLoggingEnabled,
+        CanonicalHistoryAttestationService historyAttestationService
     ) {
         if (instrumentBatchSize < 1 || instrumentBatchSize > 500) {
             throw new IllegalArgumentException(
                 "Instrument batch size must be between 1 and 500."
+            );
+        }
+        if (historyWriteBatchSize < 1
+            || historyWriteBatchSize > MAX_HISTORY_WRITE_BATCH_SIZE) {
+            throw new IllegalArgumentException(
+                "History write batch size must be between 1 and 25."
+            );
+        }
+        if (historyAttestationService == null) {
+            throw new IllegalArgumentException(
+                "Canonical history attestation service is required."
             );
         }
         this.source = source;
@@ -123,6 +155,62 @@ public class MarketDataPipelineService {
         this.clock = clock;
         this.executionRepository = executionRepository;
         this.instrumentBatchSize = instrumentBatchSize;
+        this.historyWriteBatchSize = historyWriteBatchSize;
+        this.pipelineFailureLoggingEnabled = pipelineFailureLoggingEnabled;
+        this.historyAttestationService = historyAttestationService;
+    }
+
+    public MarketDataPipelineService(
+        MarketDataPipelineSource source,
+        MarketDataPipelineStore store,
+        MarketHoursService marketHours,
+        ObjectMapper objectMapper,
+        Clock clock,
+        JobExecutionRepository executionRepository,
+        int instrumentBatchSize,
+        int historyWriteBatchSize,
+        boolean pipelineFailureLoggingEnabled
+    ) {
+        this(
+            source,
+            store,
+            marketHours,
+            objectMapper,
+            clock,
+            executionRepository,
+            instrumentBatchSize,
+            historyWriteBatchSize,
+            pipelineFailureLoggingEnabled,
+            new CanonicalHistoryAttestationService(
+                store,
+                marketHours,
+                objectMapper,
+                clock,
+                executionRepository
+            )
+        );
+    }
+
+    public MarketDataPipelineService(
+        MarketDataPipelineSource source,
+        MarketDataPipelineStore store,
+        MarketHoursService marketHours,
+        ObjectMapper objectMapper,
+        Clock clock,
+        JobExecutionRepository executionRepository,
+        int instrumentBatchSize
+    ) {
+        this(
+            source,
+            store,
+            marketHours,
+            objectMapper,
+            clock,
+            executionRepository,
+            instrumentBatchSize,
+            DEFAULT_HISTORY_WRITE_BATCH_SIZE,
+            false
+        );
     }
 
     public MarketDataPipelineService(
@@ -140,7 +228,31 @@ public class MarketDataPipelineService {
             objectMapper,
             clock,
             new InMemoryJobExecutionRepository(),
-            instrumentBatchSize
+            instrumentBatchSize,
+            DEFAULT_HISTORY_WRITE_BATCH_SIZE,
+            false
+        );
+    }
+
+    public MarketDataPipelineService(
+        MarketDataPipelineSource source,
+        MarketDataPipelineStore store,
+        MarketHoursService marketHours,
+        ObjectMapper objectMapper,
+        Clock clock,
+        int instrumentBatchSize,
+        int historyWriteBatchSize
+    ) {
+        this(
+            source,
+            store,
+            marketHours,
+            objectMapper,
+            clock,
+            new InMemoryJobExecutionRepository(),
+            instrumentBatchSize,
+            historyWriteBatchSize,
+            false
         );
     }
 
@@ -150,6 +262,274 @@ public class MarketDataPipelineService {
 
     public int executeScheduled(String jobKey) {
         return execute(jobKey, "market-quotes-sync".equals(jobKey));
+    }
+
+    public int executeScheduled(String jobKey, List<String> instrumentKeys) {
+        if (instrumentKeys == null) {
+            return executeScheduled(jobKey);
+        }
+        if (!"market-quotes-sync".equals(jobKey)) {
+            throw new IllegalArgumentException(
+                "Explicit instrument selection is supported only for market-quotes-sync."
+            );
+        }
+        return executeTargetedQuoteRefresh(instrumentKeys);
+    }
+
+    public static boolean isCanonicalInstrumentKey(String instrumentKey) {
+        return instrumentKey != null
+            && instrumentKey.matches("(NSE_EQ|BSE_EQ)\\|[^|\\s]+");
+    }
+
+    public CanonicalHistoryAttestationService.Attestation attestCanonicalHistory() {
+        return historyAttestationService.attest();
+    }
+
+    private int executeTargetedQuoteRefresh(List<String> requestedKeys) {
+        List<String> instrumentKeys = validateTargetedQuoteKeys(requestedKeys);
+        MarketDataPipelineDataset dataset = MarketDataPipelineDataset.EQUITY_QUOTES;
+        String sourceName = source.sourceName(dataset);
+        if (!source.supports(dataset, sourceName)) {
+            throw new IllegalStateException(
+                "No configured provider adapter supports targeted EQUITY_QUOTES."
+            );
+        }
+
+        List<MarketDataInstrument> instruments =
+            store.loadActiveCanonicalInstrumentsByKeys(instrumentKeys);
+        Set<String> expectedKeys = Set.copyOf(instrumentKeys);
+        Set<String> selectedKeys = new java.util.HashSet<>();
+        if (instruments == null) {
+            throw new IllegalStateException(
+                "The store returned a null targeted canonical instrument selection."
+            );
+        }
+        for (MarketDataInstrument instrument : instruments) {
+            if (instrument == null
+                || !expectedKeys.contains(instrument.instrumentKey())
+                || !selectedKeys.add(instrument.instrumentKey())) {
+                throw new IllegalStateException(
+                    "The store returned an unexpected or duplicate canonical instrument."
+                );
+            }
+        }
+        if (!selectedKeys.equals(expectedKeys)) {
+            throw new IllegalArgumentException(
+                "Every targeted key must identify an active canonical instrument."
+            );
+        }
+
+        String catalogLastSucceededAt = currentQuoteCatalogLastSucceededAt();
+        requireQuoteCatalogLastSucceededAt(instruments, catalogLastSucceededAt);
+        QuoteCheckpointSnapshot quoteCheckpoint =
+            requireCompletedQuoteCheckpoint(sourceName);
+        Set<String> previouslyTargetedKeys = loadTargetedQuoteKeys(quoteCheckpoint);
+
+        if (instruments.stream().anyMatch(this::isConfirmedMarketClosed)) {
+            throw new IllegalStateException(
+                "Targeted quote refresh is unavailable while an exchange is confirmed closed."
+            );
+        }
+
+        List<MarketDataPipelineRecord> records =
+            source.fetch(dataset, instruments, null, null);
+        validatePartialBatch(dataset, instruments, records, sourceName);
+        Set<String> returnedKeys = new java.util.HashSet<>();
+        for (MarketDataPipelineRecord record : records) {
+            if (record.key() == null
+                || !instrumentKeys.contains(record.key())
+                || !record.key().equals(record.instrumentKey())
+                || record.payload() == null
+                || !record.payload().isObject()
+                || record.payload().isEmpty()) {
+                throw new IllegalStateException(
+                    "Provider returned an invalid quote for a targeted canonical key."
+                );
+            }
+            returnedKeys.add(record.instrumentKey());
+        }
+        if (!returnedKeys.equals(expectedKeys)) {
+            throw new IllegalStateException(
+                "Provider did not return exactly one quote for every targeted instrument."
+            );
+        }
+
+        assertCurrentQuoteCatalogLastSucceededAt(catalogLastSucceededAt);
+        assertQuoteCheckpointUnchanged(sourceName, quoteCheckpoint);
+        int changed = store.upsert(dataset, sourceName, records);
+        saveTargetedQuoteCheckpoint(
+            quoteCheckpoint,
+            previouslyTargetedKeys,
+            instrumentKeys
+        );
+        return changed;
+    }
+
+    private List<String> validateTargetedQuoteKeys(List<String> instrumentKeys) {
+        if (instrumentKeys == null
+            || instrumentKeys.isEmpty()
+            || instrumentKeys.size() > MAX_TARGETED_QUOTE_INSTRUMENTS) {
+            throw new IllegalArgumentException(
+                "Targeted quote refresh requires between 1 and "
+                    + MAX_TARGETED_QUOTE_INSTRUMENTS + " instrument keys."
+            );
+        }
+        Set<String> uniqueKeys = new java.util.HashSet<>();
+        for (String instrumentKey : instrumentKeys) {
+            if (!isCanonicalInstrumentKey(instrumentKey) || !uniqueKeys.add(instrumentKey)) {
+                throw new IllegalArgumentException(
+                    "Targeted quote keys must be valid and unique canonical instrument keys."
+                );
+            }
+        }
+        return uniqueKeys.stream().sorted().toList();
+    }
+
+    private QuoteCheckpointSnapshot requireCompletedQuoteCheckpoint(String sourceName) {
+        MarketDataPipelineDataset dataset = MarketDataPipelineDataset.EQUITY_QUOTES;
+        JsonNode checkpoint = store.loadCheckpoint(sourceName, dataset);
+        String status = store.loadCheckpointStatus(sourceName, dataset);
+        String sourceVersion = store.loadCheckpointSourceVersion(sourceName, dataset);
+        if (!"SUCCEEDED".equals(status)
+            || checkpoint == null
+            || checkpoint.path("running").asBoolean()) {
+            throw new IllegalStateException(
+                "Targeted quote refresh requires a completed full-universe quote checkpoint."
+            );
+        }
+        try {
+            String completedAtValue = checkpoint.path("completed_at").asText();
+            Instant completedAt = Instant.parse(completedAtValue);
+            Instant sourceVersionAt = Instant.parse(sourceVersion);
+            Duration difference = Duration.between(completedAt, sourceVersionAt);
+            if (difference.isNegative()) {
+                difference = difference.negated();
+            }
+            if (difference.compareTo(Duration.ofSeconds(1)) > 0) {
+                throw new IllegalStateException(
+                    "The full-universe quote checkpoint source version is inconsistent."
+                );
+            }
+            return new QuoteCheckpointSnapshot(
+                completedAtValue,
+                completedAt,
+                sourceVersion
+            );
+        } catch (RuntimeException failure) {
+            if (failure instanceof IllegalStateException stateFailure) {
+                throw stateFailure;
+            }
+            throw new IllegalStateException(
+                "The full-universe quote checkpoint is invalid.",
+                failure
+            );
+        }
+    }
+
+    private Set<String> loadTargetedQuoteKeys(QuoteCheckpointSnapshot quoteCheckpoint) {
+        String checkpointSource = MarketDataPipelineStore.TARGETED_EQUITY_QUOTES_SOURCE;
+        MarketDataPipelineDataset dataset = MarketDataPipelineDataset.EQUITY_QUOTES;
+        JsonNode checkpoint = store.loadCheckpoint(checkpointSource, dataset);
+        if (checkpoint == null) {
+            return Set.of();
+        }
+        String status = store.loadCheckpointStatus(checkpointSource, dataset);
+        if ("RUNNING".equals(status) || checkpoint.path("running").asBoolean()) {
+            throw new IllegalStateException(
+                "A targeted quote checkpoint is still running."
+            );
+        }
+        if (!"SUCCEEDED".equals(status)) {
+            return Set.of();
+        }
+
+        try {
+            Instant targetedCompletedAt =
+                Instant.parse(checkpoint.path("completed_at").asText());
+            if (targetedCompletedAt.isAfter(clock.instant().plusSeconds(1))) {
+                throw new IllegalStateException(
+                    "The targeted quote checkpoint is from the future."
+                );
+            }
+            if (targetedCompletedAt.isBefore(quoteCheckpoint.completedAt().minusSeconds(1))) {
+                return Set.of();
+            }
+            String targetedSourceVersion =
+                store.loadCheckpointSourceVersion(checkpointSource, dataset);
+            if (!quoteCheckpoint.sourceVersion().equals(targetedSourceVersion)
+                || !quoteCheckpoint.sourceVersion().equals(
+                    checkpoint.path("base_source_version").asText()
+                )
+                || !quoteCheckpoint.completedAtValue().equals(
+                    checkpoint.path("base_quote_completed_at").asText()
+                )) {
+                throw new IllegalStateException(
+                    "The targeted quote checkpoint does not match the full quote checkpoint."
+                );
+            }
+            JsonNode keys = checkpoint.path("instrument_keys");
+            if (!keys.isArray() || keys.isEmpty()) {
+                throw new IllegalStateException(
+                    "The targeted quote checkpoint has no instrument keys."
+                );
+            }
+            Set<String> instrumentKeys = new java.util.HashSet<>();
+            for (JsonNode key : keys) {
+                String instrumentKey = key.asText(null);
+                if (!isCanonicalInstrumentKey(instrumentKey)
+                    || !instrumentKeys.add(instrumentKey)) {
+                    throw new IllegalStateException(
+                        "The targeted quote checkpoint contains invalid instrument keys."
+                    );
+                }
+            }
+            return Set.copyOf(instrumentKeys);
+        } catch (RuntimeException failure) {
+            if (failure instanceof IllegalStateException stateFailure) {
+                throw stateFailure;
+            }
+            throw new IllegalStateException(
+                "The targeted quote checkpoint is invalid.",
+                failure
+            );
+        }
+    }
+
+    private void assertQuoteCheckpointUnchanged(
+        String sourceName,
+        QuoteCheckpointSnapshot expected
+    ) {
+        QuoteCheckpointSnapshot current = requireCompletedQuoteCheckpoint(sourceName);
+        if (!expected.completedAtValue().equals(current.completedAtValue())
+            || !expected.sourceVersion().equals(current.sourceVersion())) {
+            throw new IllegalStateException(
+                "The full-universe quote checkpoint changed during targeted refresh."
+            );
+        }
+    }
+
+    private void saveTargetedQuoteCheckpoint(
+        QuoteCheckpointSnapshot quoteCheckpoint,
+        Set<String> previouslyTargetedKeys,
+        List<String> instrumentKeys
+    ) {
+        Set<String> allTargetedKeys = new java.util.TreeSet<>(previouslyTargetedKeys);
+        allTargetedKeys.addAll(instrumentKeys);
+        ObjectNode checkpoint = objectMapper.createObjectNode();
+        checkpoint.put("running", false);
+        checkpoint.put("completed_at", clock.instant().toString());
+        checkpoint.put("base_quote_completed_at", quoteCheckpoint.completedAtValue());
+        checkpoint.put("base_source_version", quoteCheckpoint.sourceVersion());
+        ArrayNode keys = checkpoint.putArray("instrument_keys");
+        allTargetedKeys.forEach(keys::add);
+        store.saveCheckpoint(
+            MarketDataPipelineStore.TARGETED_EQUITY_QUOTES_SOURCE,
+            MarketDataPipelineDataset.EQUITY_QUOTES,
+            "SUCCEEDED",
+            checkpoint,
+            quoteCheckpoint.sourceVersion(),
+            null
+        );
     }
 
     private int execute(String jobKey, boolean forceRefresh) {
@@ -832,6 +1212,11 @@ public class MarketDataPipelineService {
             .collect(java.util.stream.Collectors.toSet());
         Set<String> observed = new java.util.HashSet<>();
         for (MarketDataPipelineRecord record : records) {
+            if (record == null) {
+                throw new IllegalStateException(
+                    "Provider returned a null record for " + dataset.name() + "."
+                );
+            }
             String recordSource = record.sourceOverride() == null
                 ? source.sourceName(dataset)
                 : record.sourceOverride();
@@ -891,6 +1276,7 @@ public class MarketDataPipelineService {
             );
         }
 
+        store.invalidateHistoryAttestation();
         int nextIndex = nextHistoryBackfillIndex(plan);
         int endIndex = Math.min(
             plan.instruments().size(),
@@ -945,9 +1331,10 @@ public class MarketDataPipelineService {
 
                 for (MarketDataInstrument instrument : batch) {
                     requestsThisInvocation++;
+                    JsonNode previous = previousHistories.get(instrument.instrumentKey());
                     List<MarketDataPipelineRecord> fetched;
                     try {
-                        fetched = source.fetchDailyHistoryV3(
+                        fetched = source.fetchDailyHistoryV3Once(
                             List.of(instrument),
                             plan.fromDate(),
                             plan.toDate()
@@ -957,6 +1344,10 @@ public class MarketDataPipelineService {
                             throw new IllegalStateException(
                                 "V3 history response did not match the selected instrument."
                             );
+                        }
+                        if (previous == null
+                            || (previous.isArray() && previous.isEmpty())) {
+                            store.markNoHistoryAvailable(instrument.instrumentKey(), 0);
                         }
                         batchEmptyResponses++;
                         continue;
@@ -972,7 +1363,6 @@ public class MarketDataPipelineService {
                     }
 
                     MarketDataPipelineRecord update = fetched.get(0);
-                    JsonNode previous = previousHistories.get(instrument.instrumentKey());
                     EquityCandleHistory.requireValidDates(previous, "UPSTOX");
                     EquityCandleHistory.requireValidDates(
                         update.payload(),
@@ -1318,19 +1708,51 @@ public class MarketDataPipelineService {
         String sourceName,
         MarketDataPipelineDataset dataset
     ) {
+        store.invalidateHistoryAttestation();
         String cursor = resumeCursor(sourceName, dataset);
         LocalDate toDate = marketHours.latestCompletedTradingDate(clock.instant());
         int changed = 0;
         boolean foundAny = false;
-        int historyPageSize = Math.min(instrumentBatchSize, 25);
-        store.saveCheckpoint(
-            sourceName, dataset, "RUNNING", checkpoint(true, cursor), null, null
+        int historyPageSize = Math.min(
+            Math.min(instrumentBatchSize, MAX_HISTORY_WRITE_BATCH_SIZE),
+            historyWriteBatchSize
         );
-        while (true) {
-            List<MarketDataInstrument> instruments = store.loadCanonicalInstrumentsAfter(
-                cursor,
-                historyPageSize
+        try {
+            store.saveCheckpoint(
+                sourceName, dataset, "RUNNING", checkpoint(true, cursor), null, null
             );
+        } catch (RuntimeException failure) {
+            logHistoryBatchFailure(
+                "initialize-checkpoint",
+                sourceName,
+                cursor,
+                cursor,
+                null,
+                null,
+                null,
+                0,
+                failure
+            );
+            throw failure;
+        }
+        while (true) {
+            List<MarketDataInstrument> instruments;
+            try {
+                instruments = store.loadCanonicalInstrumentsAfter(cursor, historyPageSize);
+            } catch (RuntimeException failure) {
+                logHistoryBatchFailure(
+                    "load-instruments",
+                    sourceName,
+                    cursor,
+                    cursor,
+                    null,
+                    null,
+                    null,
+                    0,
+                    failure
+                );
+                throw failure;
+            }
             if (instruments.isEmpty()) {
                 if (!foundAny && cursor.isEmpty()) {
                     throw new IllegalStateException(
@@ -1343,11 +1765,31 @@ public class MarketDataPipelineService {
             List<String> keys = instruments.stream()
                 .map(MarketDataInstrument::instrumentKey)
                 .toList();
-            Map<String, JsonNode> previous = store.loadHistories(sourceName, keys);
+            String firstInstrumentKey = keys.get(0);
+            String lastInstrumentKey = keys.get(keys.size() - 1);
+            Map<String, JsonNode> previous;
+            try {
+                previous = store.loadHistories(sourceName, keys);
+            } catch (RuntimeException failure) {
+                logHistoryBatchFailure(
+                    "load-histories",
+                    sourceName,
+                    cursor,
+                    cursor,
+                    firstInstrumentKey,
+                    lastInstrumentKey,
+                    null,
+                    keys.size(),
+                    failure
+                );
+                throw failure;
+            }
             List<MarketDataPipelineRecord> merged = new ArrayList<>();
             String processedCursor = cursor;
+            String activeInstrumentKey = null;
             try {
                 for (MarketDataInstrument instrument : instruments) {
+                    activeInstrumentKey = instrument.instrumentKey();
                     if (hasUnavailableHistoryMarker(instrument)) {
                         processedCursor = instrument.instrumentKey();
                         continue;
@@ -1403,30 +1845,146 @@ public class MarketDataPipelineService {
                     processedCursor = instrument.instrumentKey();
                 }
             } catch (RuntimeException failure) {
+                logHistoryBatchFailure(
+                    "fetch-merge",
+                    sourceName,
+                    cursor,
+                    processedCursor,
+                    firstInstrumentKey,
+                    lastInstrumentKey,
+                    activeInstrumentKey,
+                    instruments.size(),
+                    failure
+                );
                 if (!merged.isEmpty()) {
-                    changed += store.upsert(dataset, sourceName, merged);
-                    store.saveCheckpoint(
-                        sourceName,
-                        dataset,
-                        "RUNNING",
-                        checkpoint(true, processedCursor),
-                        null,
-                        null
-                    );
+                    try {
+                        changed += store.upsert(dataset, sourceName, merged);
+                    } catch (RuntimeException partialWriteFailure) {
+                        logHistoryBatchFailure(
+                            "partial-upsert",
+                            sourceName,
+                            cursor,
+                            processedCursor,
+                            firstInstrumentKey,
+                            lastInstrumentKey,
+                            activeInstrumentKey,
+                            merged.size(),
+                            partialWriteFailure
+                        );
+                        throw partialWriteFailure;
+                    }
+                    try {
+                        store.saveCheckpoint(
+                            sourceName,
+                            dataset,
+                            "RUNNING",
+                            checkpoint(true, processedCursor),
+                            null,
+                            null
+                        );
+                    } catch (RuntimeException checkpointFailure) {
+                        logHistoryBatchFailure(
+                            "partial-checkpoint",
+                            sourceName,
+                            cursor,
+                            processedCursor,
+                            firstInstrumentKey,
+                            lastInstrumentKey,
+                            activeInstrumentKey,
+                            merged.size(),
+                            checkpointFailure
+                        );
+                        throw checkpointFailure;
+                    }
                 }
                 throw failure;
             }
-            changed += store.upsert(dataset, sourceName, merged);
+            try {
+                changed += store.upsert(dataset, sourceName, merged);
+            } catch (RuntimeException failure) {
+                logHistoryBatchFailure(
+                    "upsert",
+                    sourceName,
+                    cursor,
+                    processedCursor,
+                    firstInstrumentKey,
+                    lastInstrumentKey,
+                    null,
+                    merged.size(),
+                    failure
+                );
+                throw failure;
+            }
+            String previousCursor = cursor;
             cursor = instruments.get(instruments.size() - 1).instrumentKey();
-            store.saveCheckpoint(
-                sourceName,
-                dataset,
-                "RUNNING",
-                checkpoint(true, cursor),
-                null,
-                null
-            );
+            try {
+                store.saveCheckpoint(
+                    sourceName,
+                    dataset,
+                    "RUNNING",
+                    checkpoint(true, cursor),
+                    null,
+                    null
+                );
+            } catch (RuntimeException failure) {
+                logHistoryBatchFailure(
+                    "checkpoint",
+                    sourceName,
+                    previousCursor,
+                    cursor,
+                    firstInstrumentKey,
+                    lastInstrumentKey,
+                    null,
+                    merged.size(),
+                    failure
+                );
+                throw failure;
+            }
         }
+    }
+
+    private void logHistoryBatchFailure(
+        String operation,
+        String sourceName,
+        String cursorBefore,
+        String cursorAfter,
+        String firstInstrumentKey,
+        String lastInstrumentKey,
+        String activeInstrumentKey,
+        int instrumentCount,
+        RuntimeException failure
+    ) {
+        if (!pipelineFailureLoggingEnabled) {
+            return;
+        }
+        LOGGER.error(
+            "pipeline_history_batch_failure jobKey=equity-history-sync "
+                + "dataset=EQUITY_HISTORY source={} operation={} cursorBefore={} "
+                + "cursorAfter={} instrumentCount={} firstInstrumentKey={} "
+                + "lastInstrumentKey={} activeInstrumentKey={} exceptionType={} "
+                + "rootCauseType={}",
+            sourceName,
+            operation,
+            cursorBefore,
+            cursorAfter,
+            instrumentCount,
+            firstInstrumentKey == null ? "" : firstInstrumentKey,
+            lastInstrumentKey == null ? "" : lastInstrumentKey,
+            activeInstrumentKey == null ? "" : activeInstrumentKey,
+            failure.getClass().getName(),
+            rootCause(failure).getClass().getName()
+        );
+    }
+
+    private static Throwable rootCause(Throwable failure) {
+        Set<Throwable> visited = java.util.Collections.newSetFromMap(
+            new java.util.IdentityHashMap<>()
+        );
+        Throwable current = failure;
+        while (current.getCause() != null && visited.add(current)) {
+            current = current.getCause();
+        }
+        return current;
     }
 
     private boolean hasUnavailableHistoryMarker(MarketDataInstrument instrument) {

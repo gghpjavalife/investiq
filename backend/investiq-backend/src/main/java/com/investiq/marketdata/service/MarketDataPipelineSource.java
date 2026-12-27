@@ -44,6 +44,16 @@ public interface MarketDataPipelineSource {
         );
     }
 
+    default List<MarketDataPipelineRecord> fetchDailyHistoryV3Once(
+        List<MarketDataInstrument> instruments,
+        LocalDate fromDate,
+        LocalDate toDate
+    ) {
+        throw new UnsupportedOperationException(
+            "The configured provider does not support single-attempt Upstox V3 history."
+        );
+    }
+
     default List<MarketDataPipelineRecord> fetchSource(
         MarketDataPipelineDataset dataset,
         String recordSource,

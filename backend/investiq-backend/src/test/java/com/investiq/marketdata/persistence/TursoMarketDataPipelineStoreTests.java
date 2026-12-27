@@ -25,6 +25,31 @@ class TursoMarketDataPipelineStoreTests {
     private final ObjectMapper mapper = new ObjectMapper();
 
     @Test
+    void catalogMarkerCleanupClearsOnlyObsoleteInsufficientMarkers() {
+        HttpTursoResearchRepository turso = mock(HttpTursoResearchRepository.class);
+        when(turso.executeScheduledJobStatement(anyString(), anyList()))
+            .thenReturn(mapper.createArrayNode());
+        TursoMarketDataPipelineStore store =
+            new TursoMarketDataPipelineStore(turso, mapper, 100, 1024);
+
+        store.clearInsufficientHistoryMarkers();
+        store.clearInsufficientHistoryMarkers();
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Object>> args = ArgumentCaptor.forClass(List.class);
+        verify(turso, org.mockito.Mockito.times(2))
+            .executeScheduledJobStatement(sql.capture(), args.capture());
+        assertThat(sql.getValue())
+            .contains("json_extract(source_payload_json, '$.history_status.status')")
+            .contains("'INSUFFICIENT_HISTORY'")
+            .contains("FROM investiq_equity_history h")
+            .contains("h.bar_count >= 260")
+            .contains("json_array_length(h.candles_json) >= 260")
+            .doesNotContain("NO_HISTORY_AVAILABLE");
+    }
+
+    @Test
     void loadsCatalogSourceVersionReadOnly() {
         HttpTursoResearchRepository turso = mock(HttpTursoResearchRepository.class);
         when(turso.executeScheduledJobStatement(anyString(), anyList()))
@@ -49,6 +74,30 @@ class TursoMarketDataPipelineStoreTests {
             "UPSTOX+BSE",
             "INSTRUMENT_CATALOG"
         );
+    }
+
+    @Test
+    void canonicalHistoryAttestationSelectsOnlyActiveUpstoxEquities() {
+        HttpTursoResearchRepository turso = mock(HttpTursoResearchRepository.class);
+        when(turso.executeScheduledJobStatement(anyString(), anyList()))
+            .thenReturn(mapper.createArrayNode());
+        TursoMarketDataPipelineStore store =
+            new TursoMarketDataPipelineStore(turso, mapper, 100, 1024);
+
+        assertThat(store.loadCanonicalInstrumentsAfter("", 25)).isEmpty();
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Object>> args = ArgumentCaptor.forClass(List.class);
+        verify(turso).executeScheduledJobStatement(sql.capture(), args.capture());
+        assertThat(sql.getValue())
+            .contains("WHERE is_active = 1")
+            .contains("identity_source = 'UPSTOX'")
+            .contains("instrument_key LIKE 'NSE_EQ|%'")
+            .contains("instrument_key LIKE 'BSE_EQ|%'")
+            .contains("ORDER BY instrument_key LIMIT ?")
+            .doesNotContain("UPDATE", "INSERT", "DELETE");
+        assertThat(args.getValue()).containsExactly("", 25);
     }
 
     @Test

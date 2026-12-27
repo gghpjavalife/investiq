@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.time.LocalDate;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
@@ -49,7 +50,7 @@ class TechnicalIndicatorCalculatorTests {
         assertThat(features.number("last_price")).isEqualTo(159.0);
         assertThat(features.number("sma_20")).isEqualTo(149.5);
         assertThat(features.number("sma_50")).isEqualTo(134.5);
-        assertThat(features.number("sma_200")).isEqualTo(129.5);
+        assertThat(features.number("sma_200")).isNull();
         assertThat(features.number("ema_21")).isEqualTo(149.04);
         assertThat(features.number("macd_line")).isEqualTo(6.867);
         assertThat(features.number("macd_signal")).isEqualTo(6.805);
@@ -64,7 +65,7 @@ class TechnicalIndicatorCalculatorTests {
         assertThat(features.number("rvol_20")).isEqualTo(1.0);
         assertThat(features.number("stoch_k")).isEqualTo(93.33);
         assertThat(features.number("roc_10")).isEqualTo(6.71);
-        assertThat(features.number("dist_52w_high_pct")).isEqualTo(-0.62);
+        assertThat(features.number("dist_52w_high_pct")).isNull();
     }
 
     @Test
@@ -83,7 +84,8 @@ class TechnicalIndicatorCalculatorTests {
     }
 
     @Test
-    void sameDayLiveQuoteReplacesHistoryInsteadOfAddingAnotherBar() throws Exception {
+    void sameDayLiveQuoteReplacementKeepsHistoryBelowTheTechnicalScreenMinimum()
+        throws Exception {
         JsonNode candles = candles(49);
         ObjectNode quote = mapper.createObjectNode();
         quote.put("last_price", 101.0);
@@ -96,7 +98,14 @@ class TechnicalIndicatorCalculatorTests {
             .put("low", 99.0)
             .put("close", 100.0));
 
-        assertThat(calculator.calculate(candles, quote)).isEmpty();
+        Map<String, Object> result = calculator.calculate(candles, quote);
+        assertThat(result).containsKey("history_readiness");
+        assertThat(result.get("sma_20")).isEqualTo(100.05);
+        assertThat(result.get("sma_50")).isNull();
+        Map<?, ?> readiness = (Map<?, ?>) result.get("history_readiness");
+        assertThat(readiness.get("status")).isEqualTo("INSUFFICIENT_HISTORY");
+        assertThat(readiness.get("bars_available")).isEqualTo(49);
+        assertThat(readiness.get("verdict_minimum_bars")).isEqualTo(50);
     }
 
     @Test
@@ -124,6 +133,51 @@ class TechnicalIndicatorCalculatorTests {
 
         assertThat(calculator.calculate(candles(260), quote))
             .containsEntry("vwap", 90.0);
+    }
+
+    @Test
+    void calculatesIndicatorsOnlyAfterTheirRequiredLookbacks() {
+        MapView nineteen = calculate(19, null);
+        MapView twenty = calculate(20, null);
+        MapView twentySix = calculate(26, null);
+        MapView twentySeven = calculate(27, null);
+        MapView thirtyThree = calculate(33, null);
+        MapView thirtyFour = calculate(34, null);
+        MapView fortyNine = calculate(49, null);
+
+        assertThat(nineteen.map()).containsEntry("sma_20", null);
+        assertThat(twenty.number("sma_20")).isEqualTo(100.0);
+        assertThat(calculate(14, null).number("rsi_14")).isNull();
+        assertThat(calculate(15, null).number("rsi_14")).isEqualTo(50.0);
+        assertThat(calculate(20, null).number("atr_percentile")).isNotNull();
+        assertThat(calculate(26, null).number("macd_line")).isNotNull();
+        assertThat(twentySix.number("macd_signal")).isNull();
+        assertThat(calculate(27, null).number("adx_14")).isNotNull();
+        assertThat(thirtyThree.number("macd_signal")).isNull();
+        assertThat(thirtyFour.number("macd_signal")).isNotNull();
+        assertThat(fortyNine.number("ema_21")).isNotNull();
+        assertThat(fortyNine.number("sma_50")).isNull();
+    }
+
+    @Test
+    void requiresFullTwoHundredAndTwoHundredFiftyTwoBarWindows() {
+        MapView oneNinetyNine = calculate(199, null);
+        MapView twoHundred = calculate(200, null);
+        MapView twoFiftyOne = calculate(251, null);
+        MapView twoFiftyTwo = calculate(252, null);
+
+        assertThat(oneNinetyNine.number("sma_200")).isNull();
+        assertThat(oneNinetyNine.number("dist_52w_high_pct")).isNull();
+        assertThat(twoHundred.number("sma_200")).isEqualTo(100.0);
+        assertThat(twoHundred.number("dist_52w_high_pct")).isNull();
+        assertThat(twoFiftyOne.number("dist_52w_high_pct")).isNull();
+        assertThat(twoFiftyTwo.number("dist_52w_high_pct")).isEqualTo(0.0);
+        Map<?, ?> twoHundredReadiness =
+            (Map<?, ?>) twoHundred.map().get("history_readiness");
+        Map<?, ?> twoFiftyTwoReadiness =
+            (Map<?, ?>) twoFiftyTwo.map().get("history_readiness");
+        assertThat(twoHundredReadiness.get("status")).isEqualTo("PARTIAL");
+        assertThat(twoFiftyTwoReadiness.get("status")).isEqualTo("READY");
     }
 
     private MapView calculate(int count, JsonNode quote) {

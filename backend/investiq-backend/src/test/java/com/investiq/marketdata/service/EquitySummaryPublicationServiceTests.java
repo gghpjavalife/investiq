@@ -8,14 +8,17 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.investiq.marketdata.persistence.EquityPublicationStore;
 import java.time.Clock;
+import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 class EquitySummaryPublicationServiceTests {
@@ -31,6 +34,8 @@ class EquitySummaryPublicationServiceTests {
         EquitySummaryPublicationService service = service(publicationStore, freshPipelineStore());
 
         assertThat(service.publish()).isEqualTo(1);
+        assertThat(publicationStore.stagedStats.path("source_versions")
+            .path("history_mode").asText()).isEqualTo("UPSTOX_SYNC");
         String publishedHash = publicationStore.activeHash;
         assertThat(publishedHash).isNotBlank();
         assertThat(publicationStore.writtenRows).hasSize(1);
@@ -43,6 +48,259 @@ class EquitySummaryPublicationServiceTests {
         assertThat(service.publish()).isZero();
         assertThat(publicationStore.activeHash).isEqualTo(publishedHash);
         assertThat(publicationStore.writeCalls).isEqualTo(1);
+    }
+
+    @Test
+    void keepsTheOneHourQuoteFreshnessLimitDuringAnOpenSession() throws Exception {
+        Clock tradingClock = Clock.fixed(
+            Instant.parse("2026-01-06T05:00:00Z"),
+            ZoneOffset.UTC
+        );
+        FakePipelineStore pipelineStore = new FakePipelineStore(tradingClock.instant());
+        pipelineStore.staleDataset = MarketDataPipelineDataset.EQUITY_QUOTES;
+        FakePublicationStore publicationStore = new FakePublicationStore(input());
+
+        assertThatThrownBy(() -> service(
+            publicationStore,
+            pipelineStore,
+            tradingClock,
+            marketHours(tradingClock, Set.of(), Set.of())
+        ).publish())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("quotes data is stale");
+        assertThat(publicationStore.stagedPublication).isNull();
+    }
+
+    @Test
+    void acceptsValidLatestSessionQuotesOnAWeekend() throws Exception {
+        Clock sunday = Clock.fixed(
+            Instant.parse("2026-01-11T06:00:00Z"),
+            ZoneOffset.UTC
+        );
+        Instant quoteCheckpoint = Instant.parse("2026-01-09T10:40:00Z");
+        FakePipelineStore pipelineStore = new FakePipelineStore(sunday.instant());
+        pipelineStore.quoteCompletedAt = quoteCheckpoint;
+        FakePublicationStore publicationStore = new FakePublicationStore(quoteEvidence(
+            input(),
+            Instant.parse("2026-01-09T10:39:00Z"),
+            Instant.parse("2026-01-09T09:55:00Z"),
+            Instant.parse("2026-01-09T10:39:30Z")
+        ));
+
+        assertThat(service(
+            publicationStore,
+            pipelineStore,
+            sunday,
+            marketHours(sunday, Set.of(), Set.of())
+        ).publish()).isEqualTo(1);
+        assertThat(publicationStore.activatedPublication)
+            .isEqualTo(publicationStore.stagedPublication);
+    }
+
+    @Test
+    void acceptsTargetedWeekendQuoteEvidenceWithoutAdvancingFullCheckpoint() throws Exception {
+        Clock sunday = Clock.fixed(
+            Instant.parse("2026-01-11T06:02:00Z"),
+            ZoneOffset.UTC
+        );
+        Instant fullQuoteCheckpoint = Instant.parse("2026-01-09T10:40:00Z");
+        Instant targetedRefresh = Instant.parse("2026-01-11T06:01:00Z");
+        FakePipelineStore pipelineStore = new FakePipelineStore(sunday.instant());
+        pipelineStore.quoteCompletedAt = fullQuoteCheckpoint;
+        pipelineStore.targetedQuoteCompletedAt = targetedRefresh;
+        pipelineStore.targetedQuoteInstrumentKeys = List.of(
+            input().path("instrument_key").asText()
+        );
+        FakePublicationStore publicationStore = new FakePublicationStore(quoteEvidence(
+            input(),
+            Instant.parse("2026-01-11T06:00:30Z"),
+            Instant.parse("2026-01-09T04:25:00Z"),
+            Instant.parse("2026-01-11T06:00:45Z")
+        ));
+
+        assertThat(service(
+            publicationStore,
+            pipelineStore,
+            sunday,
+            marketHours(sunday, Set.of(), Set.of())
+        ).publish()).isEqualTo(1);
+        assertThat(publicationStore.activatedPublication)
+            .isEqualTo(publicationStore.stagedPublication);
+    }
+
+    @Test
+    void rejectsTargetedWeekendQuoteEvidenceWithMismatchedSourceVersion() throws Exception {
+        Clock sunday = Clock.fixed(
+            Instant.parse("2026-01-11T06:02:00Z"),
+            ZoneOffset.UTC
+        );
+        FakePipelineStore pipelineStore = new FakePipelineStore(sunday.instant());
+        pipelineStore.quoteCompletedAt = Instant.parse("2026-01-09T10:40:00Z");
+        pipelineStore.targetedQuoteCompletedAt = Instant.parse("2026-01-11T06:01:00Z");
+        pipelineStore.targetedQuoteSourceVersion = "2026-01-09T10:41:00Z";
+        pipelineStore.targetedQuoteInstrumentKeys = List.of(
+            input().path("instrument_key").asText()
+        );
+        FakePublicationStore publicationStore = new FakePublicationStore(quoteEvidence(
+            input(),
+            Instant.parse("2026-01-11T06:00:30Z"),
+            Instant.parse("2026-01-09T04:25:00Z"),
+            Instant.parse("2026-01-11T06:00:45Z")
+        ));
+
+        assertThatThrownBy(() -> service(
+            publicationStore,
+            pipelineStore,
+            sunday,
+            marketHours(sunday, Set.of(), Set.of())
+        ).publish())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("targeted quote checkpoint is inconsistent");
+        assertThat(publicationStore.stagedPublication).isNull();
+    }
+
+    @Test
+    void acceptsValidLatestSessionQuotesOnAnNseHoliday() throws Exception {
+        Clock holiday = Clock.fixed(
+            Instant.parse("2026-01-06T12:00:00Z"),
+            ZoneOffset.UTC
+        );
+        FakePipelineStore pipelineStore = new FakePipelineStore(holiday.instant());
+        pipelineStore.quoteCompletedAt = Instant.parse("2026-01-06T10:40:00Z");
+        FakePublicationStore publicationStore = new FakePublicationStore(quoteEvidence(
+            input(),
+            Instant.parse("2026-01-06T10:39:00Z"),
+            Instant.parse("2026-01-05T09:55:00Z"),
+            Instant.parse("2026-01-06T10:39:30Z")
+        ));
+
+        assertThat(service(
+            publicationStore,
+            pipelineStore,
+            holiday,
+            marketHours(
+                holiday,
+                Set.of(LocalDate.parse("2026-01-06")),
+                Set.of(LocalDate.parse("2026-01-06"))
+            )
+        ).publish()).isEqualTo(1);
+    }
+
+    @Test
+    void rejectsMissingAndInvalidQuotesOnAWeekend() throws Exception {
+        Clock sunday = Clock.fixed(
+            Instant.parse("2026-01-11T06:00:00Z"),
+            ZoneOffset.UTC
+        );
+        for (boolean missing : List.of(true, false)) {
+            FakePipelineStore pipelineStore = new FakePipelineStore(sunday.instant());
+            pipelineStore.quoteCompletedAt = Instant.parse("2026-01-09T10:40:00Z");
+            ObjectNode quoteInput = quoteEvidence(
+                input(),
+                Instant.parse("2026-01-09T10:39:00Z"),
+                Instant.parse("2026-01-09T09:55:00Z"),
+                Instant.parse("2026-01-09T10:39:30Z")
+            );
+            if (missing) {
+                quoteInput.putNull("quote_json");
+            } else {
+                ObjectNode quote = (ObjectNode) mapper.readTree(
+                    quoteInput.path("quote_json").asText()
+                );
+                quote.put("last_price", "0");
+                quoteInput.put("quote_json", mapper.writeValueAsString(quote));
+            }
+            FakePublicationStore publicationStore = new FakePublicationStore(quoteInput);
+
+            assertThatThrownBy(() -> service(
+                publicationStore,
+                pipelineStore,
+                sunday,
+                marketHours(sunday, Set.of(), Set.of())
+            ).publish()).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining(missing ? "quote payload is missing" : "prices are missing");
+            assertThat(publicationStore.stagedPublication).isNull();
+        }
+    }
+
+    @Test
+    void rejectsQuotesFromAnOlderSessionOnAWeekend() throws Exception {
+        Clock sunday = Clock.fixed(
+            Instant.parse("2026-01-11T06:00:00Z"),
+            ZoneOffset.UTC
+        );
+        FakePipelineStore pipelineStore = new FakePipelineStore(sunday.instant());
+        pipelineStore.quoteCompletedAt = Instant.parse("2026-01-09T10:40:00Z");
+        FakePublicationStore publicationStore = new FakePublicationStore(quoteEvidence(
+            input(),
+            Instant.parse("2026-01-09T10:39:00Z"),
+            Instant.parse("2026-01-08T09:55:00Z"),
+            Instant.parse("2026-01-09T10:39:30Z")
+        ));
+
+        assertThatThrownBy(() -> service(
+            publicationStore,
+            pipelineStore,
+            sunday,
+            marketHours(sunday, Set.of(), Set.of())
+        ).publish())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("not from the latest completed trading session");
+        assertThat(publicationStore.stagedPublication).isNull();
+    }
+
+    @Test
+    void rejectsQuoteCheckpointSourceVersionMismatch() throws Exception {
+        Clock sunday = Clock.fixed(
+            Instant.parse("2026-01-11T06:00:00Z"),
+            ZoneOffset.UTC
+        );
+        FakePipelineStore pipelineStore = new FakePipelineStore(sunday.instant());
+        pipelineStore.quoteCompletedAt = Instant.parse("2026-01-09T10:40:00Z");
+        pipelineStore.quoteSourceVersion = Instant.parse("2026-01-09T10:40:03Z").toString();
+        FakePublicationStore publicationStore = new FakePublicationStore(input());
+
+        assertThatThrownBy(() -> service(
+            publicationStore,
+            pipelineStore,
+            sunday,
+            marketHours(sunday, Set.of(), Set.of())
+        ).publish())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("quote checkpoint source version is inconsistent");
+        assertThat(publicationStore.stagedPublication).isNull();
+    }
+
+    @Test
+    void publishesShortHistoryAsNotRatedWithOnlyAvailableIndicators() throws Exception {
+        ObjectNode shortHistory = (ObjectNode) input().deepCopy();
+        shortHistory.put("history_json", historyJson(30));
+        FakePublicationStore publicationStore = new FakePublicationStore(shortHistory);
+
+        assertThat(service(publicationStore, freshPipelineStore()).publish()).isEqualTo(1);
+
+        JsonNode payload = publicationStore.writtenRows.get(0)
+            .path("decision").path("row_payload");
+        JsonNode features = payload.path("features");
+        JsonNode readiness = features.path("history_readiness");
+        assertThat(payload.path("history_bars").asInt()).isEqualTo(31);
+        assertThat(features.path("sma_20").asDouble()).isEqualTo(100.0);
+        assertThat(features.path("sma_50").isNull()).isTrue();
+        assertThat(features.path("sma_200").isNull()).isTrue();
+        assertThat(features.path("dist_52w_high_pct").isNull()).isTrue();
+        assertThat(readiness.path("status").asText()).isEqualTo("INSUFFICIENT_HISTORY");
+        assertThat(readiness.path("bars_available").asInt()).isEqualTo(31);
+        assertThat(readiness.path("technical_screen_minimum_bars").asInt()).isEqualTo(50);
+        assertThat(readiness.path("indicator_minimum_bars").path("sma_200").asInt())
+            .isEqualTo(200);
+        assertThat(readiness.path("indicator_minimum_bars")
+            .path("dist_52w_high_pct").asInt()).isEqualTo(252);
+
+        JsonNode decision = publicationStore.writtenRows.get(0).path("decision");
+        assertThat(decision.path("verdict").asText()).isEqualTo("NOT RATED");
+        assertThat(decision.path("score").asInt()).isZero();
+        assertThat(decision.path("stage2_passed").asBoolean()).isFalse();
+        assertThat(payload.path("gate_why_reason").asText()).isEqualTo("History < 50 bars");
     }
 
     @Test
@@ -108,6 +366,46 @@ class EquitySummaryPublicationServiceTests {
             .contains("newly listed BSE instruments may be absent");
         assertThat(publicationStore.stagedStats.path("source_versions").path("history").asText())
             .isEqualTo("2026-01-06T11:30:00Z");
+    }
+
+    @Test
+    void publishesWithFreshCanonicalHistoryAttestationWhenSyncCheckpointFailed()
+        throws Exception {
+        FakePublicationStore publicationStore = new FakePublicationStore(input());
+        FakePipelineStore pipelineStore = freshPipelineStore();
+        pipelineStore.staleDataset = MarketDataPipelineDataset.EQUITY_HISTORY;
+        String fingerprint = "a".repeat(64);
+        pipelineStore.historyAttestationSourceVersion = fingerprint;
+        pipelineStore.historyAttestationCheckpoint = mapper.createObjectNode()
+            .put("validation_status", "SUCCEEDED")
+            .put("running", false)
+            .put("validated_at", clock.instant().toString())
+            .put("history_fingerprint", fingerprint)
+            .put("expected_canonical_instrument_count", 1)
+            .put("validated_canonical_instrument_count", 1)
+            .put("exempt_instrument_count", 0)
+            .put("latest_validated_trading_date", "2026-01-06")
+            .put("freshness_status", "DEGRADED")
+            .put("missing_required_trading_date_count", 1)
+            .put("catalog_completed_at", "2026-01-06T11:30:00Z")
+            .put("catalog_source_version", pipelineStore.catalogSourceVersion);
+
+        assertThat(service(
+            publicationStore,
+            pipelineStore,
+            10_000,
+            historyAttestationService(pipelineStore)
+        ).publish()).isEqualTo(1);
+        assertThat(publicationStore.stagedStats.path("source_versions")
+            .path("history_mode").asText()).isEqualTo(
+                CanonicalHistoryAttestationService.MODE
+            );
+        assertThat(publicationStore.stagedStats.path("source_versions")
+            .path("history").asText()).isEqualTo(fingerprint);
+        assertThat(publicationStore.stagedStats.path("source_versions")
+            .path("history_freshness_status").asText()).isEqualTo("DEGRADED");
+        assertThat(publicationStore.stagedStats.path("warnings").toString())
+            .contains("History freshness is degraded");
     }
 
     @Test
@@ -355,6 +653,169 @@ class EquitySummaryPublicationServiceTests {
         );
     }
 
+    private EquitySummaryPublicationService service(
+        FakePublicationStore publicationStore,
+        MarketDataPipelineStore pipelineStore,
+        int maxUniverseSize,
+        CanonicalHistoryAttestationService historyAttestationService
+    ) {
+        return new EquitySummaryPublicationService(
+            publicationStore,
+            pipelineStore,
+            new TechnicalIndicatorCalculator(),
+            mapper,
+            clock,
+            "NSE_BSE_EQUITIES",
+            maxUniverseSize,
+            historyAttestationService
+        );
+    }
+
+    private EquitySummaryPublicationService service(
+        FakePublicationStore publicationStore,
+        MarketDataPipelineStore pipelineStore,
+        Clock testClock,
+        MarketHoursService marketHours
+    ) {
+        return new EquitySummaryPublicationService(
+            publicationStore,
+            pipelineStore,
+            new TechnicalIndicatorCalculator(),
+            mapper,
+            testClock,
+            "NSE_BSE_EQUITIES",
+            10_000,
+            historyAttestationService(pipelineStore, testClock, marketHours),
+            marketHours
+        );
+    }
+
+    private CanonicalHistoryAttestationService historyAttestationService(
+        MarketDataPipelineStore pipelineStore,
+        Clock testClock,
+        MarketHoursService marketHours
+    ) {
+        return new CanonicalHistoryAttestationService(
+            pipelineStore,
+            marketHours,
+            mapper,
+            testClock,
+            new com.investiq.scheduling.service.InMemoryJobExecutionRepository()
+        );
+    }
+
+    private MarketHoursService marketHours(
+        Clock testClock,
+        Set<LocalDate> nseHolidays,
+        Set<LocalDate> bseHolidays
+    ) {
+        MarketTradingCalendarService calendar = new MarketTradingCalendarService(testClock);
+        calendar.refresh(List.of(
+            calendarSnapshot(
+                MarketExchange.NSE,
+                "https://www.nseindia.com/market-data/holidays",
+                nseHolidays
+            ),
+            calendarSnapshot(
+                MarketExchange.BSE,
+                "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx",
+                bseHolidays
+            )
+        ));
+        return new MarketHoursService(calendar, testClock);
+    }
+
+    private MarketTradingCalendarSnapshot calendarSnapshot(
+        MarketExchange exchange,
+        String sourceUrl,
+        Set<LocalDate> holidayDates
+    ) {
+        List<MarketTradingCalendarSnapshot.HolidayDeclaration> holidays =
+            holidayDates.stream()
+                .map(date -> new MarketTradingCalendarSnapshot.HolidayDeclaration(
+                    date,
+                    exchange,
+                    MarketSegment.EQUITY_CASH,
+                    sourceUrl,
+                    LocalDate.parse("2026-01-05")
+                ))
+                .toList();
+        return new MarketTradingCalendarSnapshot(
+            exchange,
+            MarketSegment.EQUITY_CASH,
+            LocalDate.parse("2026-01-01"),
+            LocalDate.parse("2026-12-31"),
+            Set.of(
+                DayOfWeek.MONDAY,
+                DayOfWeek.TUESDAY,
+                DayOfWeek.WEDNESDAY,
+                DayOfWeek.THURSDAY,
+                DayOfWeek.FRIDAY
+            ),
+            List.of(new MarketTradingCalendarSnapshot.SessionWindow(
+                LocalTime.of(9, 15),
+                LocalTime.of(15, 30)
+            )),
+            holidays,
+            List.of(),
+            sourceUrl,
+            LocalDate.parse("2026-01-05")
+        );
+    }
+
+    private ObjectNode quoteEvidence(
+        JsonNode input,
+        Instant responseAt,
+        Instant lastTradeAt,
+        Instant syncedAt
+    ) throws Exception {
+        ObjectNode record = (ObjectNode) input.deepCopy();
+        ObjectNode quote = (ObjectNode) mapper.readTree(record.path("quote_json").asText());
+        quote.put(
+            "timestamp",
+            responseAt.atZone(MarketHoursService.MARKET_ZONE).toOffsetDateTime().toString()
+        );
+        quote.put("last_trade_time", lastTradeAt.toEpochMilli());
+        record.put("quote_json", mapper.writeValueAsString(quote));
+        record.put("quote_timestamp", responseAt.toString());
+        record.put("quote_synced_at", syncedAt.toString());
+        return record;
+    }
+
+    private CanonicalHistoryAttestationService historyAttestationService(
+        MarketDataPipelineStore pipelineStore
+    ) {
+        MarketTradingCalendarService calendar = new MarketTradingCalendarService(clock);
+        calendar.refresh(List.of(new MarketTradingCalendarSnapshot(
+            MarketExchange.NSE,
+            MarketSegment.EQUITY_CASH,
+            LocalDate.parse("2025-01-01"),
+            LocalDate.parse("2026-12-31"),
+            Set.of(
+                DayOfWeek.MONDAY,
+                DayOfWeek.TUESDAY,
+                DayOfWeek.WEDNESDAY,
+                DayOfWeek.THURSDAY,
+                DayOfWeek.FRIDAY
+            ),
+            List.of(new MarketTradingCalendarSnapshot.SessionWindow(
+                LocalTime.of(9, 15),
+                LocalTime.of(15, 30)
+            )),
+            List.of(),
+            List.of(),
+            "https://www.nseindia.com/market-data/holidays",
+            LocalDate.parse("2026-01-06")
+        )));
+        return new CanonicalHistoryAttestationService(
+            pipelineStore,
+            new MarketHoursService(calendar, clock),
+            mapper,
+            clock,
+            new com.investiq.scheduling.service.InMemoryJobExecutionRepository()
+        );
+    }
+
     private FakePipelineStore freshPipelineStore() {
         return new FakePipelineStore(Instant.parse("2026-01-06T11:30:00Z"));
     }
@@ -400,9 +861,13 @@ class EquitySummaryPublicationServiceTests {
     }
 
     private String historyJson() throws Exception {
+        return historyJson(50);
+    }
+
+    private String historyJson(int barCount) throws Exception {
         var candles = mapper.createArrayNode();
         LocalDate first = LocalDate.parse("2025-10-01");
-        for (int index = 0; index < 50; index++) {
+        for (int index = 0; index < barCount; index++) {
             candles.add(mapper.createObjectNode()
                 .put("trade_date", first.plusDays(index).toString())
                 .put("open", "100")
@@ -543,9 +1008,19 @@ class EquitySummaryPublicationServiceTests {
         private final Instant completedAt;
         private int checkpointReads;
         private String catalogSourceVersion = "UPSTOX_NSE_FO_MASTER_V1";
+        private Instant quoteCompletedAt;
+        private String quoteSourceVersion;
+        private Instant targetedQuoteCompletedAt;
+        private String targetedQuoteSourceVersion;
+        private String targetedQuoteBaseSourceVersion;
+        private String targetedQuoteBaseCompletedAt;
+        private String targetedQuoteCheckpointStatus = "SUCCEEDED";
+        private List<String> targetedQuoteInstrumentKeys = List.of();
         private boolean changeAfterInitialChecks;
         private MarketDataPipelineDataset staleDataset;
         private MarketDataPipelineDataset runningDataset;
+        private String historyAttestationSourceVersion;
+        private JsonNode historyAttestationCheckpoint;
 
         private FakePipelineStore(Instant completedAt) {
             this.completedAt = completedAt;
@@ -558,6 +1033,32 @@ class EquitySummaryPublicationServiceTests {
 
         @Override
         public JsonNode loadCheckpoint(String source, MarketDataPipelineDataset dataset) {
+            if (source.equals(HISTORY_ATTESTATION_SOURCE)) {
+                return historyAttestationCheckpoint;
+            }
+            if (source.equals(MarketDataPipelineStore.TARGETED_EQUITY_QUOTES_SOURCE)) {
+                if (targetedQuoteCompletedAt == null) {
+                    return null;
+                }
+                ObjectNode checkpoint = new ObjectMapper().createObjectNode()
+                    .put("running", false)
+                    .put("completed_at", targetedQuoteCompletedAt.toString())
+                    .put(
+                        "base_quote_completed_at",
+                        targetedQuoteBaseCompletedAt == null
+                            ? quoteCompletedAt.toString()
+                            : targetedQuoteBaseCompletedAt
+                    )
+                    .put(
+                        "base_source_version",
+                        targetedQuoteBaseSourceVersion == null
+                            ? quoteVersion()
+                            : targetedQuoteBaseSourceVersion
+                    );
+                ArrayNode keys = checkpoint.putArray("instrument_keys");
+                targetedQuoteInstrumentKeys.forEach(keys::add);
+                return checkpoint;
+            }
             ObjectNode checkpoint = new ObjectMapper().createObjectNode();
             boolean running = dataset == runningDataset;
             checkpoint.put("running", running);
@@ -567,9 +1068,13 @@ class EquitySummaryPublicationServiceTests {
                 case EQUITY_FUNDAMENTALS -> Duration.ofDays(8);
                 default -> Duration.ofHours(2);
             };
-            Instant value = staleDataset == dataset
-                ? completedAt.minus(staleBy)
+            Instant value = dataset == MarketDataPipelineDataset.EQUITY_QUOTES
+                && quoteCompletedAt != null
+                ? quoteCompletedAt
                 : completedAt;
+            if (staleDataset == dataset) {
+                value = completedAt.minus(staleBy);
+            }
             value = changeAfterInitialChecks && checkpointReads > 4
                 ? completedAt.plusSeconds(60)
                 : value;
@@ -584,7 +1089,52 @@ class EquitySummaryPublicationServiceTests {
             String source,
             MarketDataPipelineDataset dataset
         ) {
+            if (source.equals(HISTORY_ATTESTATION_SOURCE)) {
+                return historyAttestationSourceVersion;
+            }
+            if (source.equals(MarketDataPipelineStore.TARGETED_EQUITY_QUOTES_SOURCE)) {
+                return targetedQuoteSourceVersion == null
+                    ? quoteVersion()
+                    : targetedQuoteSourceVersion;
+            }
+            if (dataset == MarketDataPipelineDataset.EQUITY_QUOTES) {
+                if (quoteSourceVersion != null) {
+                    return quoteSourceVersion;
+                }
+                return quoteVersion();
+            }
             return catalogSourceVersion;
+        }
+
+        private String quoteVersion() {
+            Instant value = staleDataset == MarketDataPipelineDataset.EQUITY_QUOTES
+                ? completedAt.minus(Duration.ofHours(2))
+                : quoteCompletedAt == null ? completedAt : quoteCompletedAt;
+            return changeAfterInitialChecks && checkpointReads > 4
+                ? completedAt.plusSeconds(60).toString()
+                : value.toString();
+        }
+
+        @Override
+        public String loadCheckpointStatus(
+            String source,
+            MarketDataPipelineDataset dataset
+        ) {
+            if (source.equals(HISTORY_ATTESTATION_SOURCE)) {
+                return historyAttestationCheckpoint == null ? null : "SUCCEEDED";
+            }
+            if (source.equals(MarketDataPipelineStore.TARGETED_EQUITY_QUOTES_SOURCE)) {
+                return targetedQuoteCompletedAt == null
+                    ? null
+                    : targetedQuoteCheckpointStatus;
+            }
+            if (dataset == runningDataset) {
+                return "RUNNING";
+            }
+            if (dataset == staleDataset && dataset == MarketDataPipelineDataset.EQUITY_HISTORY) {
+                return "FAILED";
+            }
+            return "SUCCEEDED";
         }
 
         @Override

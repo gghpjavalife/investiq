@@ -350,6 +350,22 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
     }
 
     @Override
+    public List<MarketDataPipelineRecord> fetchDailyHistoryV3Once(
+        List<MarketDataInstrument> instruments,
+        LocalDate fromDate,
+        LocalDate toDate
+    ) {
+        return fetchHistory(
+            requireToken(),
+            instruments,
+            fromDate,
+            toDate,
+            HistoryApiVersion.V3,
+            false
+        );
+    }
+
+    @Override
     public List<MarketDataPipelineRecord> fetchSource(
         MarketDataPipelineDataset dataset,
         String recordSource,
@@ -1353,6 +1369,17 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
         LocalDate toDate,
         HistoryApiVersion apiVersion
     ) {
+        return fetchHistory(token, instruments, fromDate, toDate, apiVersion, true);
+    }
+
+    private List<MarketDataPipelineRecord> fetchHistory(
+        String token,
+        List<MarketDataInstrument> instruments,
+        LocalDate fromDate,
+        LocalDate toDate,
+        HistoryApiVersion apiVersion,
+        boolean retryTransientFailures
+    ) {
         if (instruments == null || instruments.isEmpty()) {
             return List.of();
         }
@@ -1375,7 +1402,8 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
                     url,
                     Map.of("Authorization", "Bearer " + token, "Accept", "application/json"),
                     false,
-                    apiVersion == HistoryApiVersion.V3
+                    apiVersion == HistoryApiVersion.V3,
+                    retryTransientFailures
                 );
             } catch (IllegalStateException failure) {
                 throw new IllegalStateException(
@@ -1574,7 +1602,18 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
         boolean gzipAllowed,
         boolean paceV3DailyRequest
     ) {
-        for (int attempt = 0; attempt < 3; attempt++) {
+        return getJson(url, headers, gzipAllowed, paceV3DailyRequest, true);
+    }
+
+    private JsonNode getJson(
+        String url,
+        Map<String, String> headers,
+        boolean gzipAllowed,
+        boolean paceV3DailyRequest,
+        boolean retryTransientFailures
+    ) {
+        int maxAttempts = retryTransientFailures ? 3 : 1;
+        for (int attempt = 0; attempt < maxAttempts; attempt++) {
             if (paceV3DailyRequest) {
                 paceV3DailyRequest();
             }
@@ -1590,8 +1629,14 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
                 int status = response.statusCode();
                 byte[] body = response.body();
                 if (status == 429 || status >= 500) {
+                    if (!retryTransientFailures) {
+                        throw new IllegalStateException(
+                            "Market-data provider remained unavailable (HTTP "
+                                + status + ")."
+                        );
+                    }
                     Duration delay = retryDelay(response, attempt, paceV3DailyRequest);
-                    if (attempt == 2) {
+                    if (attempt == maxAttempts - 1) {
                         throw new RetryableMarketDataException(
                             "Market-data provider remained unavailable (HTTP "
                                 + status + ").",
@@ -1619,7 +1664,13 @@ public class UpstoxYahooMarketDataSource implements MarketDataPipelineSource {
                     .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
                     .readTree(body);
             } catch (IOException exception) {
-                if (attempt == 2) {
+                if (!retryTransientFailures) {
+                    throw new IllegalStateException(
+                        "Market-data provider response could not be read.",
+                        exception
+                    );
+                }
+                if (attempt == maxAttempts - 1) {
                     throw new RetryableMarketDataException(
                         "Market-data provider response could not be read.",
                         exception,

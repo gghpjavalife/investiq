@@ -3,9 +3,11 @@ package com.investiq.marketdata.persistence;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.investiq.marketdata.service.MarketDataInstrument;
 import com.investiq.marketdata.service.MarketDataCache;
 import com.investiq.marketdata.service.MarketDataCache.Kind;
+import com.investiq.marketdata.service.MarketDataContentHash;
 import com.investiq.marketdata.service.MarketDataPipelineDataset;
 import com.investiq.marketdata.service.MarketDataPipelineRecord;
 import com.investiq.marketdata.service.MarketDataPipelineStore;
@@ -13,8 +15,6 @@ import com.investiq.marketdata.service.MarketDataPipelineStore.HistorySourceSumm
 import com.investiq.marketdata.service.LegacyInstrumentIdentityMapping;
 import com.investiq.portfolio.repository.HttpTursoResearchRepository;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.Clock;
 import java.util.ArrayList;
@@ -86,6 +86,8 @@ public class TursoMarketDataPipelineStore implements MarketDataPipelineStore {
         }
         String identityFilter = canonicalOnly
             ? "AND identity_source = 'UPSTOX' "
+                + "AND (instrument_key LIKE 'NSE_EQ|%' "
+                + "OR instrument_key LIKE 'BSE_EQ|%') "
             : "";
         JsonNode rows = turso.executeScheduledJobStatement(
             "SELECT instrument_key, ticker, exchange, mic, source_payload_json, "
@@ -336,6 +338,22 @@ public class TursoMarketDataPipelineStore implements MarketDataPipelineStore {
     }
 
     @Override
+    public String loadCheckpointStatus(
+        String source,
+        MarketDataPipelineDataset dataset
+    ) {
+        JsonNode rows = turso.executeScheduledJobStatement(
+            "SELECT status FROM investiq_source_sync_state "
+                + "WHERE source = ? AND dataset = ? LIMIT 1",
+            List.of(source, dataset.name())
+        );
+        if (rows == null || !rows.isArray() || rows.isEmpty()) {
+            return null;
+        }
+        return nullableText(rows.get(0).path("status"));
+    }
+
+    @Override
     public String loadCheckpointSourceVersion(
         String source,
         MarketDataPipelineDataset dataset
@@ -386,6 +404,93 @@ public class TursoMarketDataPipelineStore implements MarketDataPipelineStore {
             }
         }
         return Map.copyOf(histories);
+    }
+
+    @Override
+    public List<HistoryRecord> loadHistoryRecords(
+        String source,
+        List<String> instrumentKeys
+    ) {
+        if (source == null || source.isBlank()) {
+            throw new IllegalArgumentException("A history source is required.");
+        }
+        List<String> keys = instrumentKeys == null
+            ? List.of()
+            : instrumentKeys.stream().filter(key -> key != null && !key.isBlank())
+                .distinct().toList();
+        if (keys.isEmpty()) {
+            return List.of();
+        }
+        if (keys.size() > 300) {
+            throw new IllegalArgumentException(
+                "A history integrity query cannot exceed 300 instrument keys."
+            );
+        }
+        String placeholders = String.join(
+            ", ",
+            java.util.Collections.nCopies(keys.size(), "?")
+        );
+        List<Object> queryArgs = new ArrayList<>(keys.size() + 1);
+        queryArgs.add(source);
+        queryArgs.addAll(keys);
+        JsonNode rows = turso.executeScheduledJobStatement(
+            "SELECT instrument_key, candles_json, bar_count, content_hash, "
+                + "source_version, last_synced_date "
+                + "FROM investiq_equity_history WHERE source = ? "
+                + "AND instrument_key IN (" + placeholders + ") "
+                + "ORDER BY instrument_key",
+            queryArgs
+        );
+        if (rows == null || !rows.isArray()) {
+            throw new IllegalStateException(
+                "Turso returned invalid history integrity rows."
+            );
+        }
+        List<HistoryRecord> result = new ArrayList<>(rows.size());
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (JsonNode row : rows) {
+            String instrumentKey = nullableText(row.path("instrument_key"));
+            int barCount = row.path("bar_count").asInt(-1);
+            if (instrumentKey == null || barCount < 0 || !seen.add(instrumentKey)) {
+                throw new IllegalStateException(
+                    "Turso returned invalid or duplicate history integrity metadata."
+                );
+            }
+            try {
+                JsonNode candles = objectMapper.readTree(row.path("candles_json").asText());
+                result.add(new HistoryRecord(
+                    instrumentKey,
+                    candles,
+                    barCount,
+                    nullableText(row.path("content_hash")),
+                    nullableText(row.path("source_version")),
+                    nullableText(row.path("last_synced_date"))
+                ));
+            } catch (JsonProcessingException exception) {
+                throw new IllegalStateException(
+                    "Stored equity history contains invalid JSON.",
+                    exception
+                );
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    @Override
+    public void invalidateHistoryAttestation() {
+        Instant now = Instant.now();
+        ObjectNode invalidated = objectMapper.createObjectNode()
+            .put("validation_status", "INVALIDATED")
+            .put("running", false)
+            .put("invalidated_at", timestamp(now));
+        saveCheckpoint(
+            MarketDataPipelineStore.HISTORY_ATTESTATION_SOURCE,
+            MarketDataPipelineDataset.EQUITY_HISTORY,
+            "INVALIDATED",
+            invalidated,
+            null,
+            null
+        );
     }
 
     @Override
@@ -505,7 +610,16 @@ public class TursoMarketDataPipelineStore implements MarketDataPipelineStore {
         turso.executeScheduledJobStatement(
         "UPDATE investiq_instruments "
             + "SET source_payload_json = json_remove(source_payload_json, '$.history_status') "
-            + "WHERE json_valid(source_payload_json)",
+            + "WHERE json_valid(source_payload_json) "
+            + "AND json_extract(source_payload_json, '$.history_status.status') "
+            + "= 'INSUFFICIENT_HISTORY' "
+            + "AND EXISTS ("
+            + "SELECT 1 FROM investiq_equity_history h "
+            + "WHERE h.instrument_key = investiq_instruments.instrument_key "
+            + "AND h.source = 'UPSTOX' "
+            + "AND h.bar_count >= 260 "
+            + "AND json_array_length(h.candles_json) >= 260"
+            + ")",
         List.of()
         );
     }
@@ -864,41 +978,7 @@ public class TursoMarketDataPipelineStore implements MarketDataPipelineStore {
     }
 
     private String contentHash(JsonNode payload) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            digest.update(canonical(payload).getBytes(StandardCharsets.UTF_8));
-            return java.util.HexFormat.of().formatHex(digest.digest());
-        } catch (NoSuchAlgorithmException | JsonProcessingException exception) {
-            throw new IllegalStateException("Could not calculate the source content hash.", exception);
-        }
-    }
-
-    private String canonical(JsonNode node) throws JsonProcessingException {
-        if (node.isObject()) {
-            Map<String, JsonNode> sorted = new TreeMap<>();
-            node.fields().forEachRemaining(entry -> sorted.put(entry.getKey(), entry.getValue()));
-            StringBuilder output = new StringBuilder("{");
-            for (Map.Entry<String, JsonNode> entry : sorted.entrySet()) {
-                if (output.length() > 1) {
-                    output.append(',');
-                }
-                output.append(objectMapper.writeValueAsString(entry.getKey()))
-                    .append(':')
-                    .append(canonical(entry.getValue()));
-            }
-            return output.append('}').toString();
-        }
-        if (node.isArray()) {
-            StringBuilder output = new StringBuilder("[");
-            for (JsonNode value : node) {
-                if (output.length() > 1) {
-                    output.append(',');
-                }
-                output.append(canonical(value));
-            }
-            return output.append(']').toString();
-        }
-        return node.toString();
+        return MarketDataContentHash.sha256(payload, objectMapper);
     }
 
     private List<Object> args(Object... values) {

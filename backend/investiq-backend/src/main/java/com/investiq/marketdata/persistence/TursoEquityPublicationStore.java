@@ -8,6 +8,7 @@ import com.investiq.marketdata.service.EquityCandleHistory;
 import com.investiq.marketdata.service.LegacyInstrumentIdentityMapping;
 import com.investiq.marketdata.service.MarketDataCache;
 import com.investiq.marketdata.service.MarketDataCache.Kind;
+import com.investiq.marketdata.service.MarketDataPipelineStore;
 import com.investiq.portfolio.repository.HttpTursoResearchRepository;
 import java.time.Clock;
 import java.time.Duration;
@@ -230,7 +231,7 @@ public class TursoEquityPublicationStore implements EquityPublicationStore {
                 + "WHERE e.instrument_key = i.instrument_key "
                 + "AND e.source = 'UPSTOX_OPTIONS' AND e.expires_at >= ? "
                 + "ORDER BY e.fetched_at DESC LIMIT 1) AS options_enrichment_expires_at, "
-                + "q.quote_timestamp "
+                + "q.quote_timestamp, q.synced_at AS quote_synced_at "
                 + "FROM investiq_instruments i "
                 + "LEFT JOIN investiq_instruments canonical "
                 + "ON canonical.instrument_key = "
@@ -471,6 +472,18 @@ public class TursoEquityPublicationStore implements EquityPublicationStore {
             + ", "
             + checkpointProjection("history", "UPSTOX", "EQUITY_HISTORY")
             + ", "
+            + checkpointProjection(
+                "history_attestation",
+                MarketDataPipelineStore.HISTORY_ATTESTATION_SOURCE,
+                "EQUITY_HISTORY"
+            )
+            + ", "
+            + checkpointJsonProjection(
+                "history_attestation",
+                MarketDataPipelineStore.HISTORY_ATTESTATION_SOURCE,
+                "EQUITY_HISTORY"
+            )
+            + ", "
             + checkpointProjection("quotes", "UPSTOX", "EQUITY_QUOTES")
             + ", "
             + checkpointProjection("fundamentals", "YAHOO_QUERY", "EQUITY_FUNDAMENTALS")
@@ -520,6 +533,12 @@ public class TursoEquityPublicationStore implements EquityPublicationStore {
             + "(SELECT last_succeeded_at FROM investiq_source_sync_state "
             + "WHERE source = '" + source + "' AND dataset = '" + dataset
             + "' LIMIT 1) AS " + alias + "_last_succeeded_at ";
+    }
+
+    private String checkpointJsonProjection(String alias, String source, String dataset) {
+        return "(SELECT checkpoint_json FROM investiq_source_sync_state "
+            + "WHERE source = '" + source + "' AND dataset = '" + dataset
+            + "' LIMIT 1) AS " + alias + "_checkpoint_json ";
     }
 
     @Override

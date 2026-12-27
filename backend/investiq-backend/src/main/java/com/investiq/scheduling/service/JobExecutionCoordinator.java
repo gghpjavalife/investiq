@@ -9,11 +9,15 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -22,6 +26,9 @@ import org.springframework.core.env.Profiles;
 
 @Service
 public class JobExecutionCoordinator {
+    private static final Logger LOGGER =
+        LoggerFactory.getLogger(JobExecutionCoordinator.class);
+
     public static final String LEGACY_DATA_MIGRATION_JOB_KEY = "legacy-data-migration";
     public static final String LEGACY_HISTORY_RECONCILIATION_JOB_KEY =
         "legacy-instrument-history-reconciliation";
@@ -29,7 +36,10 @@ public class JobExecutionCoordinator {
     private static final Duration LEASE_DURATION = Duration.ofHours(1);
     private static final Duration LEASE_HEARTBEAT_INTERVAL = Duration.ofMinutes(15);
     private static final Set<String> MANUAL_ONLY_JOB_KEYS =
-        Set.of(LEGACY_HISTORY_RECONCILIATION_JOB_KEY);
+        Set.of(
+            LEGACY_HISTORY_RECONCILIATION_JOB_KEY,
+            "equity-history-attestation"
+        );
     private static final Set<String> NON_EXECUTABLE_JOB_KEYS = Set.of(
         "technical-features",
         "jev-decisions",
@@ -39,6 +49,11 @@ public class JobExecutionCoordinator {
     private static final List<JobSpec> PIPELINE_JOBS = List.of(
         new JobSpec("instrument-catalog-sync", "Synchronize exchange instrument catalogs", "0 30 0 * * MON-FRI"),
         new JobSpec("equity-history-sync", "Synchronize daily equity candles", "0 0 1 * * MON-FRI"),
+        new JobSpec(
+            "equity-history-attestation",
+            "Validate persisted canonical equity history without provider requests",
+            "Disabled"
+        ),
         new JobSpec("equity-fundamentals-sync", "Synchronize equity fundamentals", "0 45 0 * * MON-FRI"),
         new JobSpec("market-quotes-sync", "Synchronize market quotes", "0 */3 9-15 * * MON-FRI"),
         new JobSpec("macro-context-sync", "Synchronize macro market context", "0 0 1 */5 * *"),
@@ -89,6 +104,7 @@ public class JobExecutionCoordinator {
     private final Clock clock;
     private final boolean schedulerEnabled;
     private final boolean manualExecutionEnabled;
+    private final boolean localFailureLoggingEnabled;
     private final Map<String, ScheduledJobDefinition> definitions;
     private final long retryBackoffMillis;
 
@@ -99,7 +115,9 @@ public class JobExecutionCoordinator {
         @Value("${investiq.scheduling.enabled:false}") boolean schedulerEnabled,
         @Value("${investiq.scheduling.timezone:Asia/Kolkata}") String timezone,
         @Value("${investiq.scheduling.retry-backoff-ms:1000}") long retryBackoffMillis,
-        Environment environment
+        Environment environment,
+        @Value("${investiq.logging.pipeline-failures-enabled:false}")
+            boolean pipelineFailureLoggingEnabled
     ) {
         this.repository = repository;
         this.clock = clock;
@@ -119,6 +137,9 @@ public class JobExecutionCoordinator {
                 Boolean.class,
                 false
             );
+        this.localFailureLoggingEnabled = pipelineFailureLoggingEnabled
+            && (environment.acceptsProfiles(Profiles.of("local"))
+                || Set.of(environment.getDefaultProfiles()).contains("local"));
         if (schedulerEnabled) {
             repository.recoverExpiredRunningExecutions(clock.instant());
         }
@@ -169,12 +190,32 @@ public class JobExecutionCoordinator {
         JobExecutionRepository repository,
         Clock clock,
         boolean schedulerEnabled,
+        String timezone,
+        long retryBackoffMillis,
+        Environment environment
+    ) {
+        this(
+            repository,
+            clock,
+            schedulerEnabled,
+            timezone,
+            retryBackoffMillis,
+            environment,
+            false
+        );
+    }
+
+    public JobExecutionCoordinator(
+        JobExecutionRepository repository,
+        Clock clock,
+        boolean schedulerEnabled,
         ScheduledJobDefinition definition
     ) {
         this.repository = repository;
         this.clock = clock;
         this.schedulerEnabled = schedulerEnabled;
         this.manualExecutionEnabled = false;
+        this.localFailureLoggingEnabled = false;
         this.retryBackoffMillis = 0;
         definitions = Map.of(definition.jobKey(), definition);
     }
@@ -364,8 +405,15 @@ public class JobExecutionCoordinator {
             return overlap;
         }
         DurableJobLease lease = acquiredLease.get();
+        Map<String, String> previousMdc = localFailureLoggingEnabled
+            ? MDC.getCopyOfContextMap()
+            : null;
 
         try {
+            if (localFailureLoggingEnabled) {
+                MDC.put("jobKey", jobKey);
+                MDC.put("executionId", executionId);
+            }
             repository.recoverExpiredRunningExecutions(jobKey, clock.instant());
             existing = repository.findByIdempotencyKey(jobKey, idempotencyKey);
             if (existing.isPresent()) {
@@ -388,6 +436,9 @@ public class JobExecutionCoordinator {
             );
             repository.save(execution);
             for (int attempt = 1; attempt <= definition.maxAttempts(); attempt++) {
+                if (localFailureLoggingEnabled) {
+                    MDC.put("attempt", Integer.toString(attempt));
+                }
                 execution = new JobExecution(
                     executionId,
                     jobKey,
@@ -416,6 +467,14 @@ public class JobExecutionCoordinator {
                     repository.save(execution);
                     return execution;
                 } catch (RetryableJobException exception) {
+                    logPipelineFailure(
+                        jobKey,
+                        executionId,
+                        attempt,
+                        definition.maxAttempts(),
+                        exception,
+                        attempt == definition.maxAttempts()
+                    );
                     if (attempt == definition.maxAttempts()) {
                         execution = terminal(
                             definition,
@@ -432,6 +491,14 @@ public class JobExecutionCoordinator {
                     try {
                         sleepBeforeRetry(attempt, lease, exception.retryAfter());
                     } catch (RuntimeException leaseFailure) {
+                        logPipelineFailure(
+                            jobKey,
+                            executionId,
+                            attempt,
+                            definition.maxAttempts(),
+                            leaseFailure,
+                            true
+                        );
                         execution = terminal(
                             definition,
                             idempotencyKey,
@@ -445,6 +512,14 @@ public class JobExecutionCoordinator {
                         throw leaseFailure;
                     }
                 } catch (RuntimeException exception) {
+                    logPipelineFailure(
+                        jobKey,
+                        executionId,
+                        attempt,
+                        definition.maxAttempts(),
+                        exception,
+                        true
+                    );
                     execution = terminal(
                         definition,
                         idempotencyKey,
@@ -460,8 +535,75 @@ public class JobExecutionCoordinator {
             }
             throw new IllegalStateException("Job execution ended without a terminal state.");
         } finally {
+            if (localFailureLoggingEnabled) {
+                if (previousMdc == null) {
+                    MDC.clear();
+                } else {
+                    MDC.setContextMap(previousMdc);
+                }
+            }
             lease.close();
         }
+    }
+
+    private void logPipelineFailure(
+        String jobKey,
+        String executionId,
+        int attempt,
+        int maxAttempts,
+        Throwable failure,
+        boolean terminalFailure
+    ) {
+        if (!localFailureLoggingEnabled) {
+            return;
+        }
+        Throwable rootCause = rootCause(failure);
+        String message = "pipeline_job_failure jobKey={} executionId={} attempt={} "
+            + "maxAttempts={} exceptionType={} rootCauseType={} stackTrace={}";
+        Object[] arguments = {
+            jobKey,
+            executionId,
+            attempt,
+            maxAttempts,
+            failure.getClass().getName(),
+            rootCause.getClass().getName(),
+            stackTraceWithoutMessages(failure)
+        };
+        if (terminalFailure) {
+            LOGGER.error(message, arguments);
+        } else {
+            LOGGER.warn(message, arguments);
+        }
+    }
+
+    private static Throwable rootCause(Throwable failure) {
+        Set<Throwable> visited = java.util.Collections.newSetFromMap(
+            new IdentityHashMap<>()
+        );
+        Throwable current = failure;
+        while (current.getCause() != null && visited.add(current)) {
+            current = current.getCause();
+        }
+        return current;
+    }
+
+    private static String stackTraceWithoutMessages(Throwable failure) {
+        StringBuilder trace = new StringBuilder();
+        Set<Throwable> visited = java.util.Collections.newSetFromMap(
+            new IdentityHashMap<>()
+        );
+        Throwable current = failure;
+        while (current != null && visited.add(current)) {
+            if (trace.length() > 0) {
+                trace.append(System.lineSeparator()).append("Caused by: ");
+            }
+            trace.append(current.getClass().getName());
+            for (StackTraceElement frame : current.getStackTrace()) {
+                trace.append(System.lineSeparator()).append("\tat ").append(frame);
+            }
+            current = current.getCause();
+        }
+        return trace.toString();
     }
 
     private void sleepBeforeRetry(

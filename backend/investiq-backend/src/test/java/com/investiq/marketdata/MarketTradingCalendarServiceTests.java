@@ -3,11 +3,14 @@ package com.investiq.marketdata;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.investiq.marketdata.service.MarketExchange;
+import com.investiq.marketdata.service.MarketHoursService;
 import com.investiq.marketdata.service.MarketSegment;
 import com.investiq.marketdata.service.MarketTradingCalendarService;
 import com.investiq.marketdata.service.MarketTradingCalendarSnapshot;
 import com.investiq.marketdata.service.MarketTradingCalendarStatus;
+import com.investiq.marketdata.service.VersionedMarketTradingCalendarSource;
 import java.time.Clock;
 import java.time.DayOfWeek;
 import java.time.Instant;
@@ -19,12 +22,51 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.springframework.core.io.DefaultResourceLoader;
 
 class MarketTradingCalendarServiceTests {
     private static final String NSE_SOURCE =
         "https://www.nseindia.com/resources/exchange-communication-holidays";
     private static final String BSE_SOURCE =
         "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx";
+
+    @Test
+    void loadsOfficial2026ClassPathCalendarsAndLatestCompletedDate() {
+        VersionedMarketTradingCalendarSource source =
+            new VersionedMarketTradingCalendarSource(
+                new ObjectMapper(),
+                new DefaultResourceLoader()
+            );
+        MarketTradingCalendarService service = service();
+        service.refresh(source.load());
+
+        assertThat(service.status(
+            MarketExchange.NSE,
+            MarketSegment.EQUITY_CASH,
+            Instant.parse("2026-12-24T09:30:00Z")
+        ).state()).isEqualTo(MarketTradingCalendarStatus.State.OPEN);
+        assertThat(service.status(
+            MarketExchange.NSE,
+            MarketSegment.EQUITY_CASH,
+            Instant.parse("2026-12-25T09:30:00Z")
+        ).state()).isEqualTo(MarketTradingCalendarStatus.State.CLOSED);
+        assertThat(service.status(
+            MarketExchange.BSE,
+            MarketSegment.EQUITY_CASH,
+            Instant.parse("2026-12-24T09:30:00Z")
+        ).state()).isEqualTo(MarketTradingCalendarStatus.State.OPEN);
+        assertThat(service.status(
+            MarketExchange.BSE,
+            MarketSegment.EQUITY_CASH,
+            Instant.parse("2026-12-25T09:30:00Z")
+        ).state()).isEqualTo(MarketTradingCalendarStatus.State.CLOSED);
+        assertThat(new MarketHoursService(
+            service,
+            Clock.fixed(Instant.parse("2026-12-26T06:30:00Z"), ZoneOffset.UTC)
+        ).latestCompletedTradingDate(
+            Instant.parse("2026-12-26T06:30:00Z")
+        )).isEqualTo(LocalDate.parse("2026-12-24"));
+    }
 
     @Test
     void returnsRegularOpenAndExchangeSpecificHolidayStatuses() {

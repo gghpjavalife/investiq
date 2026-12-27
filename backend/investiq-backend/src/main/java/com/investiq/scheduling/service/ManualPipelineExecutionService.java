@@ -12,6 +12,7 @@ import com.investiq.scheduling.model.ManualPipelineExecutionResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
@@ -101,12 +102,13 @@ public class ManualPipelineExecutionService {
     ) {
         authorizeOperator(suppliedToken);
         UUID runId = validateRequest(request);
+        List<String> targetedInstrumentKeys = validateTargetedInstrumentKeys(request);
         List<ManualPipelineExecutionResponse.JobResult> results = new ArrayList<>();
         for (String jobKey : request.jobKeys()) {
             JobExecution execution = coordinator.executeManually(
                 jobKey,
-                idempotencyKey(runId, jobKey),
-                () -> runJob(jobKey)
+                idempotencyKey(runId, jobKey, targetedInstrumentKeys),
+                () -> runJob(jobKey, targetedInstrumentKeys)
             );
             if (execution.state() != JobExecutionState.SUCCEEDED) {
                 throw new ResponseStatusException(
@@ -254,7 +256,10 @@ public class ManualPipelineExecutionService {
             request.jobKeys().equals(List.of("market-quotes-sync"));
         boolean standaloneHistorySync =
             request.jobKeys().equals(List.of("equity-history-sync"));
+        boolean standaloneHistoryAttestation =
+            request.jobKeys().equals(List.of("equity-history-attestation"));
         if (!standaloneQuoteRefresh && !standaloneHistorySync
+            && !standaloneHistoryAttestation
             && !PIPELINE_ORDER.subList(0, request.jobKeys().size()).equals(request.jobKeys())) {
             throw new ResponseStatusException(
                 HttpStatus.BAD_REQUEST,
@@ -262,6 +267,36 @@ public class ManualPipelineExecutionService {
             );
         }
         return runId;
+    }
+
+    private List<String> validateTargetedInstrumentKeys(
+        ManualPipelineExecutionRequest request
+    ) {
+        List<String> instrumentKeys = request.instrumentKeys();
+        if (instrumentKeys == null) {
+            return null;
+        }
+        if (!request.jobKeys().equals(List.of("market-quotes-sync"))
+            || instrumentKeys.isEmpty()
+            || instrumentKeys.size() > MarketDataPipelineService.MAX_TARGETED_QUOTE_INSTRUMENTS) {
+            throw new ResponseStatusException(
+                HttpStatus.BAD_REQUEST,
+                "Explicit instrument keys are supported only for a non-empty targeted "
+                    + "market-quotes-sync selection of at most "
+                    + MarketDataPipelineService.MAX_TARGETED_QUOTE_INSTRUMENTS + " keys."
+            );
+        }
+        HashSet<String> uniqueKeys = new HashSet<>();
+        for (String instrumentKey : instrumentKeys) {
+            if (!MarketDataPipelineService.isCanonicalInstrumentKey(instrumentKey)
+                || !uniqueKeys.add(instrumentKey)) {
+                throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Targeted quote instrument keys must be valid and unique canonical keys."
+                );
+            }
+        }
+        return uniqueKeys.stream().sorted().toList();
     }
 
     private UUID validateBackfillRequest(ManualHistoryBackfillRequest request) {
@@ -283,13 +318,28 @@ public class ManualPipelineExecutionService {
         }
     }
 
-    private String idempotencyKey(UUID runId, String jobKey) {
-        return "manual-" + runId + "-" + jobKey;
+    private String idempotencyKey(
+        UUID runId,
+        String jobKey,
+        List<String> targetedInstrumentKeys
+    ) {
+        String key = "manual-" + runId + "-" + jobKey;
+        if (targetedInstrumentKeys == null) {
+            return key;
+        }
+        String selectionFingerprint = UUID.nameUUIDFromBytes(
+            String.join("\n", targetedInstrumentKeys).getBytes(StandardCharsets.UTF_8)
+        ).toString();
+        return key + "-" + selectionFingerprint;
     }
 
-    private void runJob(String jobKey) {
+    private void runJob(String jobKey, List<String> targetedInstrumentKeys) {
         if ("equity-summary-publication".equals(jobKey)) {
             publication.publish();
+        } else if ("equity-history-attestation".equals(jobKey)) {
+            pipeline.attestCanonicalHistory();
+        } else if (targetedInstrumentKeys != null) {
+            pipeline.executeScheduled(jobKey, targetedInstrumentKeys);
         } else {
             pipeline.executeScheduled(jobKey);
         }

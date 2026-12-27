@@ -3,10 +3,14 @@ package com.investiq.marketdata.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.investiq.scheduling.service.InMemoryJobExecutionRepository;
 import java.time.Clock;
 import java.time.DayOfWeek;
 import java.time.Duration;
@@ -24,11 +28,13 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import org.slf4j.LoggerFactory;
 import org.junit.jupiter.api.Test;
 
 class MarketDataPipelineServiceTests {
     private static final String FIRST_KEY = "NSE_EQ|INE000000001";
     private static final String SECOND_KEY = "NSE_EQ|INE000000002";
+    private static final String THIRD_KEY = "NSE_EQ|INE000000003";
     private static final Instant CATALOG_LAST_SUCCEEDED_AT =
         Instant.parse("2026-01-05T00:00:00Z");
 
@@ -110,6 +116,33 @@ class MarketDataPipelineServiceTests {
     }
 
     @Test
+    void catalogSyncPreservesHistoryMarkersAndClearsOnlyObsoleteInsufficientMarker() {
+        FakeStore store = new FakeStore(mapper, List.of(
+            instrument(FIRST_KEY),
+            instrument(SECOND_KEY),
+            instrument(THIRD_KEY)
+        ));
+        store.markHistoryInsufficient(FIRST_KEY, 259, 260);
+        store.markHistoryInsufficient(SECOND_KEY, 260, 260);
+        ArrayNode sufficient = mapper.createArrayNode();
+        LocalDate date = LocalDate.parse("2026-01-01");
+        for (int index = 0; index < 260; index++) {
+            sufficient.add(candle(date.plusDays(index).toString(), "12.3400"));
+        }
+        store.histories.put(SECOND_KEY, sufficient);
+        store.markNoHistoryAvailable(THIRD_KEY, 0);
+
+        service(new FakeSource(mapper), store, 10).execute("instrument-catalog-sync");
+
+        assertThat(store.insufficientHistoryMarkers).containsKey(FIRST_KEY);
+        assertThat(store.insufficientHistoryMarkers).doesNotContainKey(SECOND_KEY);
+        assertThat(store.noHistoryMarkers).contains(THIRD_KEY);
+        assertThat(store.insufficientHistoryMarkerClears).isEqualTo(1);
+        assertThat(store.histories.get(SECOND_KEY)).hasSize(260);
+        assertThat(store.historyAttestationInvalidations).isZero();
+    }
+
+    @Test
     void scheduledQuoteSyncRefreshesEvenWhenItsCheckpointIsFresh() {
         FakeStore store = new FakeStore(mapper, List.of(instrument(FIRST_KEY)));
         FakeSource source = new FakeSource(mapper);
@@ -121,6 +154,145 @@ class MarketDataPipelineServiceTests {
         assertThat(source.quoteFetchCount.get(FIRST_KEY)).isEqualTo(2);
         assertThat(store.checkpoint("UPSTOX", MarketDataPipelineDataset.EQUITY_QUOTES)
             .path("running").asBoolean()).isFalse();
+    }
+
+    @Test
+    void targetedQuoteRefreshProcessesOnlySelectedKeysAndPreservesFullCheckpoint() {
+        List<String> keys = canonicalNseKeys(30);
+        List<MarketDataInstrument> instruments = new ArrayList<>(
+            keys.stream().map(this::instrument).toList()
+        );
+        instruments.add(instrument("NSE_EQ|INE999999999"));
+        FakeStore store = new FakeStore(mapper, instruments);
+        seedQuoteCheckpoint(store, "2026-01-05T11:59:00Z");
+        JsonNode originalCheckpoint = store.checkpoint(
+            "UPSTOX", MarketDataPipelineDataset.EQUITY_QUOTES
+        ).deepCopy();
+        FakeSource source = new FakeSource(mapper);
+        MarketDataPipelineService service = service(source, store, 10);
+
+        assertThat(service.executeScheduled("market-quotes-sync", keys)).isEqualTo(30);
+        assertThat(service.executeScheduled("market-quotes-sync", keys)).isZero();
+
+        assertThat(source.quoteFetchCount.keySet()).containsExactlyInAnyOrderElementsOf(keys);
+        assertThat(source.quoteFetchCount.values()).containsOnly(2);
+        assertThat(store.datasetRows.get(MarketDataPipelineDataset.EQUITY_QUOTES))
+            .hasSize(30);
+        assertThat(store.datasetRows.get(MarketDataPipelineDataset.EQUITY_QUOTES).keySet())
+            .containsExactlyInAnyOrderElementsOf(keys);
+        assertThat(store.checkpoint("UPSTOX", MarketDataPipelineDataset.EQUITY_QUOTES))
+            .isEqualTo(originalCheckpoint);
+        JsonNode targetedCheckpoint = store.checkpoint(
+            MarketDataPipelineStore.TARGETED_EQUITY_QUOTES_SOURCE,
+            MarketDataPipelineDataset.EQUITY_QUOTES
+        );
+        assertThat(targetedCheckpoint.path("instrument_keys").size()).isEqualTo(30);
+        assertThat(targetedCheckpoint.path("base_source_version").asText())
+            .isEqualTo(originalCheckpoint.path("source_version").asText());
+    }
+
+    @Test
+    void targetedQuoteRefreshRejectsInvalidUnknownAndUnsupportedSelectionsBeforeFetch() {
+        FakeSource source = new FakeSource(mapper);
+        FakeStore store = new FakeStore(mapper, List.of(instrument(FIRST_KEY)));
+        MarketDataPipelineService service = service(source, store, 10);
+        List<String> validKeys = canonicalNseKeys(1);
+
+        assertThatThrownBy(() ->
+            service.executeScheduled("market-quotes-sync", List.of())
+        ).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() ->
+            service.executeScheduled("market-quotes-sync", List.of(validKeys.get(0), validKeys.get(0)))
+        ).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() ->
+            service.executeScheduled("market-quotes-sync", List.of("bad-key"))
+        ).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() ->
+            service.executeScheduled("instrument-catalog-sync", validKeys)
+        ).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() ->
+            service.executeScheduled("market-quotes-sync", List.of("NSE_EQ|INE999999999"))
+        ).isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("active canonical");
+
+        assertThat(source.quoteFetchCount).isEmpty();
+        assertThat(store.upsertBatchSizes).doesNotContainKey(
+            MarketDataPipelineDataset.EQUITY_QUOTES
+        );
+    }
+
+    @Test
+    void targetedQuoteRefreshRejectsProviderFailuresAndIncompleteOrDuplicateResponses() {
+        List<String> keys = canonicalNseKeys(2);
+
+        FakeSource failedSource = new FakeSource(mapper);
+        failedSource.failOnKey = keys.get(1);
+        FakeStore failedStore = new FakeStore(
+            mapper, keys.stream().map(this::instrument).toList()
+        );
+        seedQuoteCheckpoint(failedStore, "2026-01-05T11:59:00Z");
+        assertThatThrownBy(() ->
+            service(failedSource, failedStore, 10)
+                .executeScheduled("market-quotes-sync", keys)
+        ).isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("synthetic provider failure");
+        assertThat(failedStore.datasetRows)
+            .doesNotContainKey(MarketDataPipelineDataset.EQUITY_QUOTES);
+
+        FakeSource incompleteSource = new FakeSource(mapper);
+        incompleteSource.omitQuoteKey = keys.get(1);
+        FakeStore incompleteStore = new FakeStore(
+            mapper, keys.stream().map(this::instrument).toList()
+        );
+        seedQuoteCheckpoint(incompleteStore, "2026-01-05T11:59:00Z");
+        assertThatThrownBy(() ->
+            service(incompleteSource, incompleteStore, 10)
+                .executeScheduled("market-quotes-sync", keys)
+        ).isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("exactly one quote");
+        assertThat(incompleteStore.datasetRows)
+            .doesNotContainKey(MarketDataPipelineDataset.EQUITY_QUOTES);
+
+        FakeSource duplicateSource = new FakeSource(mapper);
+        duplicateSource.duplicateQuoteRecord = true;
+        FakeStore duplicateStore = new FakeStore(
+            mapper, keys.stream().map(this::instrument).toList()
+        );
+        seedQuoteCheckpoint(duplicateStore, "2026-01-05T11:59:00Z");
+        assertThatThrownBy(() ->
+            service(duplicateSource, duplicateStore, 10)
+                .executeScheduled("market-quotes-sync", keys)
+        ).isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("unexpected or duplicate");
+        assertThat(duplicateStore.datasetRows)
+            .doesNotContainKey(MarketDataPipelineDataset.EQUITY_QUOTES);
+    }
+
+    @Test
+    void targetedQuoteRefreshRejectsInconsistentFullQuoteSourceVersionBeforeFetch() {
+        FakeSource source = new FakeSource(mapper);
+        FakeStore store = new FakeStore(mapper, List.of(instrument(FIRST_KEY)));
+        ObjectNode checkpoint = mapper.createObjectNode()
+            .put("running", false)
+            .put("completed_at", "2026-01-05T11:59:00Z");
+        store.saveCheckpoint(
+            "UPSTOX",
+            MarketDataPipelineDataset.EQUITY_QUOTES,
+            "SUCCEEDED",
+            checkpoint,
+            "2026-01-05T12:00:00Z",
+            null
+        );
+
+        assertThatThrownBy(() ->
+            service(source, store, 10)
+                .executeScheduled("market-quotes-sync", canonicalNseKeys(1))
+        ).isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("source version is inconsistent");
+
+        assertThat(source.quoteFetchCount).isEmpty();
+        assertThat(store.datasetRows)
+            .doesNotContainKey(MarketDataPipelineDataset.EQUITY_QUOTES);
     }
 
     @Test
@@ -175,7 +347,7 @@ class MarketDataPipelineServiceTests {
         FakeSource source = new FakeSource(mapper);
         source.history = List.of(candle("2026-01-02", "13.7500"), candle("2026-01-05", "14.0000"));
 
-        int changed = service(source, store, 10).execute("equity-history-sync");
+        int changed = service(source, store, 10, 1).execute("equity-history-sync");
 
         JsonNode result = store.histories.get(FIRST_KEY);
         assertThat(changed).isEqualTo(1);
@@ -214,6 +386,100 @@ class MarketDataPipelineServiceTests {
         assertThat(checkpoint.path("running").asBoolean()).isFalse();
         assertThat(checkpoint.path("source_version").asText())
             .isEqualTo(checkpoint.path("completed_at").asText());
+    }
+
+    @Test
+    void ordinaryHistoryUsesFiveInstrumentWritesAndProgressesCheckpointPerBatch() {
+        List<MarketDataInstrument> instruments = new ArrayList<>();
+        List<String> keys = new ArrayList<>();
+        for (int index = 1; index <= 12; index++) {
+            String key = "NSE_EQ|HISTORY-" + String.format(Locale.ROOT, "%03d", index);
+            keys.add(key);
+            instruments.add(instrument(key));
+        }
+        FakeStore store = new FakeStore(mapper, instruments);
+        FakeSource source = new FakeSource(mapper);
+        source.history = List.of(candle("2026-01-05", "14.0000"));
+
+        service(source, store, 25, 5).execute("equity-history-sync");
+
+        assertThat(store.upsertBatchSizes.get(MarketDataPipelineDataset.EQUITY_HISTORY))
+            .containsExactly(5, 5, 2);
+        assertThat(store.historyCheckpointCursors)
+            .containsExactly("", keys.get(4), keys.get(9), keys.get(11));
+        assertThat(store.checkpoint("UPSTOX", MarketDataPipelineDataset.EQUITY_HISTORY)
+            .path("status").asText()).isEqualTo("SUCCEEDED");
+    }
+
+    @Test
+    void logsHistoryWriteFailureWithBatchAndCursorContext() {
+        FakeStore store = new FakeStore(mapper, List.of(
+            instrument(FIRST_KEY),
+            instrument(SECOND_KEY)
+        ));
+        store.historyUpsertFailure = new IllegalStateException("unsafe-test-message");
+        FakeSource source = new FakeSource(mapper);
+        source.history = List.of(candle("2026-01-05", "14.0000"));
+        MarketDataPipelineService service = new MarketDataPipelineService(
+            source,
+            store,
+            new MarketHoursService(new MarketTradingCalendarService(clock), clock),
+            mapper,
+            clock,
+            new InMemoryJobExecutionRepository(),
+            25,
+            5,
+            true
+        );
+        Logger logger = (Logger) LoggerFactory.getLogger(MarketDataPipelineService.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+
+        try {
+            assertThatThrownBy(() -> service.execute("equity-history-sync"))
+                .isInstanceOf(IllegalStateException.class);
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+
+        ILoggingEvent event = appender.list.stream()
+            .filter(entry ->
+                entry.getFormattedMessage().contains("pipeline_history_batch_failure")
+            )
+            .findFirst()
+            .orElseThrow();
+        assertThat(event.getFormattedMessage())
+            .contains(
+                "jobKey=equity-history-sync",
+                "operation=upsert",
+                "cursorBefore=",
+                "cursorAfter=" + SECOND_KEY,
+                "instrumentCount=2",
+                "firstInstrumentKey=" + FIRST_KEY,
+                "lastInstrumentKey=" + SECOND_KEY,
+                "exceptionType=java.lang.IllegalStateException"
+            )
+            .doesNotContain("unsafe-test-message");
+    }
+
+    @Test
+    void historyWriteBatchLimitDoesNotChangeQuoteBatches() {
+        List<MarketDataInstrument> instruments = new ArrayList<>();
+        for (int index = 1; index <= 7; index++) {
+            instruments.add(instrument(
+                "NSE_EQ|QUOTE-" + String.format(Locale.ROOT, "%03d", index)
+            ));
+        }
+        FakeStore store = new FakeStore(mapper, instruments);
+        FakeSource source = new FakeSource(mapper);
+
+        service(source, store, 10, 2).execute("market-quotes-sync");
+
+        assertThat(store.upsertBatchSizes.get(MarketDataPipelineDataset.EQUITY_QUOTES))
+            .containsExactly(7);
+        assertThat(source.quoteFetchCount).hasSize(7);
     }
 
     @Test
@@ -283,7 +549,7 @@ class MarketDataPipelineServiceTests {
         assertThat(store.histories.get(FIRST_KEY).get(1).path("trade_date").asText())
             .isEqualTo("2025-12-04");
         assertThat(store.histories).doesNotContainKey(SECOND_KEY);
-        assertThat(store.noHistoryMarkers).isEmpty();
+        assertThat(store.noHistoryMarkers).containsExactly(SECOND_KEY);
         assertThat(store.checkpoint(
             result.checkpointIdentity(),
             MarketDataPipelineDataset.EQUITY_HISTORY
@@ -295,6 +561,63 @@ class MarketDataPipelineServiceTests {
         assertThat(store.checkpoints).doesNotContainKey(
             "UPSTOX:" + MarketDataPipelineDataset.EQUITY_HISTORY
         );
+    }
+
+    @Test
+    void emptyHistoryBackfillDoesNotMarkAnInstrumentWithExistingCandlesUnavailable() {
+        ArrayNode existing = mapper.createArrayNode()
+            .add(candle("2025-12-03", "12.34"));
+        FakeStore store = new FakeStore(mapper, List.of(instrument(FIRST_KEY)));
+        store.histories.put(FIRST_KEY, existing);
+        FakeSource source = new FakeSource(mapper);
+        source.emptyDailyHistoryV3Keys.add(FIRST_KEY);
+
+        var result = service(source, store, 10).executeHistoryBackfill(
+            LocalDate.parse("2025-12-04"),
+            LocalDate.parse("2025-12-08"),
+            List.of(FIRST_KEY)
+        );
+
+        assertThat(result.complete()).isTrue();
+        assertThat(result.emptyResponsesThisInvocation()).isEqualTo(1);
+        assertThat(source.dailyHistoryV3Requests).containsExactly(FIRST_KEY);
+        assertThat(store.histories.get(FIRST_KEY)).isEqualTo(existing);
+        assertThat(store.noHistoryMarkers).doesNotContain(FIRST_KEY);
+    }
+
+    @Test
+    void failedHistoryBackfillDoesNotChangeCandlesOrCreateAvailabilityMarkers() {
+        ArrayNode existing = mapper.createArrayNode()
+            .add(candle("2025-12-03", "12.34"));
+        FakeStore store = new FakeStore(mapper, List.of(instrument(FIRST_KEY)));
+        store.histories.put(FIRST_KEY, existing);
+        FakeSource source = new FakeSource(mapper);
+        source.failDailyHistoryV3OnKey = FIRST_KEY;
+        MarketDataPipelineService service = service(source, store, 10);
+        LocalDate fromDate = LocalDate.parse("2025-12-04");
+        LocalDate toDate = LocalDate.parse("2025-12-08");
+        var dryRun = service.dryRunHistoryBackfill(
+            fromDate,
+            toDate,
+            List.of(FIRST_KEY)
+        );
+
+        assertThatThrownBy(() -> service.executeHistoryBackfill(
+            fromDate,
+            toDate,
+            List.of(FIRST_KEY)
+        )).isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("synthetic V3 request failure");
+
+        assertThat(source.dailyHistoryV3Requests).containsExactly(FIRST_KEY);
+        assertThat(store.histories.get(FIRST_KEY)).isEqualTo(existing);
+        assertThat(store.upsertSources).isEmpty();
+        assertThat(store.insufficientHistoryMarkers).doesNotContainKey(FIRST_KEY);
+        assertThat(store.noHistoryMarkers).doesNotContain(FIRST_KEY);
+        assertThat(store.checkpoint(
+            dryRun.checkpointIdentity(),
+            MarketDataPipelineDataset.EQUITY_HISTORY
+        ).path("status").asText()).isEqualTo("FAILED");
     }
 
     @Test
@@ -338,7 +661,7 @@ class MarketDataPipelineServiceTests {
         assertThat(source.dailyHistoryV3Requests.subList(0, 400))
             .containsExactlyElementsOf(keys.subList(0, 400));
         assertThat(source.dailyHistoryV3Requests.get(400)).isEqualTo(keys.get(400));
-        assertThat(store.noHistoryMarkers).isEmpty();
+        assertThat(store.noHistoryMarkers).containsExactlyElementsOf(keys);
     }
 
     @Test
@@ -700,18 +1023,52 @@ class MarketDataPipelineServiceTests {
         FakeStore store,
         int batchSize
     ) {
+        return service(source, store, batchSize, 5);
+    }
+
+    private MarketDataPipelineService service(
+        FakeSource source,
+        FakeStore store,
+        int batchSize,
+        int historyWriteBatchSize
+    ) {
         return new MarketDataPipelineService(
             source,
             store,
             new MarketHoursService(new MarketTradingCalendarService(clock), clock),
             mapper,
             clock,
-            batchSize
+            batchSize,
+            historyWriteBatchSize
         );
     }
 
     private MarketDataInstrument instrument(String key) {
         return instrument(key, CATALOG_LAST_SUCCEEDED_AT);
+    }
+
+    private List<String> canonicalNseKeys(int count) {
+        return java.util.stream.IntStream.range(0, count)
+            .mapToObj(index -> String.format(
+                Locale.ROOT,
+                "NSE_EQ|INE%09d",
+                index + 1
+            ))
+            .toList();
+    }
+
+    private void seedQuoteCheckpoint(FakeStore store, String completedAt) {
+        ObjectNode checkpoint = mapper.createObjectNode()
+            .put("running", false)
+            .put("completed_at", completedAt);
+        store.saveCheckpoint(
+            "UPSTOX",
+            MarketDataPipelineDataset.EQUITY_QUOTES,
+            "SUCCEEDED",
+            checkpoint,
+            completedAt,
+            null
+        );
     }
 
     private MarketDataInstrument instrument(String key, Instant catalogLastSucceededAt) {
@@ -788,11 +1145,13 @@ class MarketDataPipelineServiceTests {
         private CountDownLatch releaseFetch;
         private String failOnKey;
         private String failHistoryOnKey;
+        private String failDailyHistoryV3OnKey;
         private LocalDate lastHistoryFromDate;
         private LocalDate dailyHistoryV3FromDate;
         private LocalDate dailyHistoryV3ToDate;
         private boolean omitQuotes;
         private String omitQuoteKey;
+        private boolean duplicateQuoteRecord;
 
         private FakeSource(ObjectMapper mapper) {
             this.mapper = mapper;
@@ -833,6 +1192,9 @@ class MarketDataPipelineServiceTests {
             dailyHistoryV3ToDate = toDate;
             MarketDataInstrument instrument = instruments.get(0);
             dailyHistoryV3Requests.add(instrument.instrumentKey());
+            if (instrument.instrumentKey().equals(failDailyHistoryV3OnKey)) {
+                throw new IllegalStateException("synthetic V3 request failure");
+            }
             if (emptyDailyHistoryV3Keys.contains(instrument.instrumentKey())) {
                 throw new NoHistoryAvailableException(instrument.instrumentKey(), List.of());
             }
@@ -850,6 +1212,15 @@ class MarketDataPipelineServiceTests {
                 null,
                 null
             ));
+        }
+
+        @Override
+        public List<MarketDataPipelineRecord> fetchDailyHistoryV3Once(
+            List<MarketDataInstrument> instruments,
+            LocalDate fromDate,
+            LocalDate toDate
+        ) {
+            return fetchDailyHistoryV3(instruments, fromDate, toDate);
         }
 
         @Override
@@ -992,6 +1363,9 @@ class MarketDataPipelineServiceTests {
                         null
                     ));
                 }
+                if (duplicateQuoteRecord && !results.isEmpty()) {
+                    results.add(results.get(0));
+                }
                 return results;
             }
             if (dataset == MarketDataPipelineDataset.MACRO_CONTEXT) {
@@ -1017,13 +1391,19 @@ class MarketDataPipelineServiceTests {
             new LinkedHashMap<>();
         private final Map<String, JsonNode> checkpoints = new LinkedHashMap<>();
         private final Map<String, JsonNode> histories = new LinkedHashMap<>();
+        private int historyAttestationInvalidations;
         private final List<String> upsertSources = new ArrayList<>();
+        private final Map<MarketDataPipelineDataset, List<Integer>> upsertBatchSizes =
+            new LinkedHashMap<>();
+        private final List<String> historyCheckpointCursors = new ArrayList<>();
         private final List<String> noHistoryMarkers = new ArrayList<>();
         private final Map<String, Set<String>> freshEnrichment = new LinkedHashMap<>();
         private final Map<String, int[]> insufficientHistoryMarkers = new LinkedHashMap<>();
         private int yahooMappingMarkerClears;
+        private int insufficientHistoryMarkerClears;
         private int canonicalSelectionCalls;
         private String lastHistoryReadSource;
+        private RuntimeException historyUpsertFailure;
 
         private FakeStore(ObjectMapper mapper, List<MarketDataInstrument> instruments) {
             this.mapper = mapper;
@@ -1045,6 +1425,18 @@ class MarketDataPipelineServiceTests {
         @Override
         public void clearYahooMappingUnavailableMarkers() {
             yahooMappingMarkerClears++;
+        }
+
+        @Override
+        public void clearInsufficientHistoryMarkers() {
+            insufficientHistoryMarkerClears++;
+            insufficientHistoryMarkers.entrySet().removeIf(entry -> {
+                JsonNode history = histories.get(entry.getKey());
+                return history != null
+                    && history.isArray()
+                    && history.size() >= 260
+                    && history.size() >= entry.getValue()[0];
+            });
         }
 
         @Override
@@ -1107,6 +1499,26 @@ class MarketDataPipelineServiceTests {
         }
 
         @Override
+        public String loadCheckpointStatus(
+            String source,
+            MarketDataPipelineDataset dataset
+        ) {
+            JsonNode checkpoint = checkpoints.get(source + ":" + dataset);
+            return checkpoint == null ? null : checkpoint.path("status").asText(null);
+        }
+
+        @Override
+        public String loadCheckpointSourceVersion(
+            String source,
+            MarketDataPipelineDataset dataset
+        ) {
+            JsonNode checkpoint = checkpoints.get(source + ":" + dataset);
+            return checkpoint == null
+                ? null
+                : checkpoint.path("source_version").asText(null);
+        }
+
+        @Override
         public Map<String, JsonNode> loadHistories(String source, List<String> keys) {
             lastHistoryReadSource = source;
             Map<String, JsonNode> result = new LinkedHashMap<>();
@@ -1124,12 +1536,23 @@ class MarketDataPipelineServiceTests {
         }
 
         @Override
+        public void invalidateHistoryAttestation() {
+            historyAttestationInvalidations++;
+        }
+
+        @Override
         public int upsert(
             MarketDataPipelineDataset dataset,
             String source,
             List<MarketDataPipelineRecord> records
         ) {
+            if (dataset == MarketDataPipelineDataset.EQUITY_HISTORY
+                && historyUpsertFailure != null) {
+                throw historyUpsertFailure;
+            }
             upsertSources.add(source);
+            upsertBatchSizes.computeIfAbsent(dataset, ignored -> new ArrayList<>())
+                .add(records.size());
             Map<String, String> tableHashes =
                 hashes.computeIfAbsent(dataset, ignored -> new LinkedHashMap<>());
             Map<String, JsonNode> tableRows =
@@ -1176,6 +1599,10 @@ class MarketDataPipelineServiceTests {
             value.put("status", status);
             if (sourceVersion != null) {
                 value.put("source_version", sourceVersion);
+            }
+            if (dataset == MarketDataPipelineDataset.EQUITY_HISTORY
+                && "RUNNING".equals(status)) {
+                historyCheckpointCursors.add(value.path("cursor").asText());
             }
             checkpoints.put(source + ":" + dataset, value);
         }

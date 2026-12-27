@@ -20,6 +20,9 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.UUID;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -41,6 +44,8 @@ public class EquitySummaryPublicationService {
     private static final String CATALOG_SOURCE = "UPSTOX+BSE";
     private static final String HISTORY_SOURCE = "UPSTOX";
     private static final String QUOTE_SOURCE = "UPSTOX";
+    private static final String TARGETED_QUOTE_SOURCE =
+        MarketDataPipelineStore.TARGETED_EQUITY_QUOTES_SOURCE;
     private static final String FUNDAMENTALS_SOURCE = "YAHOO_QUERY";
     private static final String UNIVERSE_VERSION = "jev-stage2-v1";
     private static final String COMPLETE_CATALOG_VERSION = "UPSTOX_NSE_FO_MASTER_V1";
@@ -73,6 +78,28 @@ public class EquitySummaryPublicationService {
         boolean locked
     ) { }
 
+    private record HistorySourceVersion(
+        String version,
+        String mode,
+        String freshnessStatus,
+        int missingRequiredTradingDateCount
+    ) { }
+
+    private record QuoteSourceVersion(
+        String version,
+        Instant completedAt,
+        boolean nonTradingDay,
+        LocalDate latestNseTradingDate,
+        LocalDate latestBseTradingDate,
+        Set<String> targetedInstrumentKeys,
+        Instant targetedCompletedAt
+    ) { }
+
+    private record TargetedQuoteEvidence(
+        Set<String> instrumentKeys,
+        Instant completedAt
+    ) { }
+
     private final EquityPublicationStore publicationStore;
     private final MarketDataPipelineStore pipelineStore;
     private final TechnicalIndicatorCalculator indicators;
@@ -84,6 +111,8 @@ public class EquitySummaryPublicationService {
     private final JobExecutionRepository leaseRepository;
     private final boolean localProfile;
     private final String executionStore;
+    private final CanonicalHistoryAttestationService historyAttestationService;
+    private final MarketHoursService marketHours;
 
     @Autowired
     public EquitySummaryPublicationService(
@@ -98,7 +127,9 @@ public class EquitySummaryPublicationService {
         JobExecutionRepository leaseRepository,
         @Value("${investiq.scheduling.execution-store:memory}") String executionStore,
         MarketDataCache cache,
-        Environment environment
+        Environment environment,
+        CanonicalHistoryAttestationService historyAttestationService,
+        MarketHoursService marketHours
     ) {
         this(
             publicationStore,
@@ -111,7 +142,9 @@ public class EquitySummaryPublicationService {
             leaseRepository,
             executionStore,
             cache,
-            environment.acceptsProfiles(Profiles.of("local"))
+            environment.acceptsProfiles(Profiles.of("local")),
+            historyAttestationService,
+            marketHours
         );
     }
 
@@ -135,7 +168,70 @@ public class EquitySummaryPublicationService {
             new InMemoryJobExecutionRepository(),
             "memory",
             new MarketDataCache(clock, 4096, 32L * 1024 * 1024),
-            true
+            true,
+            new CanonicalHistoryAttestationService(
+                pipelineStore,
+                new MarketHoursService(new MarketTradingCalendarService(clock), clock),
+                objectMapper,
+                clock,
+                new InMemoryJobExecutionRepository()
+            ),
+            new MarketHoursService(new MarketTradingCalendarService(clock), clock)
+        );
+    }
+
+    EquitySummaryPublicationService(
+        EquityPublicationStore publicationStore,
+        MarketDataPipelineStore pipelineStore,
+        TechnicalIndicatorCalculator indicators,
+        ObjectMapper objectMapper,
+        Clock clock,
+        String universeKey,
+        int maxUniverseSize,
+        CanonicalHistoryAttestationService historyAttestationService
+    ) {
+        this(
+            publicationStore,
+            pipelineStore,
+            indicators,
+            objectMapper,
+            clock,
+            universeKey,
+            maxUniverseSize,
+            new InMemoryJobExecutionRepository(),
+            "memory",
+            new MarketDataCache(clock, 4096, 32L * 1024 * 1024),
+            true,
+            historyAttestationService,
+            new MarketHoursService(new MarketTradingCalendarService(clock), clock)
+        );
+    }
+
+    EquitySummaryPublicationService(
+        EquityPublicationStore publicationStore,
+        MarketDataPipelineStore pipelineStore,
+        TechnicalIndicatorCalculator indicators,
+        ObjectMapper objectMapper,
+        Clock clock,
+        String universeKey,
+        int maxUniverseSize,
+        CanonicalHistoryAttestationService historyAttestationService,
+        MarketHoursService marketHours
+    ) {
+        this(
+            publicationStore,
+            pipelineStore,
+            indicators,
+            objectMapper,
+            clock,
+            universeKey,
+            maxUniverseSize,
+            new InMemoryJobExecutionRepository(),
+            "memory",
+            new MarketDataCache(clock, 4096, 32L * 1024 * 1024),
+            true,
+            historyAttestationService,
+            marketHours
         );
     }
 
@@ -150,12 +246,16 @@ public class EquitySummaryPublicationService {
         JobExecutionRepository leaseRepository,
         String executionStore,
         MarketDataCache cache,
-        boolean localProfile
+        boolean localProfile,
+        CanonicalHistoryAttestationService historyAttestationService,
+        MarketHoursService marketHours
     ) {
         if (universeKey == null || universeKey.isBlank()
             || maxUniverseSize < 1 || maxUniverseSize > 10_000
             || leaseRepository == null
             || cache == null
+            || historyAttestationService == null
+            || marketHours == null
             || executionStore == null || executionStore.isBlank()) {
             throw new IllegalArgumentException("Equity publication limits are invalid.");
         }
@@ -170,6 +270,8 @@ public class EquitySummaryPublicationService {
         this.leaseRepository = leaseRepository;
         this.localProfile = localProfile;
         this.executionStore = executionStore;
+        this.historyAttestationService = historyAttestationService;
+        this.marketHours = marketHours;
     }
 
     public int publish() {
@@ -214,14 +316,13 @@ public class EquitySummaryPublicationService {
         String catalogSourceVersion = requireCatalogSourceVersion();
         boolean bseCatalogDegraded =
             INCOMPLETE_BSE_CATALOG_VERSION.equals(catalogSourceVersion);
-        String historyVersion = requireFresh(
-            "history", HISTORY_SOURCE, MarketDataPipelineDataset.EQUITY_HISTORY,
-            Duration.ofHours(24)
+        HistorySourceVersion historySourceVersion = requireFreshHistory(
+            catalogVersion,
+            catalogSourceVersion
         );
-        String quoteVersion = requireFresh(
-            "quotes", QUOTE_SOURCE, MarketDataPipelineDataset.EQUITY_QUOTES,
-            Duration.ofHours(1)
-        );
+        String historyVersion = historySourceVersion.version();
+        QuoteSourceVersion quoteSourceVersion = requireFreshQuotes();
+        String quoteVersion = quoteSourceVersion.version();
         String fundamentalsVersion = requireFresh(
             "fundamentals", FUNDAMENTALS_SOURCE,
             MarketDataPipelineDataset.EQUITY_FUNDAMENTALS, Duration.ofDays(7)
@@ -293,6 +394,9 @@ public class EquitySummaryPublicationService {
                         "Equity publication exceeded its configured bounded universe size."
                     );
                 }
+                if (quoteSourceVersion.nonTradingDay()) {
+                    requireLatestSessionQuote(input, quoteSourceVersion);
+                }
                 candidates.add(candidate(input, marketRegime, technicalVersion));
             }
             cursor = page.get(page.size() - 1).path("instrument_key").asText("");
@@ -358,9 +462,25 @@ public class EquitySummaryPublicationService {
                     + "but newly listed BSE instruments may be absent."
             );
         }
+        if ("DEGRADED".equals(historySourceVersion.freshnessStatus())) {
+            if (!stats.has("warnings")) {
+                stats.putArray("warnings");
+            }
+            ArrayNode warnings = (ArrayNode) stats.path("warnings");
+            warnings.add(
+                "History freshness is degraded; "
+                    + historySourceVersion.missingRequiredTradingDateCount()
+                    + " active instruments lack the latest completed trading date."
+            );
+        }
         ObjectNode sourceVersions = stats.putObject("source_versions");
         sourceVersions.put("catalog", catalogVersion);
         sourceVersions.put("history", historyVersion);
+        sourceVersions.put("history_mode", historySourceVersion.mode());
+        sourceVersions.put("history_freshness_status",
+            historySourceVersion.freshnessStatus());
+        sourceVersions.put("history_missing_required_trading_date_count",
+            historySourceVersion.missingRequiredTradingDateCount());
         sourceVersions.put("quotes", quoteVersion);
         sourceVersions.put("fundamentals", fundamentalsVersion);
         sourceVersions.put("macro", macroVersion);
@@ -386,14 +506,16 @@ public class EquitySummaryPublicationService {
                 "Equity publication is blocked: catalog changed during snapshot calculation."
             );
         }
-        requireUnchanged(
-            "history", HISTORY_SOURCE, MarketDataPipelineDataset.EQUITY_HISTORY,
-            Duration.ofHours(24), historyVersion
+        HistorySourceVersion currentHistory = requireFreshHistory(
+            catalogVersion,
+            catalogSourceVersion
         );
-        requireUnchanged(
-            "quotes", QUOTE_SOURCE, MarketDataPipelineDataset.EQUITY_QUOTES,
-            Duration.ofHours(1), quoteVersion
-        );
+        if (!historySourceVersion.equals(currentHistory)) {
+            throw new IllegalStateException(
+                "Equity publication is blocked: history changed during snapshot calculation."
+            );
+        }
+        requireUnchangedQuotes(quoteSourceVersion);
         requireUnchanged(
             "fundamentals", FUNDAMENTALS_SOURCE,
             MarketDataPipelineDataset.EQUITY_FUNDAMENTALS, Duration.ofDays(7),
@@ -702,6 +824,7 @@ public class EquitySummaryPublicationService {
                 "Equity publication is blocked: " + sourceName + " has no completed sync."
             );
         }
+
         try {
             Instant completed = Instant.parse(checkpoint.path("completed_at").asText());
             Duration age = Duration.between(completed, clock.instant());
@@ -717,6 +840,413 @@ public class EquitySummaryPublicationService {
             }
             throw new IllegalStateException(
                 "Equity publication is blocked: " + sourceName + " checkpoint is invalid.",
+                failure
+            );
+        }
+    }
+
+    private QuoteSourceVersion requireFreshQuotes() {
+        MarketDataPipelineDataset dataset = MarketDataPipelineDataset.EQUITY_QUOTES;
+        JsonNode checkpoint = pipelineStore.loadCheckpoint(QUOTE_SOURCE, dataset);
+        String status = pipelineStore.loadCheckpointStatus(QUOTE_SOURCE, dataset);
+        if (!"SUCCEEDED".equals(status)
+            || checkpoint == null
+            || checkpoint.path("running").asBoolean()) {
+            throw new IllegalStateException(
+                "Equity publication is blocked: quotes has no completed sync."
+            );
+        }
+
+        try {
+            Instant completedAt = Instant.parse(checkpoint.path("completed_at").asText());
+            String sourceVersion = pipelineStore.loadCheckpointSourceVersion(
+                QUOTE_SOURCE,
+                dataset
+            );
+            Instant sourceVersionAt = Instant.parse(sourceVersion);
+            Duration sourceVersionDifference = Duration.between(completedAt, sourceVersionAt);
+            if (sourceVersionDifference.isNegative()) {
+                sourceVersionDifference = sourceVersionDifference.negated();
+            }
+            if (sourceVersionDifference.compareTo(Duration.ofSeconds(1)) > 0) {
+                throw new IllegalStateException(
+                    "Equity publication is blocked: quote checkpoint source version is "
+                        + "inconsistent."
+                );
+            }
+
+            Instant now = clock.instant();
+            Duration age = Duration.between(completedAt, now);
+            if (age.isNegative()) {
+                throw new IllegalStateException(
+                    "Equity publication is blocked: quotes checkpoint is from the future."
+                );
+            }
+            boolean nonTradingDay = isConfirmedNonTradingDay(MarketExchange.NSE, now)
+                && isConfirmedNonTradingDay(MarketExchange.BSE, now);
+            if (!nonTradingDay && age.compareTo(Duration.ofHours(1)) > 0) {
+                throw new IllegalStateException(
+                    "Equity publication is blocked: quotes data is stale."
+                );
+            }
+            LocalDate latestNseTradingDate = nonTradingDay
+                ? latestCompletedTradingDate(MarketExchange.NSE, now)
+                : null;
+            LocalDate latestBseTradingDate = nonTradingDay
+                ? latestCompletedTradingDate(MarketExchange.BSE, now)
+                : null;
+            TargetedQuoteEvidence targetedEvidence = loadTargetedQuoteEvidence(
+                checkpoint.path("completed_at").asText(),
+                completedAt,
+                sourceVersion
+            );
+            return new QuoteSourceVersion(
+                sourceVersion,
+                completedAt,
+                nonTradingDay,
+                latestNseTradingDate,
+                latestBseTradingDate,
+                targetedEvidence.instrumentKeys(),
+                targetedEvidence.completedAt()
+            );
+        } catch (RuntimeException failure) {
+            if (failure instanceof IllegalStateException stateFailure) {
+                throw stateFailure;
+            }
+            throw new IllegalStateException(
+                "Equity publication is blocked: quotes checkpoint is invalid.",
+                failure
+            );
+        }
+    }
+
+    private TargetedQuoteEvidence loadTargetedQuoteEvidence(
+        String fullQuoteCompletedAt,
+        Instant fullQuoteCompleted,
+        String fullQuoteSourceVersion
+    ) {
+        MarketDataPipelineDataset dataset = MarketDataPipelineDataset.EQUITY_QUOTES;
+        JsonNode checkpoint = pipelineStore.loadCheckpoint(TARGETED_QUOTE_SOURCE, dataset);
+        if (checkpoint == null) {
+            return new TargetedQuoteEvidence(Set.of(), null);
+        }
+        String status = pipelineStore.loadCheckpointStatus(TARGETED_QUOTE_SOURCE, dataset);
+        if ("RUNNING".equals(status) || checkpoint.path("running").asBoolean()) {
+            throw new IllegalStateException(
+                "Equity publication is blocked: targeted quote refresh is still running."
+            );
+        }
+        if (!"SUCCEEDED".equals(status)) {
+            return new TargetedQuoteEvidence(Set.of(), null);
+        }
+
+        try {
+            Instant targetedCompletedAt =
+                Instant.parse(checkpoint.path("completed_at").asText());
+            if (!targetedCompletedAt.isAfter(fullQuoteCompleted.plusSeconds(1))) {
+                return new TargetedQuoteEvidence(Set.of(), null);
+            }
+            if (targetedCompletedAt.isAfter(clock.instant().plusSeconds(1))) {
+                throw new IllegalStateException(
+                    "Equity publication is blocked: targeted quote checkpoint is from the future."
+                );
+            }
+            String sourceVersion =
+                pipelineStore.loadCheckpointSourceVersion(TARGETED_QUOTE_SOURCE, dataset);
+            if (!fullQuoteSourceVersion.equals(sourceVersion)
+                || !fullQuoteSourceVersion.equals(
+                    checkpoint.path("base_source_version").asText()
+                )
+                || !fullQuoteCompletedAt.equals(
+                    checkpoint.path("base_quote_completed_at").asText()
+                )) {
+                throw new IllegalStateException(
+                    "Equity publication is blocked: targeted quote checkpoint is "
+                        + "inconsistent with the full quote checkpoint."
+                );
+            }
+            JsonNode keys = checkpoint.path("instrument_keys");
+            if (!keys.isArray() || keys.isEmpty()) {
+                throw new IllegalStateException(
+                    "Equity publication is blocked: targeted quote checkpoint has no keys."
+                );
+            }
+            Set<String> instrumentKeys = new HashSet<>();
+            for (JsonNode key : keys) {
+                String instrumentKey = key.asText(null);
+                if (instrumentKey == null || instrumentKey.isBlank()
+                    || !instrumentKeys.add(instrumentKey)) {
+                    throw new IllegalStateException(
+                        "Equity publication is blocked: targeted quote checkpoint keys "
+                            + "are invalid."
+                    );
+                }
+            }
+            return new TargetedQuoteEvidence(Set.copyOf(instrumentKeys), targetedCompletedAt);
+        } catch (RuntimeException failure) {
+            if (failure instanceof IllegalStateException stateFailure) {
+                throw stateFailure;
+            }
+            throw new IllegalStateException(
+                "Equity publication is blocked: targeted quote checkpoint is invalid.",
+                failure
+            );
+        }
+    }
+
+    private boolean isConfirmedNonTradingDay(MarketExchange exchange, Instant instant) {
+        MarketTradingCalendarStatus status = marketHours.status(
+            exchange,
+            MarketSegment.EQUITY_CASH,
+            instant
+        );
+        return status.state() == MarketTradingCalendarStatus.State.CLOSED
+            && ("OFFICIAL_EXCHANGE_HOLIDAY".equals(status.reason())
+                || "NO_REGULAR_TRADING_SESSION".equals(status.reason()));
+    }
+
+    private void requireLatestSessionQuote(
+        JsonNode input,
+        QuoteSourceVersion quoteSourceVersion
+    ) {
+        String instrumentKey = text(input, "instrument_key");
+        String quoteJson = text(input, "quote_json");
+        if (quoteJson == null || quoteJson.isBlank()) {
+            throw invalidSessionQuote(instrumentKey, "quote payload is missing");
+        }
+        JsonNode quote = parseJson(input, "quote_json", true);
+        if (!quote.isObject() || quote.isEmpty()) {
+            throw invalidSessionQuote(instrumentKey, "quote payload is missing");
+        }
+
+        Instant responseAt = quoteInstant(quote.path("timestamp"), "provider timestamp");
+        Instant storedQuoteAt = quoteInstant(
+            text(input, "quote_timestamp"),
+            "stored quote timestamp"
+        );
+        Instant syncedAt = quoteInstant(text(input, "quote_synced_at"), "quote sync time");
+        Instant lastTradeAt = quoteInstant(
+            quote.path("last_trade_time"),
+            "last trade time"
+        );
+        Instant checkpointUpperBound = quoteSourceVersion.completedAt().plusSeconds(1);
+        boolean beyondFullCheckpoint = syncedAt.isAfter(checkpointUpperBound)
+            || responseAt.isAfter(checkpointUpperBound);
+        boolean supportedByTargetedRefresh = quoteSourceVersion.targetedCompletedAt() != null
+            && quoteSourceVersion.targetedInstrumentKeys().contains(instrumentKey)
+            && !syncedAt.isAfter(
+                quoteSourceVersion.targetedCompletedAt().plusSeconds(1)
+            )
+            && !responseAt.isAfter(
+                quoteSourceVersion.targetedCompletedAt().plusSeconds(1)
+            );
+        if (!responseAt.equals(storedQuoteAt)) {
+            throw invalidSessionQuote(
+                instrumentKey,
+                "stored quote timestamp does not match its source payload"
+            );
+        }
+        if (syncedAt.isBefore(responseAt.minusSeconds(1))
+            || (beyondFullCheckpoint && !supportedByTargetedRefresh)
+            || lastTradeAt.isAfter(responseAt.plusSeconds(1))) {
+            throw invalidSessionQuote(
+                instrumentKey,
+                "quote retrieval, response, and checkpoint timestamps are inconsistent"
+            );
+        }
+        if (!validQuotePrices(quote)) {
+            throw invalidSessionQuote(instrumentKey, "quote prices are missing or invalid");
+        }
+
+        MarketExchange exchange = switch (text(input, "exchange").toUpperCase(Locale.ROOT)) {
+            case "NSE", "XNSE" -> MarketExchange.NSE;
+            case "BSE", "XBOM" -> MarketExchange.BSE;
+            default -> throw invalidSessionQuote(instrumentKey, "exchange is unsupported");
+        };
+        LocalDate latestSession = exchange == MarketExchange.NSE
+            ? quoteSourceVersion.latestNseTradingDate()
+            : quoteSourceVersion.latestBseTradingDate();
+        LocalDate quoteSession = lastTradeAt.atZone(MarketTradingCalendarService.MARKET_ZONE)
+            .toLocalDate();
+        if (!latestSession.equals(quoteSession)
+            || marketHours.status(exchange, MarketSegment.EQUITY_CASH, lastTradeAt).state()
+                != MarketTradingCalendarStatus.State.OPEN) {
+            throw invalidSessionQuote(
+                instrumentKey,
+                "quote is not from the latest completed trading session"
+            );
+        }
+    }
+
+    private boolean validQuotePrices(JsonNode quote) {
+        JsonNode ohlc = quote.path("ohlc");
+        Double lastPrice = number(quote.path("last_price"));
+        Double open = number(ohlc.path("open"));
+        Double high = number(ohlc.path("high"));
+        Double low = number(ohlc.path("low"));
+        Double close = number(ohlc.path("close"));
+        Double volume = number(quote.path("volume"));
+        return positive(lastPrice)
+            && positive(open)
+            && positive(high)
+            && positive(low)
+            && positive(close)
+            && high >= Math.max(open, Math.max(close, lastPrice))
+            && low <= Math.min(open, Math.min(close, lastPrice))
+            && (volume == null || volume >= 0);
+    }
+
+    private boolean positive(Double value) {
+        return value != null && value > 0;
+    }
+
+    private LocalDate latestCompletedTradingDate(MarketExchange exchange, Instant instant) {
+        if (exchange == MarketExchange.NSE) {
+            LocalDate latest = marketHours.latestCompletedTradingDate(instant);
+            Instant closeProbe = latest.atTime(MarketHoursService.MARKET_CLOSE.minusSeconds(1))
+                .atZone(MarketHoursService.MARKET_ZONE)
+                .toInstant();
+            if (marketHours.status(
+                exchange,
+                MarketSegment.EQUITY_CASH,
+                closeProbe
+            ).state() == MarketTradingCalendarStatus.State.OPEN) {
+                return latest;
+            }
+            throw new IllegalStateException(
+                "Equity publication is blocked: verified NSE session date is unavailable."
+            );
+        }
+
+        LocalDate candidate = instant.atZone(MarketHoursService.MARKET_ZONE).toLocalDate();
+        if (instant.atZone(MarketHoursService.MARKET_ZONE).toLocalTime()
+            .isBefore(MarketHoursService.MARKET_CLOSE)) {
+            candidate = candidate.minusDays(1);
+        }
+        for (int daysBack = 0; daysBack < 366; daysBack++) {
+            Instant closeProbe = candidate.atTime(MarketHoursService.MARKET_CLOSE.minusSeconds(1))
+                .atZone(MarketHoursService.MARKET_ZONE)
+                .toInstant();
+            MarketTradingCalendarStatus status = marketHours.status(
+                exchange,
+                MarketSegment.EQUITY_CASH,
+                closeProbe
+            );
+            if (status.state() == MarketTradingCalendarStatus.State.OPEN) {
+                return candidate;
+            }
+            if (status.state() == MarketTradingCalendarStatus.State.UNKNOWN) {
+                break;
+            }
+            candidate = candidate.minusDays(1);
+        }
+        throw new IllegalStateException(
+            "Equity publication is blocked: verified BSE session date is unavailable."
+        );
+    }
+
+    private IllegalStateException invalidSessionQuote(String instrumentKey, String reason) {
+        return new IllegalStateException(
+            "Equity publication is blocked: quote for " + instrumentKey + " " + reason + "."
+        );
+    }
+
+    private Instant quoteInstant(JsonNode value, String description) {
+        if (value == null || value.isMissingNode() || value.isNull()) {
+            throw new IllegalStateException(
+                "Equity publication is blocked: quote " + description + " is missing."
+            );
+        }
+        if (value.isNumber()) {
+            try {
+                BigDecimal epoch = value.decimalValue();
+                long timestamp = epoch.longValueExact();
+                return epoch.abs().compareTo(BigDecimal.valueOf(100_000_000_000L)) >= 0
+                    ? Instant.ofEpochMilli(timestamp)
+                    : Instant.ofEpochSecond(timestamp);
+            } catch (ArithmeticException | java.time.DateTimeException failure) {
+                throw new IllegalStateException(
+                    "Equity publication is blocked: quote " + description + " is invalid.",
+                    failure
+                );
+            }
+        }
+        return quoteInstant(value.asText(), description);
+    }
+
+    private Instant quoteInstant(String value, String description) {
+        if (value == null || value.isBlank()) {
+            throw new IllegalStateException(
+                "Equity publication is blocked: quote " + description + " is missing."
+            );
+        }
+        try {
+            return Instant.parse(value);
+        } catch (DateTimeParseException invalidInstant) {
+            try {
+                return OffsetDateTime.parse(value).toInstant();
+            } catch (DateTimeParseException invalidOffset) {
+                throw new IllegalStateException(
+                    "Equity publication is blocked: quote " + description + " is invalid.",
+                    invalidOffset
+                );
+            }
+        }
+    }
+
+    private void requireUnchangedQuotes(QuoteSourceVersion expectedVersion) {
+        if (!expectedVersion.equals(requireFreshQuotes())) {
+            throw new IllegalStateException(
+                "Equity publication is blocked: quotes changed during snapshot calculation."
+            );
+        }
+    }
+
+    private HistorySourceVersion requireFreshHistory(
+        String expectedCatalogCompletedAt,
+        String expectedCatalogSourceVersion
+    ) {
+        MarketDataPipelineDataset dataset = MarketDataPipelineDataset.EQUITY_HISTORY;
+        JsonNode checkpoint = pipelineStore.loadCheckpoint(HISTORY_SOURCE, dataset);
+        String status = pipelineStore.loadCheckpointStatus(HISTORY_SOURCE, dataset);
+        if ("RUNNING".equals(status)) {
+            throw new IllegalStateException(
+                "Equity publication is blocked: history synchronization is running."
+            );
+        }
+        if ("SUCCEEDED".equals(status)
+            && checkpoint != null
+            && !checkpoint.path("running").asBoolean()) {
+            try {
+                Instant completed = Instant.parse(checkpoint.path("completed_at").asText());
+                Duration age = Duration.between(completed, clock.instant());
+                if (!age.isNegative() && age.compareTo(Duration.ofHours(24)) <= 0) {
+                    return new HistorySourceVersion(
+                        checkpoint.path("completed_at").asText(),
+                        "UPSTOX_SYNC",
+                        "FRESH",
+                        0
+                    );
+                }
+            } catch (RuntimeException ignored) {
+                // A malformed sync checkpoint is not eligible; try the separate attestation.
+            }
+        }
+        try {
+            CanonicalHistoryAttestationService.Attestation attestation =
+                historyAttestationService.requireFresh(
+                    expectedCatalogCompletedAt,
+                    expectedCatalogSourceVersion
+                );
+            return new HistorySourceVersion(
+                attestation.fingerprint(),
+                CanonicalHistoryAttestationService.MODE,
+                attestation.freshnessStatus(),
+                attestation.missingRequiredTradingDateCount()
+            );
+        } catch (RuntimeException failure) {
+            throw new IllegalStateException(
+                "Equity publication is blocked: history data is stale or unattested.",
                 failure
             );
         }

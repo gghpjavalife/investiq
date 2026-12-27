@@ -104,10 +104,16 @@ freshness short-circuit so each three-minute scheduled bucket can refresh once;
 the coordinator prevents duplicate work for the same bucket. Publication is
 also scheduled as a 16:05 Asia/Kolkata fallback, after the quote window.
 
-Catalog, history, quotes, and fundamentals must have fresh successful
-checkpoints before publication. Publication captures their completion versions
-and rechecks them before activation; a source that changes during calculation
-prevents pointer activation. Market regime is loaded once and included in the
+Catalog, quotes, and fundamentals require fresh successful checkpoints before
+publication. History readiness accepts either a fresh successful Upstox history
+sync or a separate successful canonical-history attestation. The attestation
+uses only persisted canonical Upstox equity history and verifies catalog-bound
+instrument coverage, exchange-calendar freshness, unique trade dates, OHLCV,
+and stored row count/content hashes. It does not change the ordinary history
+checkpoint, and history sync/backfill invalidates it before writing. Publication
+captures the selected history source fingerprint and rechecks it before
+activation; read-time validation also rejects an invalidated, stale, or
+catalog-mismatched attestation. Market regime is loaded once and included in the
 snapshot hash. Enrichment syncs independently and valid, unexpired rows are
 joined when available. Publication holds a universe-keyed durable lease,
 verifies lease ownership in the active-pointer SQL statement, and retains the
@@ -148,6 +154,9 @@ uses the existing checkpoint freshness, STAGING/validation/READY/pointer path.
 Use the same `runId` to safely retrieve existing successful stage results;
 use a new UUID to resume after a failed attempt, allowing durable checkpoints
 to skip completed work.
+The standalone manual job `equity-history-attestation` is also supported; it
+validates existing canonical history without provider requests and cannot be
+combined with other stages in the same request.
 
 Example PowerShell invocation after setting the enable flag and loading the
 operator token from the approved local secret source (the backend must be

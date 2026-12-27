@@ -216,18 +216,6 @@ export class EquityResearchDetailService {
       ),
     ]);
 
-    const technicalSummary =
-      row.positiveChecks === null
-        ? undefined
-        : `${row.positiveChecks} positive of ${TECHNICAL_CHECK_TOTAL} assessed`;
-    const technicalSummaryTone =
-      row.positiveChecks === null
-        ? undefined
-        : row.positiveChecks * 2 > TECHNICAL_CHECK_TOTAL
-          ? 'positive'
-          : row.positiveChecks * 2 < TECHNICAL_CHECK_TOTAL
-            ? 'negative'
-            : 'neutral';
     const technicalFields = TECHNICAL_DETAIL_FIELDS.map(([key, label, help]) => {
       const value = features[key];
       return this.detailField(
@@ -240,10 +228,57 @@ export class EquityResearchDetailService {
         help,
       );
     });
+    const historyReadiness = this.record(features['history_readiness']);
+    const unavailableIndicators = this.record(
+      historyReadiness['unavailable_indicators'],
+    );
+    const historyStatus = this.text(historyReadiness['status']);
+    const historyMessage = this.text(historyReadiness['message']);
+    const unavailableSummary = Object.entries(unavailableIndicators)
+      .map(([key, bars]) => {
+        const requiredBars = this.finiteNumber(bars);
+        return `${friendlyResearchFieldLabel(key)} needs ${requiredBars ?? '—'} bars`;
+      })
+      .join('; ');
+    const barsAvailable = this.finiteNumber(historyReadiness['bars_available']);
+    const insufficientHistory = historyStatus === 'INSUFFICIENT_HISTORY';
+    const technicalSummary = insufficientHistory
+      ? historyMessage || `Technical verdict not rated · ${barsAvailable ?? '—'} bars available.`
+      : row.positiveChecks === null
+        ? undefined
+        : `${row.positiveChecks} positive of ${TECHNICAL_CHECK_TOTAL} checks; unavailable indicators are not counted as positive.`;
+    const technicalSummaryTone = insufficientHistory
+      ? 'warning'
+      : row.positiveChecks === null
+        ? undefined
+        : row.positiveChecks * 2 > TECHNICAL_CHECK_TOTAL
+          ? 'positive'
+          : row.positiveChecks * 2 < TECHNICAL_CHECK_TOTAL
+            ? 'negative'
+            : 'neutral';
+    const readinessSummary = unavailableSummary
+      ? `${historyMessage ? `${historyMessage} ` : ''}${unavailableSummary}.`
+      : historyMessage || (
+          historyStatus
+            ? `${historyStatus} · ${barsAvailable ?? '—'} bars`
+            : null
+        );
+    const readinessTone = historyStatus === 'READY' ? 'positive' : 'warning';
     this.addDetailGroup(groups, 'Trend & momentum', [
       this.detailPanel(
         'Technical indicators',
-        technicalFields,
+        [
+          readinessSummary === null
+            ? null
+            : this.detailField(
+                'features.history_readiness',
+                'History readiness',
+                readinessSummary,
+                readinessTone,
+                'Indicators are available only after their required trading-bar lookback.',
+              ),
+          ...technicalFields,
+        ],
         technicalSummary,
         technicalSummaryTone,
       ),

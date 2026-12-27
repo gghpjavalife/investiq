@@ -1684,7 +1684,9 @@ describe('EquitiesComponent', () => {
     const indicators = groups
       .find((group) => group.label === 'Trend & momentum')
       ?.panels.find((panel) => panel.label === 'Technical indicators');
-    expect(indicators?.summary).toBe('15 positive of 22 assessed');
+    expect(indicators?.summary).toBe(
+      '15 positive of 22 checks; unavailable indicators are not counted as positive.',
+    );
     expect(indicators?.summaryTone).toBe('positive');
     expect(indicators?.fields).toHaveLength(22);
     const fundamentals = groups.find((group) => group.label === 'Fundamentals & outlook');
@@ -1787,6 +1789,49 @@ describe('EquitiesComponent', () => {
       },
     });
     expect(component.scannerGateReason(lowVolumeBuy)).toBe('Low Rel Vol (0.40x)');
+    fixture.destroy();
+  });
+
+  it('shows partial-history limitations without presenting an unsupported verdict', () => {
+    const fixture = TestBed.createComponent(EquitiesComponent);
+    const component = fixture.componentInstance;
+    const row = baseRow('SHORT', {
+      recommendation: 'NOT RATED',
+      positiveChecks: 0,
+      signalScore: 0,
+      stage2Passed: false,
+      historyBars: 31,
+      gateReason: 'Technical verdict not rated: 31/50 history bars available.',
+      features: {
+        sma_20: 100,
+        history_readiness: {
+          status: 'INSUFFICIENT_HISTORY',
+          bars_available: 31,
+          technical_screen_minimum_bars: 50,
+          message: 'Technical verdict not rated: 31/50 history bars available.',
+          unavailable_indicators: { sma_50: 50, sma_200: 200 },
+        },
+      },
+      decision: { passed: false, features: {}, signal_tier: 'NOT_RATED' },
+    });
+
+    expect(component.scannerDecisionSummary(row)).toBe(
+      'Technical verdict not rated: 31/50 history bars available.',
+    );
+    const groups = component.scannerDetailGroups(row);
+    const technical = groups
+      .find((group) => group.label === 'Trend & momentum')
+      ?.panels.find((panel) => panel.label === 'Technical indicators');
+    expect(technical?.summaryTone).toBe('warning');
+    expect(technical?.summary).toContain('not rated: 31/50');
+    const readinessValue = technical?.fields
+      .find((field) => field.label === 'History readiness')?.value;
+    expect(readinessValue).toContain('31/50');
+    expect(readinessValue).toContain('needs 50 bars');
+    expect(technical?.fields.find((field) => field.label === 'SMA 20')?.value).toBe('100');
+    expect(technical?.fields.find((field) => field.label === 'SMA 50')?.value).toBe(
+      'Unavailable',
+    );
     fixture.destroy();
   });
 

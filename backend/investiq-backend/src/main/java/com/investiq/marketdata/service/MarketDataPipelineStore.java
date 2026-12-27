@@ -7,6 +7,9 @@ import java.util.Map;
 import java.util.Set;
 
 public interface MarketDataPipelineStore {
+    String HISTORY_ATTESTATION_SOURCE = "INVESTIQ_CANONICAL_HISTORY_ATTESTATION";
+    String TARGETED_EQUITY_QUOTES_SOURCE = "UPSTOX_TARGETED_QUOTES";
+
     record HistorySourceSummary(int recordCount, int candleCount) {
         public HistorySourceSummary {
             if (recordCount < 0 || candleCount < 0) {
@@ -15,7 +18,23 @@ public interface MarketDataPipelineStore {
         }
     }
 
+    record HistoryRecord(
+        String instrumentKey,
+        JsonNode candles,
+        int barCount,
+        String contentHash,
+        String sourceVersion,
+        String lastSyncedDate
+    ) { }
+
     default String loadCheckpointSourceVersion(
+        String source,
+        MarketDataPipelineDataset dataset
+    ) {
+        return null;
+    }
+
+    default String loadCheckpointStatus(
         String source,
         MarketDataPipelineDataset dataset
     ) {
@@ -81,6 +100,21 @@ public interface MarketDataPipelineStore {
     JsonNode loadCheckpoint(String source, MarketDataPipelineDataset dataset);
 
     Map<String, JsonNode> loadHistories(String source, List<String> instrumentKeys);
+
+    default List<HistoryRecord> loadHistoryRecords(
+        String source,
+        List<String> instrumentKeys
+    ) {
+        throw new UnsupportedOperationException(
+            "The configured store must load persisted history integrity metadata."
+        );
+    }
+
+    default void invalidateHistoryAttestation() {
+        throw new UnsupportedOperationException(
+            "The configured store must invalidate history attestations before history writes."
+        );
+    }
 
     HistorySourceSummary summarizeHistorySource(String source);
 

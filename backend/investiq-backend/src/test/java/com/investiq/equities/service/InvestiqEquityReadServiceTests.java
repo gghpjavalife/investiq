@@ -18,14 +18,23 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.investiq.equities.exception.EquityReadPathException;
 import com.investiq.marketdata.persistence.EquityPublicationStore;
 import com.investiq.marketdata.service.MarketDataCache;
+import com.investiq.marketdata.service.MarketExchange;
+import com.investiq.marketdata.service.MarketHoursService;
+import com.investiq.marketdata.service.MarketSegment;
+import com.investiq.marketdata.service.MarketTradingCalendarSnapshot;
+import com.investiq.marketdata.service.MarketTradingCalendarService;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Clock;
+import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.ZoneOffset;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 
@@ -77,6 +86,126 @@ class InvestiqEquityReadServiceTests {
             eq(UNIVERSE), eq(PUBLICATION), eq("all"), eq(10), eq(0),
             eq("signal"), eq("desc"), any(JsonNode.class)
         );
+    }
+
+    @Test
+    void acceptsFreshAttestedHistoryWhenReadingAnActivePublication() throws Exception {
+        EquityPublicationStore store = mock(EquityPublicationStore.class);
+        ObjectNode publication = validPublication();
+        String catalogCompletedAt = NOW.minusSeconds(60).toString();
+        String catalogSourceVersion = "UPSTOX_NSE_FO_MASTER_V1";
+        String fingerprint = "c".repeat(64);
+        ObjectNode stats = (ObjectNode) mapper.readTree(publication.path("stats_json").asText());
+        ((ObjectNode) stats.path("source_versions"))
+            .put("history", fingerprint)
+            .put("history_mode", "CANONICAL_ATTESTATION");
+        publication.put("stats_json", mapper.writeValueAsString(stats));
+        publication.put("catalog_source_version", catalogSourceVersion);
+        publication.put("history_attestation_status", "SUCCEEDED");
+        publication.put("history_attestation_source_version", fingerprint);
+        publication.put("history_attestation_last_succeeded_at", catalogCompletedAt);
+        publication.put("history_attestation_checkpoint_json", mapper.writeValueAsString(
+            mapper.createObjectNode()
+                .put("validation_status", "SUCCEEDED")
+                .put("running", false)
+                .put("validated_at", catalogCompletedAt)
+                .put("completed_at", catalogCompletedAt)
+                .put("history_fingerprint", fingerprint)
+                .put("expected_canonical_instrument_count", 1)
+                .put("validated_canonical_instrument_count", 1)
+                .put("exempt_instrument_count", 0)
+                .put("latest_validated_trading_date", "2026-01-01")
+                .put("catalog_completed_at", catalogCompletedAt)
+                .put("catalog_source_version", catalogSourceVersion)
+        ));
+        when(store.loadActivePublication(UNIVERSE)).thenReturn(
+            mapper.createObjectNode().put("publication_id", PUBLICATION)
+        );
+        when(store.validateActivePublication(UNIVERSE, PUBLICATION)).thenReturn(publication);
+        when(store.loadPublicationHashes(UNIVERSE, PUBLICATION)).thenReturn(
+            mapper.createArrayNode().add(mapper.createObjectNode()
+                .put("instrument_key", INSTRUMENT)
+                .put("decision_hash", "decision-hash")
+                .put("summary_hash", "summary-hash"))
+        );
+        when(store.loadSummaryPage(
+            eq(UNIVERSE), eq(PUBLICATION), eq("all"), eq(10), eq(0),
+            eq("signal"), eq("desc"), any(JsonNode.class)
+        )).thenReturn(summaryPage());
+        ObjectNode catalogRow = mapper.createObjectNode()
+            .put("ticker", "SYNTHETIC")
+            .put("instrument_key", INSTRUMENT)
+            .put("exchange", "NSE")
+            .put("sector", "TEST")
+            .put("is_fno", 0);
+        when(store.loadPublishedCatalog(UNIVERSE, PUBLICATION))
+            .thenReturn(mapper.createArrayNode().add(catalogRow));
+
+        var response = service(store, "investiq", UNIVERSE, configuredMarketHours())
+            .summaries("all", 1, 10, "signal", "desc", null);
+
+        assertThat(response.total()).isEqualTo(1);
+        assertThat(response.dataFreshnessAt()).isEqualTo(catalogCompletedAt);
+    }
+
+    @Test
+    void keepsDegradedAttestedHistoryReadableAndMarksHistoryStale() throws Exception {
+        EquityPublicationStore store = mock(EquityPublicationStore.class);
+        ObjectNode publication = validPublication();
+        String catalogCompletedAt = NOW.minusSeconds(60).toString();
+        String catalogSourceVersion = "UPSTOX_NSE_FO_MASTER_V1";
+        String fingerprint = "d".repeat(64);
+        ObjectNode stats = (ObjectNode) mapper.readTree(publication.path("stats_json").asText());
+        ((ObjectNode) stats.path("source_versions"))
+            .put("history", fingerprint)
+            .put("history_mode", "CANONICAL_ATTESTATION")
+            .put("history_freshness_status", "DEGRADED")
+            .put("history_missing_required_trading_date_count", 1);
+        publication.put("stats_json", mapper.writeValueAsString(stats));
+        publication.put("catalog_source_version", catalogSourceVersion);
+        publication.put("history_attestation_status", "SUCCEEDED");
+        publication.put("history_attestation_source_version", fingerprint);
+        publication.put("history_attestation_last_succeeded_at", catalogCompletedAt);
+        publication.put("history_attestation_checkpoint_json", mapper.writeValueAsString(
+            mapper.createObjectNode()
+                .put("validation_status", "SUCCEEDED")
+                .put("running", false)
+                .put("validated_at", catalogCompletedAt)
+                .put("completed_at", catalogCompletedAt)
+                .put("history_fingerprint", fingerprint)
+                .put("expected_canonical_instrument_count", 2)
+                .put("validated_canonical_instrument_count", 2)
+                .put("exempt_instrument_count", 0)
+                .put("freshness_status", "DEGRADED")
+                .put("missing_required_trading_date_count", 1)
+                .put("latest_validated_trading_date", "2025-12-31")
+                .put("catalog_completed_at", catalogCompletedAt)
+                .put("catalog_source_version", catalogSourceVersion)
+        ));
+        when(store.loadActivePublication(UNIVERSE)).thenReturn(
+            mapper.createObjectNode().put("publication_id", PUBLICATION)
+        );
+        when(store.validateActivePublication(UNIVERSE, PUBLICATION)).thenReturn(publication);
+        when(store.loadPublicationHashes(UNIVERSE, PUBLICATION)).thenReturn(
+            mapper.createArrayNode().add(mapper.createObjectNode()
+                .put("instrument_key", INSTRUMENT)
+                .put("decision_hash", "decision-hash")
+                .put("summary_hash", "summary-hash"))
+        );
+        ObjectNode catalogRow = mapper.createObjectNode()
+            .put("ticker", "SYNTHETIC")
+            .put("instrument_key", INSTRUMENT)
+            .put("exchange", "NSE")
+            .put("sector", "TEST")
+            .put("is_fno", 0);
+        when(store.loadPublishedCatalog(UNIVERSE, PUBLICATION))
+            .thenReturn(mapper.createArrayNode().add(catalogRow));
+
+        var catalog = service(store, "investiq", UNIVERSE, configuredMarketHours())
+            .catalog();
+
+        assertThat(catalog.totalSymbols()).isEqualTo(1);
+        assertThat(catalog.stats().get("stale_sources")).isEqualTo(List.of("history"));
     }
 
     @Test
@@ -274,6 +403,13 @@ class InvestiqEquityReadServiceTests {
         assertThat(response.publicationId()).isEqualTo(PUBLICATION);
         assertThat(response.row().instrumentKey()).isEqualTo(INSTRUMENT);
         assertThat(response.row().features()).containsEntry("sma_50", 179.13);
+        JsonNode readiness = mapper.valueToTree(
+            response.row().features().get("history_readiness")
+        );
+        assertThat(readiness.path("status").asText()).isEqualTo("PARTIAL");
+        assertThat(readiness.path("bars_available").asInt()).isEqualTo(100);
+        assertThat(readiness.path("unavailable_indicators").path("sma_200").asInt())
+            .isEqualTo(200);
         assertThat(response.sourceRecords().path("candles").isNull()).isTrue();
         verify(store).loadSummaryDetails(UNIVERSE, PUBLICATION, INSTRUMENT);
     }
@@ -287,14 +423,54 @@ class InvestiqEquityReadServiceTests {
         String source,
         String universe
     ) {
+        return service(store, source, universe, new MarketHoursService(
+            new MarketTradingCalendarService(Clock.fixed(NOW, ZoneOffset.UTC)),
+            Clock.fixed(NOW, ZoneOffset.UTC)
+        ));
+    }
+
+    private InvestiqEquityReadService service(
+        EquityPublicationStore store,
+        String source,
+        String universe,
+        MarketHoursService marketHours
+    ) {
         return new InvestiqEquityReadService(
             store,
             new MarketDataCache(Clock.fixed(NOW, ZoneOffset.UTC), 64, 1_000_000),
             mapper,
             Clock.fixed(NOW, ZoneOffset.UTC),
+            marketHours,
             new EquityReadSourceProperties(source),
             universe
         );
+    }
+
+    private MarketHoursService configuredMarketHours() {
+        Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
+        MarketTradingCalendarService calendar = new MarketTradingCalendarService(clock);
+        calendar.refresh(List.of(new MarketTradingCalendarSnapshot(
+            MarketExchange.NSE,
+            MarketSegment.EQUITY_CASH,
+            LocalDate.parse("2025-01-01"),
+            LocalDate.parse("2026-12-31"),
+            Set.of(
+                DayOfWeek.MONDAY,
+                DayOfWeek.TUESDAY,
+                DayOfWeek.WEDNESDAY,
+                DayOfWeek.THURSDAY,
+                DayOfWeek.FRIDAY
+            ),
+            List.of(new MarketTradingCalendarSnapshot.SessionWindow(
+                LocalTime.of(9, 15),
+                LocalTime.of(15, 30)
+            )),
+            List.of(),
+            List.of(),
+            "https://www.nseindia.com/market-data/holidays",
+            LocalDate.parse("2026-01-01")
+        )));
+        return new MarketHoursService(calendar, clock);
     }
 
     private ObjectNode legacyPublication() {
@@ -745,7 +921,16 @@ class InvestiqEquityReadServiceTests {
             .put("instrument_key", INSTRUMENT)
             .put("exchange", "NSE");
         rowPayload.putObject("quote").put("last_price", 100.5);
-        rowPayload.putObject("features").put("rsi_14", 55.0).put("sma_50", 179.13);
+        ObjectNode features = rowPayload.putObject("features")
+            .put("rsi_14", 55.0)
+            .put("sma_50", 179.13);
+        features.set("history_readiness", mapper.createObjectNode()
+            .put("status", "PARTIAL")
+            .put("bars_available", 100)
+            .put("technical_screen_minimum_bars", 50)
+            .set("unavailable_indicators", mapper.createObjectNode()
+                .put("sma_200", 200)
+                .put("dist_52w_high_pct", 252)));
         rowPayload.putObject("fundamentals").put("piotroski_f", 8);
         rowPayload.putObject("decision").put("passed", true);
         rowPayload.putObject("market_regime").put("regime", "bull");

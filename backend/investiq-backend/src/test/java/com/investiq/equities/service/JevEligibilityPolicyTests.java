@@ -287,6 +287,49 @@ class JevEligibilityPolicyTests {
             .hasMessage("At least 50 history bars are required.");
     }
 
+    @Test
+    void historyBelowTheScreenMinimumIsNotRatedInsteadOfRejected() {
+        JevEligibilityPolicy.Evaluation evaluation = JevEligibilityPolicy.evaluate(
+            eligibleInput("SHORT + LONG", eligibleFeatures(), 0.1, 49),
+            false
+        );
+
+        assertThat(evaluation.passed()).isFalse();
+        assertThat(evaluation.signal()).isEqualTo("NOT RATED");
+        assertThat(evaluation.technicalScore()).isZero();
+        assertThat(evaluation.gateReason()).isEqualTo("History < 50 bars");
+    }
+
+    @Test
+    void shortHorizonClassificationRequiresTheActualTwoHundredDayTrend() {
+        JevEligibilityPolicy.InvestmentClassification result =
+            JevEligibilityPolicy.classifyInvestment(
+                Map.of("last_price", 120.0, "volume", 100_000.0),
+                Map.of(),
+                Map.ofEntries(
+                    Map.entry("sector", "Technology"),
+                    Map.entry("industry", "Software"),
+                    Map.entry("quarterly_yoy_sales_growth_pct", 15.0),
+                    Map.entry("quarterly_yoy_net_profit_growth_pct", 22.0),
+                    Map.entry("quarterly_yoy_operating_profit_growth_pct", 12.0),
+                    Map.entry("peg_ratio", 1.2),
+                    Map.entry("promoter_pledge_pct", 4.0),
+                    Map.entry("sales_cagr_3y_pct", 11.0),
+                    Map.entry("profit_cagr_3y_pct", 13.0),
+                    Map.entry("roce_pct", 20.0),
+                    Map.entry("debt_to_equity", 0.5),
+                    Map.entry("ocf_to_pat_3y", 1.0),
+                    Map.entry("trailing_pe", 15.0),
+                    Map.entry("five_year_median_pe", 15.0)
+                )
+            );
+
+        assertThat(result.passShort()).isFalse();
+        assertThat(result.passLong()).isTrue();
+        assertThat(result.investmentTag()).isEqualTo("LONG-TERM");
+        assertThat(result.missingMetrics()).contains("structural_trend");
+    }
+
     private JevEligibilityPolicy.Settings settingsForGate(
         int gateIndex,
         boolean enabled,

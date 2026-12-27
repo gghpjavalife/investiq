@@ -98,6 +98,61 @@ class UpstoxYahooMarketDataSourceTests {
     }
 
     @Test
+    void thirtyTargetedQuotesUseOneExistingUpstoxRequest() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        AtomicInteger requests = new AtomicInteger();
+        server.createContext("/v2/market-quote/quotes", exchange -> {
+            requests.incrementAndGet();
+            String query = exchange.getRequestURI().getRawQuery();
+            String decodedKeys = URLDecoder.decode(
+                query.substring(query.indexOf('=') + 1),
+                java.nio.charset.StandardCharsets.UTF_8
+            );
+            ObjectNode root = mapper.createObjectNode();
+            ObjectNode data = root.putObject("data");
+            for (String key : decodedKeys.split(",", -1)) {
+                data.putObject(key).put("instrument_token", key).put("last_price", 1);
+            }
+            respond(exchange, 200, root.toString());
+        });
+        server.start();
+        try {
+            UpstoxYahooMarketDataSource source = new UpstoxYahooMarketDataSource(
+                mapper,
+                HttpClient.newHttpClient(),
+                "http://127.0.0.1:" + server.getAddress().getPort(),
+                "http://chart.test",
+                "fixture-token",
+                new NoopYahooGateway()
+            );
+            List<MarketDataInstrument> instruments = new java.util.ArrayList<>();
+            for (int index = 0; index < 30; index++) {
+                String key = "NSE_EQ|PROVIDER" + index;
+                instruments.add(new MarketDataInstrument(
+                    key,
+                    "S" + index,
+                    "NSE",
+                    "XNSE",
+                    "{}",
+                    "{}"
+                ));
+            }
+
+            List<MarketDataPipelineRecord> records = source.fetch(
+                MarketDataPipelineDataset.EQUITY_QUOTES,
+                instruments,
+                null,
+                null
+            );
+
+            assertThat(requests.get()).isEqualTo(1);
+            assertThat(records).hasSize(30);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void quote414RemainsAProviderFailure() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v2/market-quote/quotes", exchange ->
@@ -356,6 +411,77 @@ class UpstoxYahooMarketDataSourceTests {
             assertThat(records).hasSize(1);
         } finally {
             server.stop(0);
+        }
+    }
+
+    @Test
+    void dailyHistoryV3OnceMakesOneAttemptForRateLimitAndServerErrors() throws Exception {
+        for (int status : List.of(429, 503)) {
+            HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            AtomicInteger requests = new AtomicInteger();
+            server.createContext("/v3/historical-candle/", exchange -> {
+                requests.incrementAndGet();
+                respond(exchange, status, "{}");
+            });
+            server.start();
+            try {
+                UpstoxYahooMarketDataSource source = new UpstoxYahooMarketDataSource(
+                    mapper,
+                    HttpClient.newHttpClient(),
+                    "http://127.0.0.1:" + server.getAddress().getPort(),
+                    "http://chart.test",
+                    "fixture-token",
+                    new NoopYahooGateway()
+                );
+                MarketDataInstrument canonical = new MarketDataInstrument(
+                    "NSE_EQ|INE123",
+                    "EXAMPLE",
+                    "NSE",
+                    "XNSE",
+                    "{}",
+                    "{}"
+                );
+
+                assertThatThrownBy(() -> source.fetchDailyHistoryV3Once(
+                    List.of(canonical),
+                    LocalDate.parse("2025-12-03"),
+                    LocalDate.parse("2025-12-08")
+                ))
+                    .isInstanceOf(IllegalStateException.class)
+                    .isNotInstanceOf(NoHistoryAvailableException.class)
+                    .hasMessageContaining("HTTP " + status);
+                assertThat(requests).hasValue(1);
+            } finally {
+                server.stop(0);
+            }
+        }
+    }
+
+    @Test
+    void dailyHistoryV3OnceMakesOneAttemptForIoAndTimeoutFailures() {
+        for (IOException failure : List.of(
+            new IOException("synthetic IO failure"),
+            new HttpTimeoutException("synthetic timeout")
+        )) {
+            AtomicInteger attempts = new AtomicInteger();
+            UpstoxYahooMarketDataSource source = new UpstoxYahooMarketDataSource(
+                mapper,
+                failingHttpClient(failure, attempts),
+                "http://upstox.test",
+                "http://chart.test",
+                "fixture-token",
+                new NoopYahooGateway()
+            );
+
+            assertThatThrownBy(() -> source.fetchDailyHistoryV3Once(
+                List.of(instrument("XNSE", "NSE", "NO_RETRY")),
+                LocalDate.parse("2025-12-03"),
+                LocalDate.parse("2025-12-08")
+            ))
+                .isInstanceOf(IllegalStateException.class)
+                .isNotInstanceOf(RetryableMarketDataException.class)
+                .isNotInstanceOf(NoHistoryAvailableException.class);
+            assertThat(attempts).hasValue(1);
         }
     }
 
@@ -738,7 +864,11 @@ class UpstoxYahooMarketDataSourceTests {
 
     @Test
     void historyTimeoutRemainsRetryable() {
-        HttpClient timeoutClient = timeoutHttpClient();
+        AtomicInteger attempts = new AtomicInteger();
+        HttpClient timeoutClient = failingHttpClient(
+            new HttpTimeoutException("synthetic timeout"),
+            attempts
+        );
         UpstoxYahooMarketDataSource source = new UpstoxYahooMarketDataSource(
             mapper,
             timeoutClient,
@@ -756,9 +886,10 @@ class UpstoxYahooMarketDataSourceTests {
         ))
             .isInstanceOf(RetryableMarketDataException.class)
             .isNotInstanceOf(NoHistoryAvailableException.class);
+        assertThat(attempts).hasValue(3);
     }
 
-    private HttpClient timeoutHttpClient() {
+    private HttpClient failingHttpClient(IOException failure, AtomicInteger attempts) {
         return new HttpClient() {
             @Override public Optional<CookieHandler> cookieHandler() { return Optional.empty(); }
             @Override public Optional<Duration> connectTimeout() { return Optional.empty(); }
@@ -772,13 +903,14 @@ class UpstoxYahooMarketDataSourceTests {
             @Override public <T> HttpResponse<T> send(
                 HttpRequest request, HttpResponse.BodyHandler<T> handler
             ) throws IOException, InterruptedException {
-                throw new HttpTimeoutException("synthetic timeout");
+                attempts.incrementAndGet();
+                throw failure;
             }
             @Override public <T> CompletableFuture<HttpResponse<T>> sendAsync(
                 HttpRequest request, HttpResponse.BodyHandler<T> handler
             ) {
                 CompletableFuture<HttpResponse<T>> future = new CompletableFuture<>();
-                future.completeExceptionally(new HttpTimeoutException("synthetic timeout"));
+                future.completeExceptionally(failure);
                 return future;
             }
             @Override public <T> CompletableFuture<HttpResponse<T>> sendAsync(

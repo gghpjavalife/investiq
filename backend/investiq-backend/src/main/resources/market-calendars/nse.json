@@ -1,6 +1,46 @@
 {
   "exchange": "NSE",
   "sourceUrl": "https://www.nseindia.com/resources/exchange-communication-holidays",
-  "lastVerifiedDate": null,
-  "calendars": []
+  "lastVerifiedDate": "2026-12-26",
+  "calendars": [
+    {
+      "segment": "EQUITY_CASH",
+      "sourceUrl": "https://www.nseindia.com/resources/exchange-communication-holidays",
+      "validFrom": "2026-01-01",
+      "validThrough": "2026-12-31",
+      "lastVerifiedDate": "2026-12-26",
+      "regularTradingDays": [
+        "MONDAY",
+        "TUESDAY",
+        "WEDNESDAY",
+        "THURSDAY",
+        "FRIDAY"
+      ],
+      "regularSessions": [
+        {
+          "startTime": "09:15",
+          "endTime": "15:30"
+        }
+      ],
+      "holidays": [
+        {"sessionDate":"2026-01-15","exchange":"NSE","segment":"EQUITY_CASH","sourceUrl":"https://www.nseindia.com/resources/exchange-communication-holidays","lastVerifiedDate":"2026-12-26"},
+        {"sessionDate":"2026-01-26","exchange":"NSE","segment":"EQUITY_CASH","sourceUrl":"https://www.nseindia.com/resources/exchange-communication-holidays","lastVerifiedDate":"2026-12-26"},
+        {"sessionDate":"2026-03-03","exchange":"NSE","segment":"EQUITY_CASH","sourceUrl":"https://www.nseindia.com/resources/exchange-communication-holidays","lastVerifiedDate":"2026-12-26"},
+        {"sessionDate":"2026-03-26","exchange":"NSE","segment":"EQUITY_CASH","sourceUrl":"https://www.nseindia.com/resources/exchange-communication-holidays","lastVerifiedDate":"2026-12-26"},
+        {"sessionDate":"2026-03-31","exchange":"NSE","segment":"EQUITY_CASH","sourceUrl":"https://www.nseindia.com/resources/exchange-communication-holidays","lastVerifiedDate":"2026-12-26"},
+        {"sessionDate":"2026-04-03","exchange":"NSE","segment":"EQUITY_CASH","sourceUrl":"https://www.nseindia.com/resources/exchange-communication-holidays","lastVerifiedDate":"2026-12-26"},
+        {"sessionDate":"2026-04-14","exchange":"NSE","segment":"EQUITY_CASH","sourceUrl":"https://www.nseindia.com/resources/exchange-communication-holidays","lastVerifiedDate":"2026-12-26"},
+        {"sessionDate":"2026-05-01","exchange":"NSE","segment":"EQUITY_CASH","sourceUrl":"https://www.nseindia.com/resources/exchange-communication-holidays","lastVerifiedDate":"2026-12-26"},
+        {"sessionDate":"2026-05-28","exchange":"NSE","segment":"EQUITY_CASH","sourceUrl":"https://www.nseindia.com/resources/exchange-communication-holidays","lastVerifiedDate":"2026-12-26"},
+        {"sessionDate":"2026-06-26","exchange":"NSE","segment":"EQUITY_CASH","sourceUrl":"https://www.nseindia.com/resources/exchange-communication-holidays","lastVerifiedDate":"2026-12-26"},
+        {"sessionDate":"2026-09-14","exchange":"NSE","segment":"EQUITY_CASH","sourceUrl":"https://www.nseindia.com/resources/exchange-communication-holidays","lastVerifiedDate":"2026-12-26"},
+        {"sessionDate":"2026-10-02","exchange":"NSE","segment":"EQUITY_CASH","sourceUrl":"https://www.nseindia.com/resources/exchange-communication-holidays","lastVerifiedDate":"2026-12-26"},
+        {"sessionDate":"2026-10-20","exchange":"NSE","segment":"EQUITY_CASH","sourceUrl":"https://www.nseindia.com/resources/exchange-communication-holidays","lastVerifiedDate":"2026-12-26"},
+        {"sessionDate":"2026-11-10","exchange":"NSE","segment":"EQUITY_CASH","sourceUrl":"https://www.nseindia.com/resources/exchange-communication-holidays","lastVerifiedDate":"2026-12-26"},
+        {"sessionDate":"2026-11-24","exchange":"NSE","segment":"EQUITY_CASH","sourceUrl":"https://www.nseindia.com/resources/exchange-communication-holidays","lastVerifiedDate":"2026-12-26"},
+        {"sessionDate":"2026-12-25","exchange":"NSE","segment":"EQUITY_CASH","sourceUrl":"https://www.nseindia.com/resources/exchange-communication-holidays","lastVerifiedDate":"2026-12-26"}
+      ],
+      "specialSessions": []
+    }
+  ]
 }

@@ -96,6 +96,114 @@ class ManualPipelineExecutionServiceTests {
     }
 
     @Test
+    void passesExplicitThirtyKeySelectionOnlyToTheStandaloneQuoteJob() {
+        DurableMemoryRepository repository = new DurableMemoryRepository();
+        MarketDataPipelineService pipeline = mock(MarketDataPipelineService.class);
+        EquitySummaryPublicationService publication =
+            mock(EquitySummaryPublicationService.class);
+        ManualPipelineExecutionService service = service(
+            coordinator(repository, true), pipeline, publication, repository, false
+        );
+        List<String> keys = targetedQuoteKeys(30);
+
+        var result = service.execute(
+            new ManualPipelineExecutionRequest(
+                RUN_ID,
+                List.of("market-quotes-sync"),
+                keys
+            ),
+            OPERATOR_TOKEN
+        );
+
+        assertThat(result.jobs()).extracting(job -> job.jobKey())
+            .containsExactly("market-quotes-sync");
+        verify(pipeline).executeScheduled("market-quotes-sync", keys);
+        verify(pipeline, never()).executeScheduled("market-quotes-sync");
+        verify(pipeline, never()).executeScheduled("instrument-catalog-sync");
+        verify(publication, never()).publish();
+    }
+
+    @Test
+    void rejectsInvalidTargetedSelectionsBeforeCoordinatingAnyJob() {
+        DurableMemoryRepository repository = new DurableMemoryRepository();
+        MarketDataPipelineService pipeline = mock(MarketDataPipelineService.class);
+        ManualPipelineExecutionService service = service(
+            coordinator(repository, true),
+            pipeline,
+            mock(EquitySummaryPublicationService.class),
+            repository,
+            false
+        );
+        List<String> keys = targetedQuoteKeys(30);
+        List<ManualPipelineExecutionRequest> invalidRequests = List.of(
+            new ManualPipelineExecutionRequest(
+                RUN_ID, List.of("market-quotes-sync"), List.of()
+            ),
+            new ManualPipelineExecutionRequest(
+                RUN_ID, List.of("market-quotes-sync"), List.of(keys.get(0), keys.get(0))
+            ),
+            new ManualPipelineExecutionRequest(
+                RUN_ID, List.of("market-quotes-sync"), List.of("not-a-canonical-key")
+            ),
+            new ManualPipelineExecutionRequest(
+                RUN_ID, List.of("instrument-catalog-sync"), keys
+            ),
+            new ManualPipelineExecutionRequest(
+                RUN_ID, List.of("market-quotes-sync"), targetedQuoteKeys(31)
+            )
+        );
+
+        for (ManualPipelineExecutionRequest request : invalidRequests) {
+            assertThatThrownBy(() -> service.execute(request, OPERATOR_TOKEN))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(failure -> ((ResponseStatusException) failure).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        }
+
+        verify(pipeline, never()).executeScheduled(
+            org.mockito.ArgumentMatchers.anyString(),
+            org.mockito.ArgumentMatchers.anyList()
+        );
+    }
+
+    @Test
+    void targetedSelectionIsPartOfManualRunIdempotency() {
+        DurableMemoryRepository repository = new DurableMemoryRepository();
+        MarketDataPipelineService pipeline = mock(MarketDataPipelineService.class);
+        ManualPipelineExecutionService service = service(
+            coordinator(repository, true),
+            pipeline,
+            mock(EquitySummaryPublicationService.class),
+            repository,
+            false
+        );
+        List<String> firstSelection = targetedQuoteKeys(2);
+        List<String> secondSelection = List.of(
+            firstSelection.get(0),
+            "NSE_EQ|INE999999999"
+        );
+
+        service.execute(
+            new ManualPipelineExecutionRequest(
+                RUN_ID, List.of("market-quotes-sync"), firstSelection
+            ),
+            OPERATOR_TOKEN
+        );
+        service.execute(
+            new ManualPipelineExecutionRequest(
+                RUN_ID, List.of("market-quotes-sync"), secondSelection
+            ),
+            OPERATOR_TOKEN
+        );
+
+        verify(pipeline).executeScheduled("market-quotes-sync", firstSelection);
+        verify(pipeline).executeScheduled(
+            "market-quotes-sync",
+            secondSelection.stream().sorted().toList()
+        );
+    }
+
+    @Test
     void runsStandaloneHistorySyncWithoutRunningOtherStagesOrPublication() {
         DurableMemoryRepository repository = new DurableMemoryRepository();
         JobExecutionCoordinator coordinator = coordinator(repository, true);
@@ -119,6 +227,32 @@ class ManualPipelineExecutionServiceTests {
         verify(pipeline, never()).executeScheduled("instrument-catalog-sync");
         verify(pipeline, never()).executeScheduled("equity-fundamentals-sync");
         verify(pipeline, never()).executeScheduled("market-quotes-sync");
+        verify(publication, never()).publish();
+    }
+
+    @Test
+    void runsStandaloneCanonicalHistoryAttestationWithoutRunningProviderJobs() {
+        DurableMemoryRepository repository = new DurableMemoryRepository();
+        MarketDataPipelineService pipeline = mock(MarketDataPipelineService.class);
+        EquitySummaryPublicationService publication =
+            mock(EquitySummaryPublicationService.class);
+        ManualPipelineExecutionService service = service(
+            coordinator(repository, true), pipeline, publication, repository, false
+        );
+
+        var result = service.execute(
+            new ManualPipelineExecutionRequest(
+                RUN_ID,
+                List.of("equity-history-attestation")
+            ),
+            OPERATOR_TOKEN
+        );
+
+        assertThat(result.jobs()).extracting(job -> job.jobKey())
+            .containsExactly("equity-history-attestation");
+        verify(pipeline).attestCanonicalHistory();
+        verify(pipeline, never()).executeScheduled("equity-history-sync");
+        verify(pipeline, never()).executeScheduled("instrument-catalog-sync");
         verify(publication, never()).publish();
     }
 
@@ -475,6 +609,16 @@ class ManualPipelineExecutionServiceTests {
             "turso",
             true
         );
+    }
+
+    private List<String> targetedQuoteKeys(int count) {
+        return java.util.stream.IntStream.range(0, count)
+            .mapToObj(index -> String.format(
+                java.util.Locale.ROOT,
+                "NSE_EQ|INE%09d",
+                index + 1
+            ))
+            .toList();
     }
 
     private JobExecutionCoordinator coordinator(
