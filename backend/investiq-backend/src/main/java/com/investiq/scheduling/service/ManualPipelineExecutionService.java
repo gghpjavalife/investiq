@@ -258,8 +258,10 @@ public class ManualPipelineExecutionService {
             request.jobKeys().equals(List.of("equity-history-sync"));
         boolean standaloneHistoryAttestation =
             request.jobKeys().equals(List.of("equity-history-attestation"));
+        boolean standalonePublication =
+            request.jobKeys().equals(List.of("equity-summary-publication"));
         if (!standaloneQuoteRefresh && !standaloneHistorySync
-            && !standaloneHistoryAttestation
+            && !standaloneHistoryAttestation && !standalonePublication
             && !PIPELINE_ORDER.subList(0, request.jobKeys().size()).equals(request.jobKeys())) {
             throw new ResponseStatusException(
                 HttpStatus.BAD_REQUEST,

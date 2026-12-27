@@ -1518,31 +1518,7 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
             );
         }
 
-        final HttpResponse<String> response;
-        try {
-            response = httpClient.send(
-                request,
-                HttpResponse.BodyHandlers.ofString()
-            );
-        } catch (HttpTimeoutException exception) {
-            throw new TursoQueryFailure(
-                "NETWORK_TIMEOUT", null, queryId, "HTTP_TIMEOUT", exception
-            );
-        } catch (InterruptedException exception) {
-            Thread.currentThread().interrupt();
-            throw new TursoQueryFailure(
-                "NETWORK_FAILURE", null, queryId, "REQUEST_INTERRUPTED", exception
-            );
-        } catch (IOException exception) {
-            String errorCode = hasCause(exception, UnknownHostException.class)
-                ? "HOST_RESOLUTION_FAILED"
-                : hasCause(exception, ConnectException.class)
-                    ? "CONNECTION_FAILED"
-                    : "NETWORK_IO_ERROR";
-            throw new TursoQueryFailure(
-                "NETWORK_FAILURE", null, queryId, errorCode, exception
-            );
-        }
+        HttpResponse<String> response = sendRequest(request, queryId, sql);
 
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             int status = response.statusCode();
@@ -1614,6 +1590,51 @@ public class HttpTursoResearchRepository implements TursoResearchRepository {
             );
         }
         return parseRows(result);
+    }
+
+    private HttpResponse<String> sendRequest(
+        HttpRequest request,
+        String queryId,
+        String sql
+    ) throws TursoQueryFailure {
+        boolean retryableRead = TursoReadOnlySqlPolicy.allows(sql);
+        int attempt = 1;
+        while (true) {
+            try {
+                return httpClient.send(
+                    request,
+                    HttpResponse.BodyHandlers.ofString()
+                );
+            } catch (HttpTimeoutException exception) {
+                throw new TursoQueryFailure(
+                    "NETWORK_TIMEOUT", null, queryId, "HTTP_TIMEOUT", exception
+                );
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new TursoQueryFailure(
+                    "NETWORK_FAILURE", null, queryId, "REQUEST_INTERRUPTED", exception
+                );
+            } catch (IOException exception) {
+                String errorCode = hasCause(exception, UnknownHostException.class)
+                    ? "HOST_RESOLUTION_FAILED"
+                    : hasCause(exception, ConnectException.class)
+                        ? "CONNECTION_FAILED"
+                        : "NETWORK_IO_ERROR";
+                if (retryableRead && attempt == 1) {
+                    LOGGER.warn(
+                        "turso_read_retry queryId={} attempt={} errorCode={}",
+                        queryId,
+                        attempt,
+                        errorCode
+                    );
+                    attempt++;
+                    continue;
+                }
+                throw new TursoQueryFailure(
+                    "NETWORK_FAILURE", null, queryId, errorCode, exception
+                );
+            }
+        }
     }
 
     private boolean hasCause(Throwable failure, Class<? extends Throwable> type) {

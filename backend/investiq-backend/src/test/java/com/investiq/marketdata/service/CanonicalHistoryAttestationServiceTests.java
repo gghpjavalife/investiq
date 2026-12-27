@@ -230,6 +230,30 @@ class CanonicalHistoryAttestationServiceTests {
             .hasMessageContaining("does not match the current source version");
     }
 
+    @Test
+    void acceptsStaleSuccessfulAttestationWhenElapsedFreshnessIsDisabled() throws Exception {
+        FakeStore store = freshStore();
+        CanonicalHistoryAttestationService attestationService = service(
+            store,
+            LocalDate.parse("2026-12-31"),
+            new InMemoryJobExecutionRepository(),
+            false
+        );
+        CanonicalHistoryAttestationService.Attestation attestation =
+            attestationService.attest();
+        ObjectNode checkpoint = (ObjectNode) store.checkpoint(
+            MarketDataPipelineStore.HISTORY_ATTESTATION_SOURCE
+        );
+        String oldTimestamp = NOW.minus(Duration.ofDays(3)).toString();
+        checkpoint.put("validated_at", oldTimestamp);
+        checkpoint.put("completed_at", oldTimestamp);
+
+        assertThat(attestationService.requireFresh(
+            "2026-01-06T11:30:00Z",
+            CATALOG_VERSION
+        ).fingerprint()).isEqualTo(attestation.fingerprint());
+    }
+
     private FakeStore freshStore() throws Exception {
         FakeStore store = new FakeStore();
         store.instruments.add(instrument(INSTRUMENT_A, "{}"));
@@ -252,6 +276,15 @@ class CanonicalHistoryAttestationServiceTests {
         FakeStore store,
         LocalDate validThrough,
         InMemoryJobExecutionRepository executionRepository
+    ) {
+        return service(store, validThrough, executionRepository, true);
+    }
+
+    private CanonicalHistoryAttestationService service(
+        FakeStore store,
+        LocalDate validThrough,
+        InMemoryJobExecutionRepository executionRepository,
+        boolean enforceFreshness
     ) {
         MarketTradingCalendarService calendar = new MarketTradingCalendarService(clock);
         calendar.refresh(List.of(new MarketTradingCalendarSnapshot(
@@ -280,7 +313,8 @@ class CanonicalHistoryAttestationServiceTests {
             new MarketHoursService(calendar, clock),
             mapper,
             clock,
-            executionRepository
+            executionRepository,
+            enforceFreshness
         );
     }
 

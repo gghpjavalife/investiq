@@ -48,6 +48,41 @@ class MarketTradingCalendarServiceTests {
         assertThat(service.status(
             MarketExchange.NSE,
             MarketSegment.EQUITY_CASH,
+            Instant.parse("2026-12-24T09:59:59Z")
+        ).state()).isEqualTo(MarketTradingCalendarStatus.State.OPEN);
+        assertThat(service.status(
+            MarketExchange.NSE,
+            MarketSegment.EQUITY_CASH,
+            Instant.parse("2026-12-24T10:00:00Z")
+        ).state()).isEqualTo(MarketTradingCalendarStatus.State.CLOSED);
+        assertThat(service.status(
+            MarketExchange.NSE,
+            MarketSegment.EQUITY_CASH,
+            Instant.parse("2026-12-24T10:05:00Z")
+        ).state()).isEqualTo(MarketTradingCalendarStatus.State.CLOSED);
+        assertThat(service.status(
+            MarketExchange.NSE,
+            MarketSegment.EQUITY_CASH,
+            Instant.parse("2026-12-24T10:10:00Z")
+        ).state()).isEqualTo(MarketTradingCalendarStatus.State.OPEN);
+        assertThat(service.status(
+            MarketExchange.NSE,
+            MarketSegment.EQUITY_CASH,
+            Instant.parse("2026-12-24T10:20:00Z")
+        ).state()).isEqualTo(MarketTradingCalendarStatus.State.OPEN);
+        assertThat(service.status(
+            MarketExchange.NSE,
+            MarketSegment.EQUITY_CASH,
+            Instant.parse("2026-12-24T10:29:59Z")
+        ).state()).isEqualTo(MarketTradingCalendarStatus.State.OPEN);
+        assertThat(service.status(
+            MarketExchange.NSE,
+            MarketSegment.EQUITY_CASH,
+            Instant.parse("2026-12-24T10:30:00Z")
+        ).state()).isEqualTo(MarketTradingCalendarStatus.State.CLOSED);
+        assertThat(service.status(
+            MarketExchange.NSE,
+            MarketSegment.EQUITY_CASH,
             Instant.parse("2026-12-25T09:30:00Z")
         ).state()).isEqualTo(MarketTradingCalendarStatus.State.CLOSED);
         assertThat(service.status(

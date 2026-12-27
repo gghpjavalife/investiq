@@ -29,6 +29,7 @@ investiq:
   market-data:
     publication:
       universe-key: ALL_NSE_BSE
+      enforce-freshness: false
   migration:
     enabled: false
   scheduling:

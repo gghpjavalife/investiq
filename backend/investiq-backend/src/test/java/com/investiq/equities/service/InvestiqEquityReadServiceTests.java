@@ -23,6 +23,7 @@ import com.investiq.marketdata.service.MarketHoursService;
 import com.investiq.marketdata.service.MarketSegment;
 import com.investiq.marketdata.service.MarketTradingCalendarSnapshot;
 import com.investiq.marketdata.service.MarketTradingCalendarService;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Clock;
@@ -86,6 +87,62 @@ class InvestiqEquityReadServiceTests {
             eq(UNIVERSE), eq(PUBLICATION), eq("all"), eq(10), eq(0),
             eq("signal"), eq("desc"), any(JsonNode.class)
         );
+    }
+
+    @Test
+    void readsStaleQuoteAsLastTradeWithoutActionableVerdict() throws Exception {
+        EquityPublicationStore store = mock(EquityPublicationStore.class);
+        stubValidPublication(store);
+        ObjectNode page = summaryPage();
+        ObjectNode row = (ObjectNode) page.path("rows").get(0);
+        row.put("quote_status", "STALE");
+        row.put("source_last_trade_price", "98.25");
+        row.put("source_last_trade_at", "2025-12-31T10:00:00Z");
+        when(store.loadSummaryPage(
+            eq(UNIVERSE), eq(PUBLICATION), eq("all"), eq(10), eq(0),
+            eq("signal"), eq("desc"), any(JsonNode.class)
+        )).thenReturn(page);
+
+        var result = service(store, "investiq")
+            .summaries("all", 1, 10, "signal", "desc", null);
+
+        var publishedRow = result.rows().get(0);
+        assertThat(publishedRow.price()).isNull();
+        assertThat(publishedRow.quote()).containsEntry("status", "STALE")
+            .containsEntry("last_trade_price", new BigDecimal("98.25"))
+            .containsEntry("last_trade_at", "2025-12-31T10:00:00Z");
+        assertThat(publishedRow.recommendation()).isEqualTo("NOT RATED");
+        assertThat(publishedRow.stage2Passed()).isFalse();
+        assertThat(publishedRow.horizon()).isEqualTo("NOT_RATED");
+    }
+
+    @Test
+    void readsHistoricalReferenceWithoutActionableVerdictWhenQuoteUnavailable()
+        throws Exception {
+        EquityPublicationStore store = mock(EquityPublicationStore.class);
+        stubValidPublication(store);
+        ObjectNode page = summaryPage();
+        ObjectNode row = (ObjectNode) page.path("rows").get(0);
+        row.put("quote_status", "DATA_UNAVAILABLE");
+        row.put("source_reference_price", "91.75");
+        row.put("source_reference_date", "2025-12-31");
+        when(store.loadSummaryPage(
+            eq(UNIVERSE), eq(PUBLICATION), eq("all"), eq(10), eq(0),
+            eq("signal"), eq("desc"), any(JsonNode.class)
+        )).thenReturn(page);
+
+        var result = service(store, "investiq")
+            .summaries("all", 1, 10, "signal", "desc", null);
+
+        var publishedRow = result.rows().get(0);
+        assertThat(publishedRow.price()).isNull();
+        assertThat(publishedRow.quote()).containsEntry("status", "DATA_UNAVAILABLE")
+            .containsEntry("price_type", "REFERENCE_PRICE")
+            .containsEntry("reference_price", new BigDecimal("91.75"))
+            .containsEntry("reference_date", "2025-12-31");
+        assertThat(publishedRow.recommendation()).isEqualTo("NOT RATED");
+        assertThat(publishedRow.stage2Passed()).isFalse();
+        assertThat(publishedRow.horizon()).isEqualTo("NOT_RATED");
     }
 
     @Test
@@ -435,6 +492,16 @@ class InvestiqEquityReadServiceTests {
         String universe,
         MarketHoursService marketHours
     ) {
+        return service(store, source, universe, marketHours, true);
+    }
+
+    private InvestiqEquityReadService service(
+        EquityPublicationStore store,
+        String source,
+        String universe,
+        MarketHoursService marketHours,
+        boolean enforceFreshness
+    ) {
         return new InvestiqEquityReadService(
             store,
             new MarketDataCache(Clock.fixed(NOW, ZoneOffset.UTC), 64, 1_000_000),
@@ -442,7 +509,8 @@ class InvestiqEquityReadServiceTests {
             Clock.fixed(NOW, ZoneOffset.UTC),
             marketHours,
             new EquityReadSourceProperties(source),
-            universe
+            universe,
+            enforceFreshness
         );
     }
 
@@ -663,6 +731,52 @@ class InvestiqEquityReadServiceTests {
 
         assertThat(catalog.totalSymbols()).isEqualTo(1);
         assertThat(catalog.stats().get("stale_sources")).isEqualTo(List.of("catalog"));
+        assertThat(catalog.publishedAt()).isEqualTo(NOW.minusSeconds(60).toString());
+    }
+
+    @Test
+    void localFreshnessOverrideKeepsReadyPublicationReadableWhenSourcesAreOld()
+        throws Exception {
+        EquityPublicationStore store = mock(EquityPublicationStore.class);
+        ObjectNode publication = validPublication();
+        String stale = NOW.minus(Duration.ofDays(30)).toString();
+        ObjectNode stats = (ObjectNode) mapper.readTree(publication.path("stats_json").asText());
+        ObjectNode versions = (ObjectNode) stats.path("source_versions");
+        for (String source : List.of("catalog", "history", "quotes", "fundamentals", "macro")) {
+            versions.put(source, stale);
+            publication.put(source + "_source_version", stale);
+            publication.put(source + "_last_succeeded_at", stale);
+        }
+        publication.put("stats_json", mapper.writeValueAsString(stats));
+        when(store.loadActivePublication(UNIVERSE)).thenReturn(
+            mapper.createObjectNode().put("publication_id", PUBLICATION)
+        );
+        when(store.validateActivePublication(UNIVERSE, PUBLICATION))
+            .thenReturn(publication);
+        ObjectNode catalogRow = mapper.createObjectNode()
+            .put("ticker", "SYNTHETIC")
+            .put("instrument_key", INSTRUMENT)
+            .put("exchange", "NSE")
+            .put("sector", "TEST")
+            .put("is_fno", 0);
+        when(store.loadPublishedCatalog(UNIVERSE, PUBLICATION))
+            .thenReturn(mapper.createArrayNode().add(catalogRow));
+        ObjectNode hashes = mapper.createObjectNode()
+            .put("instrument_key", INSTRUMENT)
+            .put("decision_hash", "decision-hash")
+            .put("summary_hash", "summary-hash");
+        when(store.loadPublicationHashes(UNIVERSE, PUBLICATION))
+            .thenReturn(mapper.createArrayNode().add(hashes));
+
+        var catalog = service(
+            store,
+            "investiq",
+            UNIVERSE,
+            configuredMarketHours(),
+            false
+        ).catalog();
+
+        assertThat(catalog.totalSymbols()).isEqualTo(1);
         assertThat(catalog.publishedAt()).isEqualTo(NOW.minusSeconds(60).toString());
     }
 

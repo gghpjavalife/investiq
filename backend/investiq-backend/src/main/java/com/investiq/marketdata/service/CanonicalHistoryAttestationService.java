@@ -23,6 +23,8 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -66,6 +68,7 @@ public class CanonicalHistoryAttestationService {
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final JobExecutionRepository executionRepository;
+    private final boolean enforceFreshness;
 
     public CanonicalHistoryAttestationService(
         MarketDataPipelineStore store,
@@ -73,6 +76,19 @@ public class CanonicalHistoryAttestationService {
         ObjectMapper objectMapper,
         Clock clock,
         JobExecutionRepository executionRepository
+    ) {
+        this(store, marketHours, objectMapper, clock, executionRepository, true);
+    }
+
+    @Autowired
+    public CanonicalHistoryAttestationService(
+        MarketDataPipelineStore store,
+        MarketHoursService marketHours,
+        ObjectMapper objectMapper,
+        Clock clock,
+        JobExecutionRepository executionRepository,
+        @Value("${investiq.market-data.publication.enforce-freshness:true}")
+        boolean enforceFreshness
     ) {
         if (store == null || marketHours == null || objectMapper == null || clock == null
             || executionRepository == null) {
@@ -83,6 +99,7 @@ public class CanonicalHistoryAttestationService {
         this.objectMapper = objectMapper;
         this.clock = clock;
         this.executionRepository = executionRepository;
+        this.enforceFreshness = enforceFreshness;
     }
 
     public Attestation attest() {
@@ -216,7 +233,8 @@ public class CanonicalHistoryAttestationService {
         Instant completed = parseInstant(validatedAt);
         Instant now = clock.instant();
         if (completed == null || completed.isAfter(now)
-            || Duration.between(completed, now).compareTo(ATTESTATION_MAX_AGE) > 0) {
+            || (enforceFreshness
+                && Duration.between(completed, now).compareTo(ATTESTATION_MAX_AGE) > 0)) {
             throw new IllegalStateException("Canonical history attestation is stale.");
         }
         LocalDate requiredDate = requiredTradingDate(now);

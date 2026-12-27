@@ -119,7 +119,9 @@ public class TursoEquityPublicationStore implements EquityPublicationStore {
                     + "ON canonical.instrument_key = "
                     + "json_extract(i.provider_ids_json, '$.legacy_gghp') "
                     + "AND canonical.is_active = 1 "
-                    + "WHERE i.is_active = 1 AND i.instrument_key > ? "
+                    + "WHERE i.is_active = 1 AND i.identity_source = 'UPSTOX' "
+                    + "AND i.instrument_key LIKE 'NSE_EQ|%' "
+                    + "AND i.instrument_key > ? "
                     + "ORDER BY i.instrument_key LIMIT ?",
                 List.of(cursor, COVERAGE_SCAN_PAGE_SIZE)
             );
@@ -147,7 +149,7 @@ public class TursoEquityPublicationStore implements EquityPublicationStore {
 
     private JsonNode loadInputPage(String cursor, int limit) {
         String now = Instant.now().toString();
-        int scanPageSize = Math.max(limit, 100);
+        int scanPageSize = limit;
         String scanCursor = cursor;
         ArrayNode selectedRows = objectMapper.createArrayNode();
         while (selectedRows.size() < limit) {
@@ -245,7 +247,9 @@ public class TursoEquityPublicationStore implements EquityPublicationStore {
                 + "ON i.identity_source = 'LEGACY_GGHP' "
                 + "AND reconciled.instrument_key = i.instrument_key "
                 + "AND reconciled.source = 'LEGACY_GGHP_RECONCILED' "
-                + "WHERE i.is_active = 1 AND i.instrument_key > ? "
+                + "WHERE i.is_active = 1 AND i.identity_source = 'UPSTOX' "
+                + "AND i.instrument_key LIKE 'NSE_EQ|%' "
+                + "AND i.instrument_key > ? "
                 + "ORDER BY i.instrument_key LIMIT ?",
             List.of(now, now, now, now, cursor, limit)
         );
@@ -672,6 +676,15 @@ public class TursoEquityPublicationStore implements EquityPublicationStore {
             + "json_extract(d.row_payload_json, '$.scanner_fields') "
             + "AS source_scanner_fields_json, "
             + "json_extract(d.row_payload_json, '$.quote') AS source_quote_json, "
+            + "json_extract(d.row_payload_json, '$.quote_status') AS quote_status, "
+            + "json_extract(d.row_payload_json, '$.quote.last_trade_price') "
+            + "AS source_last_trade_price, "
+            + "json_extract(d.row_payload_json, '$.quote.last_trade_at') "
+            + "AS source_last_trade_at, "
+            + "json_extract(d.row_payload_json, '$.quote.reference_price') "
+            + "AS source_reference_price, "
+            + "json_extract(d.row_payload_json, '$.quote.reference_date') "
+            + "AS source_reference_date, "
             + "json_extract(d.row_payload_json, '$.decision.failed_short') "
             + "AS source_failed_short_json, "
             + "json_extract(d.row_payload_json, '$.decision.failed_long') "

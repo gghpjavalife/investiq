@@ -264,6 +264,83 @@ class HttpTursoResearchRepositoryTests {
     }
 
     @Test
+    void retriesOneFailedReadAfterPartialHttpResponse() throws Exception {
+        HttpClient client = mock(HttpClient.class);
+        HttpResponse<String> recovered = httpResponse(tursoResult(
+            List.of("probe"),
+            List.of(List.of("ok"))
+        ));
+        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+            .thenThrow(new java.io.IOException(
+                "partial response",
+                new java.io.EOFException("response ended before headers")
+            ))
+            .thenReturn(recovered);
+        var repository = new HttpTursoResearchRepository(
+            new TursoResearchProperties("https://example.turso.io", "test-only-token", 100),
+            mapper,
+            client
+        );
+
+        JsonNode rows = repository.executeScheduledJobStatement(
+            "SELECT 'ok' AS probe",
+            List.of()
+        );
+
+        assertThat(rows).hasSize(1);
+        assertThat(rows.get(0).path("probe").asText()).isEqualTo("ok");
+        verify(client, times(2)).send(
+            any(HttpRequest.class),
+            any(HttpResponse.BodyHandler.class)
+        );
+    }
+
+    @Test
+    void stopsAfterOneRetryWhenReadTransportKeepsFailing() throws Exception {
+        HttpClient client = mock(HttpClient.class);
+        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+            .thenThrow(new java.io.IOException("premature EOF"))
+            .thenThrow(new java.io.IOException("premature EOF"));
+        var repository = new HttpTursoResearchRepository(
+            new TursoResearchProperties("https://example.turso.io", "test-only-token", 100),
+            mapper,
+            client
+        );
+
+        assertThatThrownBy(() -> repository.executeScheduledJobStatement(
+            "SELECT 1 AS probe",
+            List.of()
+        )).isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("NETWORK_IO_ERROR");
+        verify(client, times(2)).send(
+            any(HttpRequest.class),
+            any(HttpResponse.BodyHandler.class)
+        );
+    }
+
+    @Test
+    void doesNotRetryStatementThatCouldModifyDataAfterIoFailure() throws Exception {
+        HttpClient client = mock(HttpClient.class);
+        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+            .thenThrow(new java.io.IOException("connection closed"));
+        var repository = new HttpTursoResearchRepository(
+            new TursoResearchProperties("https://example.turso.io", "test-only-token", 100),
+            mapper,
+            client
+        );
+
+        assertThatThrownBy(() -> repository.executeScheduledJobStatement(
+            "UPDATE investiq_equity_prices SET quote_timestamp = ?",
+            List.of("not-executed")
+        )).isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("NETWORK_IO_ERROR");
+        verify(client, times(1)).send(
+            any(HttpRequest.class),
+            any(HttpResponse.BodyHandler.class)
+        );
+    }
+
+    @Test
     void classifiesSuccessfulEmptyFeatureQueryAsNoRecord(CapturedOutput output) throws Exception {
         HttpClient client = mock(HttpClient.class);
         HttpResponse<String> metaResponse = mock(HttpResponse.class);

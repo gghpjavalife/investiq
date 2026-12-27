@@ -215,6 +215,20 @@ class MarketDataPipelineServiceTests {
         ).isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("active canonical");
 
+        String inactiveKey = "NSE_EQ|INE888888888";
+        FakeStore inactiveStore = new FakeStore(
+            mapper,
+            List.of(instrument(inactiveKey))
+        );
+        inactiveStore.inactiveCanonicalKeys.add(inactiveKey);
+        FakeSource inactiveSource = new FakeSource(mapper);
+        assertThatThrownBy(() ->
+            service(inactiveSource, inactiveStore, 10)
+                .executeScheduled("market-quotes-sync", List.of(inactiveKey))
+        ).isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("active canonical");
+        assertThat(inactiveSource.quoteFetchCount).isEmpty();
+
         assertThat(source.quoteFetchCount).isEmpty();
         assertThat(store.upsertBatchSizes).doesNotContainKey(
             MarketDataPipelineDataset.EQUITY_QUOTES
@@ -1404,6 +1418,7 @@ class MarketDataPipelineServiceTests {
         private int canonicalSelectionCalls;
         private String lastHistoryReadSource;
         private RuntimeException historyUpsertFailure;
+        private final Set<String> inactiveCanonicalKeys = new java.util.HashSet<>();
 
         private FakeStore(ObjectMapper mapper, List<MarketDataInstrument> instruments) {
             this.mapper = mapper;
@@ -1479,6 +1494,9 @@ class MarketDataPipelineServiceTests {
                 .filter(instrument -> requested.contains(instrument.instrumentKey()))
                 .filter(instrument -> instrument.instrumentKey()
                     .matches("(NSE_EQ|BSE_EQ)\\|.+"))
+                .filter(instrument ->
+                    !inactiveCanonicalKeys.contains(instrument.instrumentKey())
+                )
                 .toList();
         }
 

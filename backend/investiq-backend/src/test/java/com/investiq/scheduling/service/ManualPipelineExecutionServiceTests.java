@@ -96,6 +96,30 @@ class ManualPipelineExecutionServiceTests {
     }
 
     @Test
+    void runsStandalonePublicationWithoutRunningOtherPipelineStages() {
+        DurableMemoryRepository repository = new DurableMemoryRepository();
+        MarketDataPipelineService pipeline = mock(MarketDataPipelineService.class);
+        EquitySummaryPublicationService publication =
+            mock(EquitySummaryPublicationService.class);
+        ManualPipelineExecutionService service = service(
+            coordinator(repository, true), pipeline, publication, repository, false
+        );
+
+        var result = service.execute(
+            new ManualPipelineExecutionRequest(
+                RUN_ID,
+                List.of("equity-summary-publication")
+            ),
+            OPERATOR_TOKEN
+        );
+
+        assertThat(result.jobs()).extracting(job -> job.jobKey())
+            .containsExactly("equity-summary-publication");
+        verify(publication).publish();
+        verify(pipeline, never()).executeScheduled(org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
     void passesExplicitThirtyKeySelectionOnlyToTheStandaloneQuoteJob() {
         DurableMemoryRepository repository = new DurableMemoryRepository();
         MarketDataPipelineService pipeline = mock(MarketDataPipelineService.class);

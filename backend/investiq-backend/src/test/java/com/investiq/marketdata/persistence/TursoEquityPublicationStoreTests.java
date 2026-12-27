@@ -307,6 +307,31 @@ class TursoEquityPublicationStoreTests {
     }
 
     @Test
+    void boundsInputScanToRequestedPageAndSeparatesSnapshotVersions() {
+        HttpTursoResearchRepository turso = mock(HttpTursoResearchRepository.class);
+        when(turso.executeScheduledJobStatement(anyString(), anyList()))
+            .thenReturn(mapper.createArrayNode());
+        TursoEquityPublicationStore store =
+            new TursoEquityPublicationStore(turso, mapper);
+
+        assertThat(store.loadInputsAfter("", 25, "source-version-1")).isEmpty();
+        assertThat(store.loadInputsAfter("", 25, "source-version-1")).isEmpty();
+        assertThat(store.loadInputsAfter("", 25, "source-version-2")).isEmpty();
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Object>> args = ArgumentCaptor.forClass(List.class);
+        org.mockito.Mockito.verify(turso, org.mockito.Mockito.times(2))
+            .executeScheduledJobStatement(sql.capture(), args.capture());
+        assertThat(sql.getAllValues())
+            .allSatisfy(query -> assertThat(query)
+                .contains("q.quote_payload_json AS quote_json")
+                .contains("ORDER BY i.instrument_key LIMIT ?"));
+        assertThat(args.getAllValues())
+            .allSatisfy(parameters -> assertThat(parameters.get(5)).isEqualTo(25));
+    }
+
+    @Test
     void persistsAndActivatesFullSyntheticUniverseAcrossWriteBatches() throws Exception {
         int expectedRows = 2827;
         String publicationId = "publication-full-universe";
@@ -356,9 +381,11 @@ class TursoEquityPublicationStoreTests {
     }
 
     @Test
-    void excludesVerifiedAliasPreserves16SingletonsAndUsesCanonicalHistory() throws Exception {
-        List<String> singletonKeys = new ArrayList<>(16);
+    void selectsOnlyActiveCanonicalNseAndUsesCanonicalHistory() throws Exception {
         String canonicalKey = "NSE_EQ|INE0000000001";
+        String secondCanonicalKey = "NSE_EQ|INE0000000002";
+        String inactiveCanonicalKey = "NSE_EQ|INE0000000003";
+        String canonicalBseKey = "BSE_EQ|INE0000000004";
         String legacyPairKey = legacyInstrumentKey(canonicalKey);
         String canonicalHistory = "["
             + "{\"trade_date\":\"2026-01-02\",\"open\":\"12.0\",\"high\":\"13.0\","
@@ -384,6 +411,32 @@ class TursoEquityPublicationStoreTests {
             );
             insertCatalogInstrument(
                 connection,
+                secondCanonicalKey,
+                "PAIR2",
+                "UPSTOX",
+                "MIC_ISIN",
+                "{\"upstox_instrument_key\":\"" + secondCanonicalKey + "\"}",
+                "PAIR2",
+                "INE0000000002"
+            );
+            insertCatalogInstrument(
+                connection,
+                inactiveCanonicalKey,
+                "INACTIVE",
+                "UPSTOX",
+                "MIC_ISIN",
+                "{\"upstox_instrument_key\":\"" + inactiveCanonicalKey + "\"}",
+                "INACTIVE",
+                "INE0000000003"
+            );
+            try (Statement statement = connection.createStatement()) {
+                statement.executeUpdate(
+                    "UPDATE investiq_instruments SET is_active = 0 "
+                        + "WHERE instrument_key = '" + inactiveCanonicalKey + "'"
+                );
+            }
+            insertCatalogInstrument(
+                connection,
                 legacyPairKey,
                 "PAIR",
                 "LEGACY_GGHP",
@@ -397,7 +450,6 @@ class TursoEquityPublicationStoreTests {
                 String singletonCanonicalKey = "NSE_EQ|INE"
                     + String.format(java.util.Locale.ROOT, "%010d", 900000 + index);
                 String singletonKey = legacyInstrumentKey(singletonCanonicalKey);
-                singletonKeys.add(singletonKey);
                 insertCatalogInstrument(
                     connection,
                     singletonKey,
@@ -411,6 +463,7 @@ class TursoEquityPublicationStoreTests {
                 insertFundamental(connection, ticker, singletonKey);
             }
             insertBseListing(connection);
+            insertCanonicalBse(connection, canonicalBseKey);
             insertHistory(
                 connection,
                 canonicalKey,
@@ -434,48 +487,51 @@ class TursoEquityPublicationStoreTests {
                 ));
             TursoEquityPublicationStore store =
                 new TursoEquityPublicationStore(turso, mapper);
+            int instrumentRowsBefore = countRows(connection, "investiq_instruments");
+            int historyRowsBefore = countRows(connection, "investiq_equity_history");
 
             EquityPublicationStore.InputCoverage coverage = store.loadInputCoverage();
-            assertThat(coverage.activeInstrumentCount()).isEqualTo(19);
-            assertThat(coverage.verifiedLegacyAliasCount()).isEqualTo(1);
-            assertThat(coverage.expectedUniqueCount()).isEqualTo(18);
+            assertThat(coverage.activeInstrumentCount()).isEqualTo(2);
+            assertThat(coverage.verifiedLegacyAliasCount()).isZero();
+            assertThat(coverage.expectedUniqueCount()).isEqualTo(2);
 
-            List<JsonNode> inputs = store.loadInputsAfter("", 100, "synthetic");
+            List<JsonNode> firstPage = store.loadInputsAfter("", 1, "synthetic");
+            List<JsonNode> secondPage = store.loadInputsAfter(
+                firstPage.get(0).path("instrument_key").asText(),
+                1,
+                "synthetic"
+            );
+            List<JsonNode> inputs = new ArrayList<>(firstPage);
+            inputs.addAll(secondPage);
 
-            assertThat(inputs).hasSize(18);
+            assertThat(inputs).hasSize(2);
             assertThat(inputs).extracting(row -> row.path("instrument_key").asText())
-                .doesNotContain(legacyPairKey)
-                .contains("BSE_EQ|INE000BSE0001");
-            assertThat(inputs.stream()
-                .filter(row -> row.path("identity_source").asText().equals("LEGACY_GGHP"))
-                .count())
-                .isEqualTo(16);
-            assertThat(inputs.stream()
-                .filter(row -> row.path("identity_source").asText().equals("BSE_LISTING"))
-                .count())
-                .isEqualTo(1);
+                .containsExactly(canonicalKey, secondCanonicalKey)
+                .doesNotHaveDuplicates()
+                .doesNotContain(
+                    legacyPairKey,
+                    inactiveCanonicalKey,
+                    canonicalBseKey,
+                    "BSE_EQ|INE000BSE0001"
+                );
             assertThat(inputs.stream()
                 .map(row -> row.path("mic").asText() + "|" + row.path("ticker").asText())
                 .distinct()
                 .toList())
-                .hasSize(18);
-            for (int index = 1; index <= 16; index++) {
-                String ticker = String.format(java.util.Locale.ROOT, "SINGLETON%02d", index);
-                JsonNode singleton = inputs.stream()
-                    .filter(row -> ticker.equals(row.path("ticker").asText()))
-                    .findFirst()
-                    .orElseThrow();
-                assertThat(singleton.path("instrument_key").asText())
-                    .isEqualTo(singletonKeys.get(index - 1));
-                assertThat(singleton.path("fundamentals_json").asText())
-                    .contains("\"symbol\":\"" + ticker + "\"");
-            }
+                .hasSize(2);
+            assertThat(inputs)
+                .allSatisfy(row -> assertThat(row.path("identity_source").asText())
+                    .isEqualTo("UPSTOX"));
             JsonNode canonicalInput = inputs.stream()
                 .filter(row -> canonicalKey.equals(row.path("instrument_key").asText()))
                 .findFirst()
                 .orElseThrow();
             assertThat(canonicalInput.path("history_json").asText())
                 .isEqualTo(canonicalHistory);
+            assertThat(countRows(connection, "investiq_instruments"))
+                .isEqualTo(instrumentRowsBefore);
+            assertThat(countRows(connection, "investiq_equity_history"))
+                .isEqualTo(historyRowsBefore);
         }
     }
 
@@ -610,6 +666,26 @@ class TursoEquityPublicationStoreTests {
         }
     }
 
+    private void insertCanonicalBse(Connection connection, String instrumentKey)
+        throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+            "INSERT INTO investiq_instruments ("
+                + "instrument_key, mic, exchange, identity_scheme, ticker, segment, "
+                + "instrument_type, trading_symbol, isin, identity_source, "
+                + "provider_ids_json, source_payload_json, synced_at"
+                + ") VALUES (?, 'XBOM', 'BSE', 'MIC_ISIN', 'BSECANON', 'BSE_EQ', "
+                + "'EQ', 'BSECANON', 'INE0000000004', 'UPSTOX', ?, '{}', ?)"
+        )) {
+            statement.setString(1, instrumentKey);
+            statement.setString(
+                2,
+                "{\"upstox_instrument_key\":\"" + instrumentKey + "\"}"
+            );
+            statement.setString(3, "2026-01-01T00:00:00Z");
+            statement.executeUpdate();
+        }
+    }
+
     private void insertFundamental(
         Connection connection,
         String ticker,
@@ -695,5 +771,13 @@ class TursoEquityPublicationStoreTests {
         List<Object> args
     ) {
         return EquityPublicationFixture.executeSql(mapper, connection, sql, args);
+    }
+
+    private int countRows(Connection connection, String table) throws SQLException {
+        try (Statement statement = connection.createStatement();
+            var rows = statement.executeQuery("SELECT COUNT(*) FROM " + table)) {
+            rows.next();
+            return rows.getInt(1);
+        }
     }
 }

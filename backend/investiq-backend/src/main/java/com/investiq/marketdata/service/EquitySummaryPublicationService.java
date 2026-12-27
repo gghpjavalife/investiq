@@ -18,6 +18,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -59,6 +60,7 @@ public class EquitySummaryPublicationService {
         JsonNode input,
         JsonNode instrument,
         JsonNode quote,
+        QuoteAssessment quoteAssessment,
         JsonNode history,
         JsonNode fundamentals,
         JsonNode yahooEnrichment,
@@ -88,17 +90,43 @@ public class EquitySummaryPublicationService {
     private record QuoteSourceVersion(
         String version,
         Instant completedAt,
-        boolean nonTradingDay,
+        boolean nseNonTradingDay,
+        boolean bseNonTradingDay,
         LocalDate latestNseTradingDate,
         LocalDate latestBseTradingDate,
         Set<String> targetedInstrumentKeys,
         Instant targetedCompletedAt
-    ) { }
+    ) {
+        private boolean nonTradingDay(MarketExchange exchange) {
+            return exchange == MarketExchange.NSE ? nseNonTradingDay : bseNonTradingDay;
+        }
+    }
 
     private record TargetedQuoteEvidence(
         Set<String> instrumentKeys,
         Instant completedAt
     ) { }
+
+    private enum QuoteStatus {
+        LATEST_SESSION,
+        STALE,
+        DATA_UNAVAILABLE
+    }
+
+    private record QuoteAssessment(
+        QuoteStatus status,
+        Instant lastTradeAt,
+        Double referencePrice,
+        LocalDate referenceDate
+    ) {
+        private static QuoteAssessment notAssessed() {
+            return new QuoteAssessment(null, null, null, null);
+        }
+
+        private boolean actionEligible() {
+            return status == null || status == QuoteStatus.LATEST_SESSION;
+        }
+    }
 
     private final EquityPublicationStore publicationStore;
     private final MarketDataPipelineStore pipelineStore;
@@ -110,6 +138,7 @@ public class EquitySummaryPublicationService {
     private final int maxUniverseSize;
     private final JobExecutionRepository leaseRepository;
     private final boolean localProfile;
+    private final boolean enforceFreshness;
     private final String executionStore;
     private final CanonicalHistoryAttestationService historyAttestationService;
     private final MarketHoursService marketHours;
@@ -126,6 +155,8 @@ public class EquitySummaryPublicationService {
         @Value("${investiq.market-data.publication.max-universe-size:10000}") int maxUniverseSize,
         JobExecutionRepository leaseRepository,
         @Value("${investiq.scheduling.execution-store:memory}") String executionStore,
+        @Value("${investiq.market-data.publication.enforce-freshness:true}")
+        boolean enforceFreshness,
         MarketDataCache cache,
         Environment environment,
         CanonicalHistoryAttestationService historyAttestationService,
@@ -143,6 +174,7 @@ public class EquitySummaryPublicationService {
             executionStore,
             cache,
             environment.acceptsProfiles(Profiles.of("local")),
+            enforceFreshness,
             historyAttestationService,
             marketHours
         );
@@ -169,6 +201,41 @@ public class EquitySummaryPublicationService {
             "memory",
             new MarketDataCache(clock, 4096, 32L * 1024 * 1024),
             true,
+            true,
+            new CanonicalHistoryAttestationService(
+                pipelineStore,
+                new MarketHoursService(new MarketTradingCalendarService(clock), clock),
+                objectMapper,
+                clock,
+                new InMemoryJobExecutionRepository()
+            ),
+            new MarketHoursService(new MarketTradingCalendarService(clock), clock)
+        );
+    }
+
+    EquitySummaryPublicationService(
+        EquityPublicationStore publicationStore,
+        MarketDataPipelineStore pipelineStore,
+        TechnicalIndicatorCalculator indicators,
+        ObjectMapper objectMapper,
+        Clock clock,
+        String universeKey,
+        int maxUniverseSize,
+        boolean enforceFreshness
+    ) {
+        this(
+            publicationStore,
+            pipelineStore,
+            indicators,
+            objectMapper,
+            clock,
+            universeKey,
+            maxUniverseSize,
+            new InMemoryJobExecutionRepository(),
+            "memory",
+            new MarketDataCache(clock, 4096, 32L * 1024 * 1024),
+            true,
+            enforceFreshness,
             new CanonicalHistoryAttestationService(
                 pipelineStore,
                 new MarketHoursService(new MarketTradingCalendarService(clock), clock),
@@ -202,6 +269,7 @@ public class EquitySummaryPublicationService {
             "memory",
             new MarketDataCache(clock, 4096, 32L * 1024 * 1024),
             true,
+            true,
             historyAttestationService,
             new MarketHoursService(new MarketTradingCalendarService(clock), clock)
         );
@@ -230,6 +298,7 @@ public class EquitySummaryPublicationService {
             "memory",
             new MarketDataCache(clock, 4096, 32L * 1024 * 1024),
             true,
+            true,
             historyAttestationService,
             marketHours
         );
@@ -247,6 +316,7 @@ public class EquitySummaryPublicationService {
         String executionStore,
         MarketDataCache cache,
         boolean localProfile,
+        boolean enforceFreshness,
         CanonicalHistoryAttestationService historyAttestationService,
         MarketHoursService marketHours
     ) {
@@ -269,6 +339,7 @@ public class EquitySummaryPublicationService {
         this.maxUniverseSize = maxUniverseSize;
         this.leaseRepository = leaseRepository;
         this.localProfile = localProfile;
+        this.enforceFreshness = enforceFreshness;
         this.executionStore = executionStore;
         this.historyAttestationService = historyAttestationService;
         this.marketHours = marketHours;
@@ -394,10 +465,17 @@ public class EquitySummaryPublicationService {
                         "Equity publication exceeded its configured bounded universe size."
                     );
                 }
-                if (quoteSourceVersion.nonTradingDay()) {
-                    requireLatestSessionQuote(input, quoteSourceVersion);
-                }
-                candidates.add(candidate(input, marketRegime, technicalVersion));
+                MarketExchange instrumentExchange = exchange(input, instrumentKey);
+                QuoteAssessment quoteAssessment =
+                    quoteSourceVersion.nonTradingDay(instrumentExchange)
+                    ? assessQuoteForNonTradingDay(input, quoteSourceVersion)
+                    : QuoteAssessment.notAssessed();
+                candidates.add(candidate(
+                    input,
+                    marketRegime,
+                    technicalVersion,
+                    quoteAssessment
+                ));
             }
             cursor = page.get(page.size() - 1).path("instrument_key").asText("");
         }
@@ -452,6 +530,17 @@ public class EquitySummaryPublicationService {
         stats.put("spread_gate_skipped", skipSpreadGate);
         stats.put("rejected_symbols", publicationRows.stream()
             .filter(row -> !row.path("summary").path("stage2_passed").asBoolean())
+            .count());
+        ObjectNode quoteCoverage = stats.putObject("quote_coverage");
+        quoteCoverage.put("stale_quote_count", candidates.stream()
+            .filter(candidate -> candidate.quoteAssessment().status() == QuoteStatus.STALE)
+            .count());
+        quoteCoverage.put("unavailable_quote_count", candidates.stream()
+            .filter(candidate ->
+                candidate.quoteAssessment().status() == QuoteStatus.DATA_UNAVAILABLE)
+            .count());
+        quoteCoverage.put("reference_price_count", candidates.stream()
+            .filter(candidate -> candidate.quoteAssessment().referencePrice() != null)
             .count());
         stats.put("catalog_completeness", bseCatalogDegraded ? "DEGRADED_BSE" : "COMPLETE");
         stats.put("catalog_source_version", catalogSourceVersion);
@@ -560,7 +649,8 @@ public class EquitySummaryPublicationService {
     private Candidate candidate(
         JsonNode input,
         JsonNode marketRegime,
-        String technicalVersion
+        String technicalVersion,
+        QuoteAssessment quoteAssessment
     ) {
         JsonNode instrument = parseJson(input, "instrument_json", true);
         JsonNode quote = parseJson(input, "quote_json", true);
@@ -572,8 +662,13 @@ public class EquitySummaryPublicationService {
         JsonNode optionsEnrichment = parseFreshJson(
             input, "options_enrichment_json", "options_enrichment_expires_at"
         );
-        Map<String, Object> quoteValues = normalizedQuote(quote);
-        int barCount = indicators.historyBarCount(history, quote);
+        JsonNode calculationQuote = quoteAssessment.actionEligible()
+            ? quote
+            : objectMapper.createObjectNode();
+        Map<String, Object> quoteValues = quoteAssessment.actionEligible()
+            ? normalizedQuote(quote)
+            : Map.of();
+        int barCount = indicators.historyBarCount(history, calculationQuote);
         String instrumentKey = text(input, "instrument_key");
         String market = text(input, "mic");
         JsonNode cachedFeatures = cache.getOrLoad(
@@ -586,7 +681,7 @@ public class EquitySummaryPublicationService {
                 "PUBLIC"
             ),
             Duration.ofDays(1),
-            () -> objectMapper.valueToTree(indicators.calculate(history, quote))
+            () -> objectMapper.valueToTree(indicators.calculate(history, calculationQuote))
         );
         Map<String, Object> features = new LinkedHashMap<>(toMap(cachedFeatures));
         Double changePct = changePercent(quote, quoteValues);
@@ -611,6 +706,7 @@ public class EquitySummaryPublicationService {
             input.deepCopy(),
             instrument,
             quote,
+            quoteAssessment,
             history,
             fundamentals,
             yahooEnrichment,
@@ -663,6 +759,15 @@ public class EquitySummaryPublicationService {
         String ticker = text(candidate.input(), "ticker");
         String exchange = text(candidate.input(), "exchange");
         String mic = text(candidate.input(), "mic");
+        boolean actionEligible = candidate.quoteAssessment().actionEligible();
+        JevEligibilityPolicy.Evaluation publishedEvaluation = actionEligible
+            ? evaluation
+            : notRatedEvaluation(candidate.quoteAssessment());
+        Map<String, Object> publishedFeatures = new LinkedHashMap<>(candidate.features());
+        if (!actionEligible) {
+            publishedFeatures.remove("last_price");
+            publishedFeatures.remove("return_1d_pct");
+        }
         ObjectNode rowPayload = objectMapper.createObjectNode();
         ObjectNode instrument = objectMapper.createObjectNode();
         instrument.put("instrument_key", instrumentKey);
@@ -673,26 +778,40 @@ public class EquitySummaryPublicationService {
         instrument.put("instrument_type", text(candidate.input(), "instrument_type"));
         instrument.set("source", candidate.instrument().deepCopy());
         rowPayload.set("instrument", instrument);
-        rowPayload.set("quote", candidate.quote().deepCopy());
-        rowPayload.set("features", objectMapper.valueToTree(candidate.features()));
+        rowPayload.set("quote", publishedQuote(candidate));
+        if (candidate.quoteAssessment().status() != null) {
+            rowPayload.put("quote_status", candidate.quoteAssessment().status().name());
+        }
+        rowPayload.set("features", objectMapper.valueToTree(publishedFeatures));
         rowPayload.set("market_regime", candidate.marketRegime().deepCopy());
 
         ObjectNode decision = objectMapper.createObjectNode();
-        decision.put("passed", evaluation.passed());
-        decision.put("signal_tier", evaluation.signal().replace(' ', '_'));
-        decision.put("score", evaluation.technicalScore());
-        decision.set("reject_reasons", objectMapper.valueToTree(evaluation.rejectReasons()));
-        decision.set("investment_classification",
-            classificationJson(candidate.classification()));
-        decision.put("pass_short", candidate.classification().passShort());
-        decision.put("pass_long", candidate.classification().passLong());
+        decision.put("passed", publishedEvaluation.passed());
+        decision.put("signal_tier", publishedEvaluation.signal().replace(' ', '_'));
+        decision.put("score", publishedEvaluation.technicalScore());
+        decision.set(
+            "reject_reasons",
+            objectMapper.valueToTree(publishedEvaluation.rejectReasons())
+        );
+        ObjectNode investmentClassification = classificationJson(candidate.classification());
+        if (!actionEligible) {
+            investmentClassification.put("pass_short", false);
+            investmentClassification.put("pass_long", false);
+            investmentClassification.put("investment_tag", "NOT_RATED");
+        }
+        decision.set("investment_classification", investmentClassification);
+        decision.put("pass_short", actionEligible && candidate.classification().passShort());
+        decision.put("pass_long", actionEligible && candidate.classification().passLong());
         decision.set("failed_short",
             objectMapper.valueToTree(candidate.classification().failedShort()));
         decision.set("failed_long",
             objectMapper.valueToTree(candidate.classification().failedLong()));
         decision.set("missing_metrics",
             objectMapper.valueToTree(candidate.classification().missingMetrics()));
-        decision.put("horizon_tag", candidate.classification().investmentTag());
+        decision.put(
+            "horizon_tag",
+            actionEligible ? candidate.classification().investmentTag() : "NOT_RATED"
+        );
         rowPayload.set("decision", decision);
         rowPayload.set("fundamentals", candidate.fundamentals().deepCopy());
         rowPayload.put("history_bars", candidate.historyBars());
@@ -703,7 +822,7 @@ public class EquitySummaryPublicationService {
             candidate.classification().piotroskiF(),
             candidate.classification().altmanZ()
         ));
-        rowPayload.put("gate_why_reason", evaluation.gateReason());
+        rowPayload.put("gate_why_reason", publishedEvaluation.gateReason());
         ObjectNode enrichment = objectMapper.createObjectNode();
         if (candidate.yahooEnrichment().isObject()) {
             enrichment.set("news_and_consensus", candidate.yahooEnrichment().deepCopy());
@@ -729,12 +848,15 @@ public class EquitySummaryPublicationService {
         decisionRow.put("calculation_version", UNIVERSE_VERSION);
         decisionRow.put("configuration_hash", configurationHash);
         decisionRow.put("input_hash", inputHash);
-        decisionRow.put("score", evaluation.technicalScore());
-        decisionRow.put("verdict", evaluation.signal());
-        decisionRow.put("horizon", candidate.classification().investmentTag());
-        decisionRow.put("stage2_passed", evaluation.passed());
+        decisionRow.put("score", publishedEvaluation.technicalScore());
+        decisionRow.put("verdict", publishedEvaluation.signal());
+        decisionRow.put(
+            "horizon",
+            actionEligible ? candidate.classification().investmentTag() : "NOT_RATED"
+        );
+        decisionRow.put("stage2_passed", publishedEvaluation.passed());
         putDecimal(decisionRow, "last_price_decimal",
-            candidate.quoteValues().get("last_price"));
+            actionEligible ? candidate.quoteValues().get("last_price") : null);
         decisionRow.set("row_payload", rowPayload);
         decisionRow.set("legacy_source_row",
             candidate.instrument().isObject()
@@ -750,16 +872,23 @@ public class EquitySummaryPublicationService {
             candidate.fundamentals().path("summaryProfile").path("sector").asText(null),
             candidate.instrument().path("sector").asText(null)
         ));
-        summary.set("indicators", objectMapper.valueToTree(candidate.features()));
+        summary.set("indicators", objectMapper.valueToTree(publishedFeatures));
         summary.set("input_hashes", inputHashes);
-        summary.put("score", evaluation.technicalScore());
-        summary.put("verdict", evaluation.signal());
-        summary.put("horizon", candidate.classification().investmentTag());
-        summary.put("stage2_passed", evaluation.passed());
-        putDecimal(summary, "last_price_decimal", candidate.quoteValues().get("last_price"));
-        putDecimal(summary, "change_pct_decimal", candidate.changePct());
-        putDecimal(summary, "volume_decimal", candidate.quoteValues().get("volume"));
-        putDecimal(summary, "spread_pct_decimal", candidate.spreadPct());
+        summary.put("score", publishedEvaluation.technicalScore());
+        summary.put("verdict", publishedEvaluation.signal());
+        summary.put(
+            "horizon",
+            actionEligible ? candidate.classification().investmentTag() : "NOT_RATED"
+        );
+        summary.put("stage2_passed", publishedEvaluation.passed());
+        putDecimal(summary, "last_price_decimal",
+            actionEligible ? candidate.quoteValues().get("last_price") : null);
+        putDecimal(summary, "change_pct_decimal",
+            actionEligible ? candidate.changePct() : null);
+        putDecimal(summary, "volume_decimal",
+            actionEligible ? candidate.quoteValues().get("volume") : null);
+        putDecimal(summary, "spread_pct_decimal",
+            actionEligible ? candidate.spreadPct() : null);
         putDecimal(summary, "turnover_20d_decimal", candidate.turnover20d());
         putDecimal(summary, "adx_14", candidate.features().get("adx_14"));
         putDecimal(summary, "choppiness_14", candidate.features().get("choppiness_14"));
@@ -767,8 +896,9 @@ public class EquitySummaryPublicationService {
         putDecimal(summary, "altman_z", candidate.classification().altmanZ());
         putDecimal(summary, "promoter_pledge_pct_decimal",
             candidate.classification().promoterPledgePct());
-        summary.put("positive_checks", evaluation.positiveChecks());
-        putDecimal(summary, "return_1d_pct_decimal", candidate.return1d());
+        summary.put("positive_checks", publishedEvaluation.positiveChecks());
+        putDecimal(summary, "return_1d_pct_decimal",
+            actionEligible ? candidate.return1d() : null);
         putDecimal(summary, "return_1m_pct_decimal", candidate.return1m());
         putDecimal(summary, "return_3m_pct_decimal", candidate.return3m());
         summary.put("is_fno", isFno(candidate.instrument()));
@@ -785,6 +915,45 @@ public class EquitySummaryPublicationService {
         result.set("decision", decisionRow);
         result.set("summary", summary);
         return result;
+    }
+
+    private JevEligibilityPolicy.Evaluation notRatedEvaluation(
+        QuoteAssessment quoteAssessment
+    ) {
+        String reason = quoteAssessment.status() == QuoteStatus.STALE
+            ? "Quote is stale; trading verdict is not rated."
+            : "Quote data is unavailable; trading verdict is not rated.";
+        return new JevEligibilityPolicy.Evaluation(
+            false,
+            0,
+            0,
+            "NOT RATED",
+            reason,
+            List.of(reason)
+        );
+    }
+
+    private ObjectNode publishedQuote(Candidate candidate) {
+        QuoteAssessment assessment = candidate.quoteAssessment();
+        if (assessment.status() == null) {
+            return candidate.quote().deepCopy();
+        }
+        ObjectNode quote = objectMapper.createObjectNode();
+        quote.put("status", assessment.status().name());
+        if (assessment.status() == QuoteStatus.LATEST_SESSION) {
+            quote.setAll((ObjectNode) candidate.quote().deepCopy());
+            quote.put("status", assessment.status().name());
+            quote.put("last_trade_at", assessment.lastTradeAt().toString());
+        } else if (assessment.status() == QuoteStatus.STALE) {
+            quote.set("last_trade_price", candidate.quote().path("last_price").deepCopy());
+            quote.put("last_trade_at", assessment.lastTradeAt().toString());
+            quote.set("retrieved_at", candidate.quote().path("timestamp").deepCopy());
+        } else if (assessment.referencePrice() != null) {
+            quote.put("price_type", "REFERENCE_PRICE");
+            quote.put("reference_price", assessment.referencePrice());
+            quote.put("reference_date", assessment.referenceDate().toString());
+        }
+        return quote;
     }
 
     private ObjectNode classificationJson(
@@ -819,7 +988,10 @@ public class EquitySummaryPublicationService {
         Duration maximumAge
     ) {
         JsonNode checkpoint = pipelineStore.loadCheckpoint(source, dataset);
-        if (checkpoint == null || checkpoint.path("running").asBoolean()) {
+        String status = pipelineStore.loadCheckpointStatus(source, dataset);
+        if (checkpoint == null
+            || checkpoint.path("running").asBoolean()
+            || (status != null && !"SUCCEEDED".equals(status))) {
             throw new IllegalStateException(
                 "Equity publication is blocked: " + sourceName + " has no completed sync."
             );
@@ -828,7 +1000,8 @@ public class EquitySummaryPublicationService {
         try {
             Instant completed = Instant.parse(checkpoint.path("completed_at").asText());
             Duration age = Duration.between(completed, clock.instant());
-            if (age.isNegative() || age.compareTo(maximumAge) > 0) {
+            if (age.isNegative()
+                || (enforceFreshness && age.compareTo(maximumAge) > 0)) {
                 throw new IllegalStateException(
                     "Equity publication is blocked: " + sourceName + " data is stale."
                 );
@@ -882,17 +1055,21 @@ public class EquitySummaryPublicationService {
                     "Equity publication is blocked: quotes checkpoint is from the future."
                 );
             }
-            boolean nonTradingDay = isConfirmedNonTradingDay(MarketExchange.NSE, now)
-                && isConfirmedNonTradingDay(MarketExchange.BSE, now);
-            if (!nonTradingDay && age.compareTo(Duration.ofHours(1)) > 0) {
+            boolean nseNonTradingDay =
+                isConfirmedNonTradingDay(MarketExchange.NSE, now);
+            boolean bseNonTradingDay =
+                isConfirmedNonTradingDay(MarketExchange.BSE, now);
+            if (enforceFreshness
+                && !(nseNonTradingDay && bseNonTradingDay)
+                && age.compareTo(Duration.ofHours(1)) > 0) {
                 throw new IllegalStateException(
                     "Equity publication is blocked: quotes data is stale."
                 );
             }
-            LocalDate latestNseTradingDate = nonTradingDay
+            LocalDate latestNseTradingDate = nseNonTradingDay
                 ? latestCompletedTradingDate(MarketExchange.NSE, now)
                 : null;
-            LocalDate latestBseTradingDate = nonTradingDay
+            LocalDate latestBseTradingDate = bseNonTradingDay
                 ? latestCompletedTradingDate(MarketExchange.BSE, now)
                 : null;
             TargetedQuoteEvidence targetedEvidence = loadTargetedQuoteEvidence(
@@ -903,7 +1080,8 @@ public class EquitySummaryPublicationService {
             return new QuoteSourceVersion(
                 sourceVersion,
                 completedAt,
-                nonTradingDay,
+                nseNonTradingDay,
+                bseNonTradingDay,
                 latestNseTradingDate,
                 latestBseTradingDate,
                 targetedEvidence.instrumentKeys(),
@@ -1005,18 +1183,22 @@ public class EquitySummaryPublicationService {
                 || "NO_REGULAR_TRADING_SESSION".equals(status.reason()));
     }
 
-    private void requireLatestSessionQuote(
+    private QuoteAssessment assessQuoteForNonTradingDay(
         JsonNode input,
         QuoteSourceVersion quoteSourceVersion
     ) {
         String instrumentKey = text(input, "instrument_key");
         String quoteJson = text(input, "quote_json");
+        MarketExchange exchange = exchange(input, instrumentKey);
+        LocalDate latestSession = exchange == MarketExchange.NSE
+            ? quoteSourceVersion.latestNseTradingDate()
+            : quoteSourceVersion.latestBseTradingDate();
         if (quoteJson == null || quoteJson.isBlank()) {
-            throw invalidSessionQuote(instrumentKey, "quote payload is missing");
+            return unavailableQuote(input, latestSession);
         }
         JsonNode quote = parseJson(input, "quote_json", true);
         if (!quote.isObject() || quote.isEmpty()) {
-            throw invalidSessionQuote(instrumentKey, "quote payload is missing");
+            return unavailableQuote(input, latestSession);
         }
 
         Instant responseAt = quoteInstant(quote.path("timestamp"), "provider timestamp");
@@ -1058,24 +1240,88 @@ public class EquitySummaryPublicationService {
             throw invalidSessionQuote(instrumentKey, "quote prices are missing or invalid");
         }
 
-        MarketExchange exchange = switch (text(input, "exchange").toUpperCase(Locale.ROOT)) {
+        LocalDate quoteSession = lastTradeAt.atZone(MarketTradingCalendarService.MARKET_ZONE)
+            .toLocalDate();
+        if (quoteSession.isAfter(latestSession)) {
+            throw invalidSessionQuote(
+                instrumentKey,
+                "last-trade timestamp is not from a verified trading session"
+            );
+        }
+        MarketTradingCalendarStatus.State tradeSessionState = marketHours.status(
+            exchange,
+            MarketSegment.EQUITY_CASH,
+            lastTradeAt
+        ).state();
+        if (tradeSessionState == MarketTradingCalendarStatus.State.CLOSED) {
+            return unavailableQuote(input, latestSession);
+        }
+        if (tradeSessionState != MarketTradingCalendarStatus.State.OPEN) {
+            throw invalidSessionQuote(
+                instrumentKey,
+                "last-trade timestamp is not from a verified trading session"
+            );
+        }
+        return new QuoteAssessment(
+            quoteSession.equals(latestSession)
+                ? QuoteStatus.LATEST_SESSION
+                : QuoteStatus.STALE,
+            lastTradeAt,
+            null,
+            null
+        );
+    }
+
+    private MarketExchange exchange(JsonNode input, String instrumentKey) {
+        String value = text(input, "exchange");
+        if (value == null) {
+            throw invalidSessionQuote(instrumentKey, "exchange is missing");
+        }
+        return switch (value.toUpperCase(Locale.ROOT)) {
             case "NSE", "XNSE" -> MarketExchange.NSE;
             case "BSE", "XBOM" -> MarketExchange.BSE;
             default -> throw invalidSessionQuote(instrumentKey, "exchange is unsupported");
         };
-        LocalDate latestSession = exchange == MarketExchange.NSE
-            ? quoteSourceVersion.latestNseTradingDate()
-            : quoteSourceVersion.latestBseTradingDate();
-        LocalDate quoteSession = lastTradeAt.atZone(MarketTradingCalendarService.MARKET_ZONE)
-            .toLocalDate();
-        if (!latestSession.equals(quoteSession)
-            || marketHours.status(exchange, MarketSegment.EQUITY_CASH, lastTradeAt).state()
-                != MarketTradingCalendarStatus.State.OPEN) {
-            throw invalidSessionQuote(
-                instrumentKey,
-                "quote is not from the latest completed trading session"
-            );
+    }
+
+    private QuoteAssessment unavailableQuote(JsonNode input, LocalDate latestSession) {
+        JsonNode history = parseJson(input, "history_json", false);
+        LocalDate latestDate = null;
+        Double latestClose = null;
+        if (history.isArray()) {
+            for (JsonNode candle : history) {
+                String dateValue = firstText(
+                    candle.path("trade_date").asText(null),
+                    candle.path("date").asText(null)
+                );
+                LocalDate candleDate;
+                try {
+                    candleDate = LocalDate.parse(dateValue);
+                } catch (RuntimeException invalidDate) {
+                    continue;
+                }
+                Double open = number(candle.path("open"));
+                Double high = number(candle.path("high"));
+                Double low = number(candle.path("low"));
+                Double close = number(candle.path("close"));
+                if (candleDate.isAfter(latestSession)
+                    || !positive(open) || !positive(high) || !positive(low) || !positive(close)
+                    || high < Math.max(open, Math.max(low, close))
+                    || low > Math.min(open, Math.min(high, close))) {
+                    continue;
+                }
+                if (latestDate == null || candleDate.isAfter(latestDate)) {
+                    latestDate = candleDate;
+                    latestClose = close;
+                }
+            }
         }
+        return new QuoteAssessment(
+            QuoteStatus.DATA_UNAVAILABLE,
+            null,
+            latestClose,
+            latestDate
+        );
     }
 
     private boolean validQuotePrices(JsonNode quote) {
@@ -1181,6 +1427,17 @@ public class EquitySummaryPublicationService {
             );
         }
         try {
+            BigDecimal epoch = new BigDecimal(value);
+            long timestamp = epoch.longValueExact();
+            return epoch.abs().compareTo(BigDecimal.valueOf(100_000_000_000L)) >= 0
+                ? Instant.ofEpochMilli(timestamp)
+                : Instant.ofEpochSecond(timestamp);
+        } catch (
+            NumberFormatException | ArithmeticException | DateTimeException ignored
+        ) {
+            // Text timestamps may be ISO-8601 or provider-supplied epoch values.
+        }
+        try {
             return Instant.parse(value);
         } catch (DateTimeParseException invalidInstant) {
             try {
@@ -1220,7 +1477,8 @@ public class EquitySummaryPublicationService {
             try {
                 Instant completed = Instant.parse(checkpoint.path("completed_at").asText());
                 Duration age = Duration.between(completed, clock.instant());
-                if (!age.isNegative() && age.compareTo(Duration.ofHours(24)) <= 0) {
+                if (!age.isNegative()
+                    && (!enforceFreshness || age.compareTo(Duration.ofHours(24)) <= 0)) {
                     return new HistorySourceVersion(
                         checkpoint.path("completed_at").asText(),
                         "UPSTOX_SYNC",

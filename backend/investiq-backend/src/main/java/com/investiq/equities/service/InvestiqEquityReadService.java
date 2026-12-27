@@ -40,6 +40,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -65,6 +66,7 @@ public class InvestiqEquityReadService {
     private final MarketHoursService marketHours;
     private final EquityReadSourceProperties readSource;
     private final String universeKey;
+    private final boolean enforceFreshness;
 
     public InvestiqEquityReadService(
         EquityPublicationStore publicationStore,
@@ -77,6 +79,33 @@ public class InvestiqEquityReadService {
             "${investiq.market-data.publication.universe-key:NSE_BSE_EQUITIES}"
         ) String universeKey
     ) {
+        this(
+            publicationStore,
+            cache,
+            objectMapper,
+            clock,
+            marketHours,
+            readSource,
+            universeKey,
+            true
+        );
+    }
+
+    @Autowired
+    public InvestiqEquityReadService(
+        EquityPublicationStore publicationStore,
+        MarketDataCache cache,
+        ObjectMapper objectMapper,
+        Clock clock,
+        MarketHoursService marketHours,
+        EquityReadSourceProperties readSource,
+        @org.springframework.beans.factory.annotation.Value(
+            "${investiq.market-data.publication.universe-key:NSE_BSE_EQUITIES}"
+        ) String universeKey,
+        @org.springframework.beans.factory.annotation.Value(
+            "${investiq.market-data.publication.enforce-freshness:true}"
+        ) boolean enforceFreshness
+    ) {
         this.publicationStore = publicationStore;
         this.cache = cache;
         this.objectMapper = objectMapper;
@@ -87,6 +116,7 @@ public class InvestiqEquityReadService {
             throw new IllegalArgumentException("A published equity universe is required.");
         }
         this.universeKey = universeKey;
+        this.enforceFreshness = enforceFreshness;
     }
 
     private JsonNode parseOptionalJson(String raw) {
@@ -1059,7 +1089,7 @@ public class InvestiqEquityReadService {
             try {
                 Instant completed = Instant.parse(publishedAt);
                 Duration age = Duration.between(completed, clock.instant());
-                if (age.isNegative() || age.compareTo(maxAge) > 0) {
+                if (age.isNegative() || (enforceFreshness && age.compareTo(maxAge) > 0)) {
                     throw integrityFailure(
                         "The active equity publication has stale macro data."
                     );
@@ -1145,7 +1175,7 @@ public class InvestiqEquityReadService {
         try {
             Instant completed = Instant.parse(lastSucceededAt);
             Duration age = Duration.between(completed, clock.instant());
-            if (age.isNegative() || age.compareTo(maxAge) > 0) {
+            if (age.isNegative() || (enforceFreshness && age.compareTo(maxAge) > 0)) {
                 throw integrityFailure(
                     "The active equity publication has stale " + source + " data."
                 );
@@ -1231,8 +1261,9 @@ public class InvestiqEquityReadService {
         Instant now = clock.instant();
         if (validated.isAfter(now)
             || lastSucceeded.isAfter(now)
-            || Duration.between(validated, now).compareTo(maxAge) > 0
-            || Duration.between(lastSucceeded, now).compareTo(maxAge) > 0) {
+            || (enforceFreshness
+                && (Duration.between(validated, now).compareTo(maxAge) > 0
+                    || Duration.between(lastSucceeded, now).compareTo(maxAge) > 0))) {
             throw integrityFailure(
                 "The active equity publication has stale history attestation."
             );
@@ -1417,7 +1448,10 @@ public class InvestiqEquityReadService {
     }
 
     private PublishedEquityScannerRow summaryRow(JsonNode row) {
-        JevEligibilityPolicy.Input input = legacyJevInput(row);
+        String quoteStatus = text(row, "quote_status");
+        boolean quoteNotActionable = "STALE".equals(quoteStatus)
+            || "DATA_UNAVAILABLE".equals(quoteStatus);
+        JevEligibilityPolicy.Input input = quoteNotActionable ? null : legacyJevInput(row);
         JevEligibilityPolicy.Evaluation evaluation = input == null
             ? null
             : JevEligibilityPolicy.evaluate(
@@ -1431,6 +1465,9 @@ public class InvestiqEquityReadService {
         JsonNode row,
         JevEligibilityPolicy.Evaluation evaluation
     ) {
+        String quoteStatus = text(row, "quote_status");
+        boolean quoteNotActionable = "STALE".equals(quoteStatus)
+            || "DATA_UNAVAILABLE".equals(quoteStatus);
         JsonNode features = parseJson(text(row, "indicators_json"));
         String ticker = text(row, "ticker");
         String instrumentKey = text(row, "instrument_key");
@@ -1448,8 +1485,12 @@ public class InvestiqEquityReadService {
         if (passed.isMissingNode() || passed.isNull()) {
             passed = row.path("source_stage2_passed");
         }
-        BigDecimal changePct = parseDecimal(text(row, "change_pct_decimal"));
-        BigDecimal dailyReturn = parseDecimal(text(row, "return_1d_pct_decimal"));
+        BigDecimal changePct = quoteNotActionable
+            ? null
+            : parseDecimal(text(row, "change_pct_decimal"));
+        BigDecimal dailyReturn = quoteNotActionable
+            ? null
+            : parseDecimal(text(row, "return_1d_pct_decimal"));
         BigDecimal dailyChange = changePct != null && changePct.signum() != 0
             ? changePct
             : firstNonNull(dailyReturn, changePct);
@@ -1465,9 +1506,23 @@ public class InvestiqEquityReadService {
         instrument.put("sector", text(row, "sector"));
 
         Map<String, Object> quote = new LinkedHashMap<>();
-        putDecimal(quote, "last_price", text(row, "last_price_decimal"));
-        putDecimal(quote, "change_pct", text(row, "change_pct_decimal"));
-        putDecimal(quote, "volume", text(row, "volume_decimal"));
+        if ("STALE".equals(quoteStatus)) {
+            quote.put("status", quoteStatus);
+            putDecimal(quote, "last_trade_price", text(row, "source_last_trade_price"));
+            putIfPresent(quote, "last_trade_at", text(row, "source_last_trade_at"));
+        } else if ("DATA_UNAVAILABLE".equals(quoteStatus)) {
+            quote.put("status", quoteStatus);
+            if (text(row, "source_reference_price") != null) {
+                quote.put("price_type", "REFERENCE_PRICE");
+                putDecimal(quote, "reference_price", text(row, "source_reference_price"));
+                putIfPresent(quote, "reference_date", text(row, "source_reference_date"));
+            }
+        } else {
+            putDecimal(quote, "last_price", text(row, "last_price_decimal"));
+            putDecimal(quote, "change_pct", text(row, "change_pct_decimal"));
+            putDecimal(quote, "volume", text(row, "volume_decimal"));
+            putIfPresent(quote, "status", quoteStatus);
+        }
 
         Map<String, Object> fundamentals = new LinkedHashMap<>();
         putNumber(fundamentals, "piotroski_f", row.path("piotroski_f"));
@@ -1499,6 +1554,14 @@ public class InvestiqEquityReadService {
                 number(row.path("altman_z"))
             );
         }
+        if (quoteNotActionable) {
+            recommendation = "NOT RATED";
+            gateReason = "Quote is " + quoteStatus.toLowerCase(Locale.ROOT)
+                + "; trading verdict is not rated.";
+            signalScore = 0;
+            stage2Passed = false;
+            horizon = "NOT_RATED";
+        }
 
         Map<String, Object> decision = new LinkedHashMap<>();
         decision.put("passed", stage2Passed);
@@ -1518,7 +1581,7 @@ public class InvestiqEquityReadService {
             exchange,
             text(row, "sector"),
             booleanFlag(row.path("is_fno")),
-            parseDouble(text(row, "last_price_decimal")),
+            quoteNotActionable ? null : parseDouble(text(row, "last_price_decimal")),
             dailyChange == null ? null : dailyChange.doubleValue(),
             parseDouble(text(row, "return_1m_pct_decimal")),
             parseDouble(text(row, "return_3m_pct_decimal")),
