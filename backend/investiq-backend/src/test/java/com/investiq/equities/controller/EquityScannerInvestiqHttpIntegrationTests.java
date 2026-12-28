@@ -49,6 +49,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
         "server.address=127.0.0.1",
         "server.port=8082",
         "investiq.equities.read-source=investiq",
+        "investiq.market-data.publication.universe-key=NSE_BSE_EQUITIES",
         "investiq.security.allowed-origins[0]=http://127.0.0.1:4300",
         "investiq.research.turso.database-url=",
         "investiq.research.turso.auth-token=",
@@ -115,6 +116,7 @@ class EquityScannerInvestiqHttpIntegrationTests {
         stats.put("total_symbols", fixtures.size());
         stats.put("calculation_version", "jev-stage2-v1");
         stats.put("configuration_hash", "fixture-config");
+        stats.put("catalog_source_version", checkpointTimestamp);
         ObjectNode sourceVersions = mapper.createObjectNode();
         for (String source : List.of(
             "catalog", "history", "quotes", "fundamentals", "macro"
@@ -123,7 +125,17 @@ class EquityScannerInvestiqHttpIntegrationTests {
         }
         stats.set("source_versions", sourceVersions);
 
-        String contentHash = EquityPublicationFixture.snapshotHash(fixtures);
+        String marketRegimeHash = EquityPublicationFixture.marketRegimeHash();
+        String snapshotVersion = EquityPublicationFixture.snapshotVersion(
+            mapper,
+            checkpointTimestamp,
+            checkpointTimestamp,
+            checkpointTimestamp,
+            checkpointTimestamp,
+            checkpointTimestamp,
+            marketRegimeHash
+        );
+        String contentHash = EquityPublicationFixture.snapshotHash(fixtures, snapshotVersion);
         publicationStore.createStagingPublication(
             UNIVERSE_KEY,
             PUBLICATION_ID,
@@ -168,7 +180,9 @@ class EquityScannerInvestiqHttpIntegrationTests {
             "/api/v1/equities/scanner/summaries"
                 + "?universe=all&page=1&size=2&sort=signal&direction=desc"
         );
-        assertThat(firstPage.getStatusCode().value()).isEqualTo(200);
+        assertThat(firstPage.getStatusCode().value())
+            .as("Equities response: %s", firstPage.getBody())
+            .isEqualTo(200);
         JsonNode firstData = firstPage.getBody().path("data");
         assertThat(firstData.path("total").asInt()).isEqualTo(4);
         assertThat(firstData.path("publicationId").asText()).isEqualTo(PUBLICATION_ID);

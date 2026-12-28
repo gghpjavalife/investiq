@@ -17,6 +17,7 @@ import com.investiq.marketdata.service.MarketSegment;
 import com.investiq.marketdata.service.MarketTradingCalendarService;
 import com.investiq.marketdata.service.MarketTradingCalendarSnapshot;
 import com.investiq.marketdata.service.PriorityStage3EnrichmentService;
+import com.investiq.scheduling.model.JobStatusResponse;
 import com.investiq.scheduling.model.JobExecutionState;
 import com.investiq.scheduling.service.InMemoryJobExecutionRepository;
 import com.investiq.scheduling.service.JobExecutionCoordinator;
@@ -52,6 +53,12 @@ class MarketDataPipelineSchedulerTests {
         quoteTask(harness).getRunnable().run();
 
         verify(harness.pipeline()).executeScheduled("market-quotes-sync");
+        verify(harness.pipeline(), times(2))
+            .checkpointStatusForJob("instrument-catalog-sync");
+        verify(harness.pipeline(), times(2))
+            .checkpointStatusForJob("equity-fundamentals-sync");
+        verify(harness.pipeline(), times(2))
+            .checkpointStatusForJob("equity-history-sync");
         verify(harness.publication()).publish();
         assertThat(harness.coordinator().status().jobs())
             .filteredOn(job -> job.jobKey().equals("equity-summary-publication"))
@@ -59,6 +66,176 @@ class MarketDataPipelineSchedulerTests {
             .satisfies(job -> {
                 assertThat(job.enabled()).isTrue();
                 assertThat(job.scheduleDescription()).isEqualTo(PUBLICATION_CRON);
+            });
+    }
+
+    @Test
+    void incompleteUpstreamCheckpointSkipsDownstreamJob() {
+        Harness harness = createHarness();
+        when(harness.pipeline().checkpointStatusForJob("equity-history-sync"))
+            .thenReturn("INCOMPLETE");
+
+        quoteTask(harness).getRunnable().run();
+
+        verify(harness.pipeline(), times(0)).executeScheduled("market-quotes-sync");
+        assertThat(jobStatus(harness, "market-quotes-sync"))
+            .satisfies(job -> {
+                assertThat(job.state()).isEqualTo(JobExecutionState.SKIPPED_DEPENDENCY);
+                assertThat(job.lastErrorCode()).isEqualTo(
+                    "UPSTREAM_CHECKPOINT_NOT_SUCCEEDED:equity-history-sync:INCOMPLETE"
+                );
+            });
+    }
+
+    @Test
+    void completedUpstreamCheckpointMakesPreviouslySkippedJobEligible() {
+        Harness harness = createHarness();
+        when(harness.pipeline().checkpointStatusForJob("equity-history-sync"))
+            .thenReturn("INCOMPLETE");
+
+        quoteTask(harness).getRunnable().run();
+        when(harness.pipeline().checkpointStatusForJob("equity-history-sync"))
+            .thenReturn("SUCCEEDED");
+        quoteTask(harness).getRunnable().run();
+
+        verify(harness.pipeline()).executeScheduled("market-quotes-sync");
+        assertThat(jobStatus(harness, "market-quotes-sync").state())
+            .isEqualTo(JobExecutionState.SUCCEEDED);
+    }
+
+    @Test
+    void failedUpstreamCheckpointSkipsDownstreamJob() {
+        Harness harness = createHarness();
+        when(harness.pipeline().checkpointStatusForJob("instrument-catalog-sync"))
+            .thenReturn("FAILED");
+
+        quoteTask(harness).getRunnable().run();
+
+        verify(harness.pipeline(), times(0)).executeScheduled("market-quotes-sync");
+        assertThat(jobStatus(harness, "market-quotes-sync"))
+            .satisfies(job -> {
+                assertThat(job.state()).isEqualTo(JobExecutionState.SKIPPED_DEPENDENCY);
+                assertThat(job.lastErrorCode()).isEqualTo(
+                    "UPSTREAM_CHECKPOINT_NOT_SUCCEEDED:instrument-catalog-sync:FAILED"
+                );
+            });
+    }
+
+    @Test
+    void activePipelineLeaseSkipsConflictingScheduledJob() {
+        Harness harness = createHarness();
+        assertThat(harness.repository().tryAcquire(
+            JobExecutionCoordinator.SCHEDULED_PIPELINE_LEASE_KEY,
+            "active-upstream-execution"
+        )).isTrue();
+
+        quoteTask(harness).getRunnable().run();
+
+        verify(harness.pipeline(), times(0)).executeScheduled("market-quotes-sync");
+        verify(harness.pipeline(), times(0)).checkpointStatusForJob(anyString());
+        assertThat(jobStatus(harness, "market-quotes-sync"))
+            .satisfies(job -> {
+                assertThat(job.state()).isEqualTo(JobExecutionState.SKIPPED_OVERLAP);
+                assertThat(job.lastErrorCode())
+                    .isEqualTo("CONFLICTING_PIPELINE_JOB_ACTIVE");
+            });
+    }
+
+    @Test
+    void macroJobCanRunAlongsideUnrelatedEquitySynchronization() {
+        Harness harness = createHarness("macro-context-sync");
+        assertThat(harness.repository().tryAcquire(
+            JobExecutionCoordinator.SCHEDULED_PIPELINE_LEASE_KEY,
+            "active-equity-execution"
+        )).isTrue();
+
+        harness.tasks().stream()
+            .filter(task -> task.getExpression().equals("0 0 1 */5 * *"))
+            .findFirst()
+            .orElseThrow()
+            .getRunnable()
+            .run();
+
+        verify(harness.pipeline()).executeScheduled("macro-context-sync");
+        assertThat(jobStatus(harness, "macro-context-sync").state())
+            .isEqualTo(JobExecutionState.SUCCEEDED);
+    }
+
+    @Test
+    void publicationConflictsWithActiveMacroRefresh() {
+        Harness harness = createHarness("equity-summary-publication");
+        assertThat(harness.repository().tryAcquire(
+            JobExecutionCoordinator.SCHEDULED_MACRO_LEASE_KEY,
+            "active-macro-execution"
+        )).isTrue();
+
+        harness.tasks().stream()
+            .filter(task -> task.getExpression().equals(PUBLICATION_CRON))
+            .findFirst()
+            .orElseThrow()
+            .getRunnable()
+            .run();
+
+        verify(harness.publication(), times(0)).publish();
+        assertThat(jobStatus(harness, "equity-summary-publication"))
+            .satisfies(job -> {
+                assertThat(job.state()).isEqualTo(JobExecutionState.SKIPPED_OVERLAP);
+                assertThat(job.lastErrorCode())
+                    .isEqualTo("CONFLICTING_PIPELINE_JOB_ACTIVE");
+            });
+    }
+
+    @Test
+    void publicationReleasesFirstConflictLeaseWhenSecondLeaseIsBusy() {
+        Harness harness = createHarness("equity-summary-publication");
+        assertThat(harness.repository().tryAcquire(
+            JobExecutionCoordinator.SCHEDULED_PIPELINE_LEASE_KEY,
+            "active-equity-execution"
+        )).isTrue();
+
+        harness.tasks().stream()
+            .filter(task -> task.getExpression().equals(PUBLICATION_CRON))
+            .findFirst()
+            .orElseThrow()
+            .getRunnable()
+            .run();
+
+        assertThat(harness.repository().findActiveLeaseKeys(
+            List.of(JobExecutionCoordinator.SCHEDULED_MACRO_LEASE_KEY),
+            CLOCK.instant()
+        )).isEmpty();
+    }
+
+    @Test
+    void unknownTradingCalendarSkipsMarketSensitiveJobsWithoutCheckpointWork() {
+        MarketTradingCalendarService calendar = new MarketTradingCalendarService(CLOCK);
+        calendar.refresh(List.of(openCalendar(MarketExchange.NSE)));
+        Harness harness = createHarness(
+            calendar,
+            "market-quotes-sync",
+            "equity-priority-stage3-enrichment"
+        );
+
+        quoteTask(harness).getRunnable().run();
+        harness.tasks().stream()
+            .filter(task -> task.getExpression().equals(PRIORITY_CRON))
+            .findFirst()
+            .orElseThrow()
+            .getRunnable()
+            .run();
+
+        verify(harness.pipeline(), times(0)).executeScheduled("market-quotes-sync");
+        verify(harness.pipeline(), times(0)).checkpointStatusForJob(anyString());
+        verify(harness.priorityStage3(), times(0)).run(anyString());
+        assertThat(jobStatus(harness, "market-quotes-sync"))
+            .satisfies(job -> {
+                assertThat(job.state()).isEqualTo(JobExecutionState.SKIPPED_CALENDAR_UNKNOWN);
+                assertThat(job.lastErrorCode()).isEqualTo("TRADING_CALENDAR_UNKNOWN:BSE");
+            });
+        assertThat(jobStatus(harness, "equity-priority-stage3-enrichment"))
+            .satisfies(job -> {
+                assertThat(job.state()).isEqualTo(JobExecutionState.SKIPPED_CALENDAR_UNKNOWN);
+                assertThat(job.lastErrorCode()).isEqualTo("TRADING_CALENDAR_UNKNOWN:BSE");
             });
     }
 
@@ -227,7 +404,12 @@ class MarketDataPipelineSchedulerTests {
     }
 
     private Harness createHarness(String... enabledJobKeys) {
-        return createHarness(new MarketTradingCalendarService(CLOCK), enabledJobKeys);
+        MarketTradingCalendarService calendar = new MarketTradingCalendarService(CLOCK);
+        calendar.refresh(List.of(
+            openCalendar(MarketExchange.NSE),
+            openCalendar(MarketExchange.BSE)
+        ));
+        return createHarness(calendar, enabledJobKeys);
     }
 
     private Harness createHarness(
@@ -242,8 +424,9 @@ class MarketDataPipelineSchedulerTests {
                 "true"
             );
         }
+        InMemoryJobExecutionRepository repository = new InMemoryJobExecutionRepository();
         JobExecutionCoordinator coordinator = new JobExecutionCoordinator(
-            new InMemoryJobExecutionRepository(),
+            repository,
             CLOCK,
             true,
             "Asia/Kolkata",
@@ -252,6 +435,7 @@ class MarketDataPipelineSchedulerTests {
         );
         MarketDataPipelineService pipeline = mock(MarketDataPipelineService.class);
         when(pipeline.supports(anyString())).thenReturn(true);
+        when(pipeline.checkpointStatusForJob(anyString())).thenReturn("SUCCEEDED");
         EquitySummaryPublicationService publication =
             mock(EquitySummaryPublicationService.class);
         PriorityStage3EnrichmentService priorityStage3 =
@@ -271,7 +455,36 @@ class MarketDataPipelineSchedulerTests {
             pipeline,
             publication,
             priorityStage3,
-            registrar.getCronTaskList()
+            registrar.getCronTaskList(),
+            repository
+        );
+    }
+
+    private JobStatusResponse jobStatus(Harness harness, String jobKey) {
+        return harness.coordinator().status().jobs().stream()
+            .filter(job -> job.jobKey().equals(jobKey))
+            .findFirst()
+            .orElseThrow();
+    }
+
+    private MarketTradingCalendarSnapshot openCalendar(MarketExchange exchange) {
+        String sourceUrl = exchange == MarketExchange.NSE
+            ? "https://www.nseindia.com/resources/exchange-communication-holidays"
+            : "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx";
+        return new MarketTradingCalendarSnapshot(
+            exchange,
+            MarketSegment.EQUITY_CASH,
+            LocalDate.parse("2026-01-01"),
+            LocalDate.parse("2026-12-31"),
+            java.util.EnumSet.range(DayOfWeek.MONDAY, DayOfWeek.FRIDAY),
+            List.of(new MarketTradingCalendarSnapshot.SessionWindow(
+                LocalTime.of(9, 15),
+                LocalTime.of(15, 30)
+            )),
+            List.of(),
+            List.of(),
+            sourceUrl,
+            LocalDate.parse("2026-01-01")
         );
     }
 
@@ -315,6 +528,7 @@ class MarketDataPipelineSchedulerTests {
         MarketDataPipelineService pipeline,
         EquitySummaryPublicationService publication,
         PriorityStage3EnrichmentService priorityStage3,
-        java.util.List<CronTask> tasks
+        java.util.List<CronTask> tasks,
+        InMemoryJobExecutionRepository repository
     ) { }
 }

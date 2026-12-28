@@ -76,7 +76,16 @@ export interface OhlcvBar {
 export interface JobStatus {
   jobKey: string;
   description: string;
-  state: 'DISABLED' | 'IDLE' | 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'SKIPPED_OVERLAP';
+  state:
+    | 'DISABLED'
+    | 'IDLE'
+    | 'RUNNING'
+    | 'SUCCEEDED'
+    | 'FAILED'
+    | 'SKIPPED_OVERLAP'
+    | 'SKIPPED_MARKET_CLOSED'
+    | 'SKIPPED_CALENDAR_UNKNOWN'
+    | 'SKIPPED_DEPENDENCY';
   enabled: boolean;
   scheduleDescription: string;
   timezone: string;

@@ -1008,7 +1008,13 @@ public class InvestiqEquityReadService {
         if (LEGACY_SOURCE.equals(text(publication, "source"))) {
             verifyLegacyPublicationHashes(rows, expectedRows);
         } else {
-            verifyPublicationHash(rows, text(publication, "content_hash"), expectedRows);
+            JsonNode stats = parseJson(text(publication, "stats_json"));
+            verifyPublicationHash(
+                rows,
+                text(publication, "content_hash"),
+                expectedRows,
+                stats
+            );
         }
         return objectMapper.createObjectNode().put("verified", true);
     }
@@ -1306,18 +1312,33 @@ public class InvestiqEquityReadService {
         return oldest == null || validated.isBefore(oldest) ? validated : oldest;
     }
 
-    private void verifyPublicationHash(JsonNode rows, String expectedHash, int expectedRows) {
+    private void verifyPublicationHash(
+        JsonNode rows,
+        String expectedHash,
+        int expectedRows,
+        JsonNode stats
+    ) {
         if (rows == null || !rows.isArray() || rows.size() != expectedRows) {
             throw integrityFailure("The active equity publication hash rows are incomplete.");
         }
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            String marketRegimeHash = null;
             for (JsonNode row : rows) {
                 String instrumentKey = text(row, "instrument_key");
                 String decisionHash = text(row, "decision_hash");
                 String summaryHash = text(row, "summary_hash");
-                if (blank(instrumentKey) || blank(decisionHash) || blank(summaryHash)) {
+                String rowMarketRegimeHash = text(row, "market_regime_hash");
+                if (blank(instrumentKey) || blank(decisionHash) || blank(summaryHash)
+                    || blank(rowMarketRegimeHash)) {
                     throw integrityFailure("The active equity publication has invalid row hashes.");
+                }
+                if (marketRegimeHash == null) {
+                    marketRegimeHash = rowMarketRegimeHash;
+                } else if (!marketRegimeHash.equals(rowMarketRegimeHash)) {
+                    throw integrityFailure(
+                        "The active equity publication has inconsistent market-regime hashes."
+                    );
                 }
                 digest.update(instrumentKey.getBytes(StandardCharsets.UTF_8));
                 digest.update((byte) 0);
@@ -1326,6 +1347,33 @@ public class InvestiqEquityReadService {
                 digest.update(summaryHash.getBytes(StandardCharsets.UTF_8));
                 digest.update((byte) '\n');
             }
+            JsonNode sourceVersions = stats.path("source_versions");
+            String catalogVersion = text(sourceVersions, "catalog");
+            String catalogSourceVersion = text(stats, "catalog_source_version");
+            String historyVersion = text(sourceVersions, "history");
+            String quoteVersion = text(sourceVersions, "quotes");
+            String fundamentalsVersion = text(sourceVersions, "fundamentals");
+            if (!sourceVersions.isObject()
+                || blank(catalogVersion)
+                || blank(catalogSourceVersion)
+                || blank(historyVersion)
+                || blank(quoteVersion)
+                || blank(fundamentalsVersion)
+                || blank(text(sourceVersions, "macro"))
+                || blank(marketRegimeHash)) {
+                throw integrityFailure(
+                    "The active equity publication has incomplete content-hash version metadata."
+                );
+            }
+            ArrayNode snapshotVersionInputs = objectMapper.createArrayNode()
+                .add(catalogVersion)
+                .add(catalogSourceVersion)
+                .add(historyVersion)
+                .add(quoteVersion)
+                .add(fundamentalsVersion)
+                .add(marketRegimeHash);
+            String snapshotVersion = hashText(snapshotVersionInputs.toString());
+            digest.update(snapshotVersion.getBytes(StandardCharsets.UTF_8));
             String actual = HexFormat.of().formatHex(digest.digest());
             if (!Objects.equals(expectedHash, actual)) {
                 throw integrityFailure("The active equity publication content hash does not match.");

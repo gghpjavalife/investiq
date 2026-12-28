@@ -69,6 +69,13 @@ class ManualPipelineExecutionServiceTests {
         executionOrder.verify(pipeline).executeScheduled("equity-history-sync");
         executionOrder.verify(pipeline).executeScheduled("market-quotes-sync");
         executionOrder.verify(publication).publish();
+        verify(pipeline, never()).checkpointStatusForJob(
+            org.mockito.ArgumentMatchers.anyString()
+        );
+        assertThat(repository.findActiveLeaseKeys(
+            List.of(JobExecutionCoordinator.SCHEDULED_PIPELINE_LEASE_KEY),
+            Instant.parse("2026-01-06T12:00:00Z")
+        )).isEmpty();
     }
 
     @Test

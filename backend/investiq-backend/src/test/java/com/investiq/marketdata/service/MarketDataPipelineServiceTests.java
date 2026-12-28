@@ -60,6 +60,61 @@ class MarketDataPipelineServiceTests {
     }
 
     @Test
+    void dependencyCheckpointMustBeSucceededAndNotRunning() {
+        FakeStore store = new FakeStore(mapper, List.of(instrument(FIRST_KEY)));
+        MarketDataPipelineService service = service(new FakeSource(mapper), store, 10);
+
+        assertThat(service.checkpointStatusForJob("instrument-catalog-sync"))
+            .isEqualTo("NOT_STARTED");
+
+        store.saveCheckpoint(
+            "UPSTOX+BSE",
+            MarketDataPipelineDataset.INSTRUMENT_CATALOG,
+            "RUNNING",
+            mapper.createObjectNode().put("running", true),
+            null,
+            null
+        );
+        assertThat(service.checkpointStatusForJob("instrument-catalog-sync"))
+            .isEqualTo("RUNNING");
+
+        store.saveCheckpoint(
+            "UPSTOX+BSE",
+            MarketDataPipelineDataset.INSTRUMENT_CATALOG,
+            "SUCCEEDED",
+            mapper.createObjectNode()
+                .put("running", false)
+                .put("completed_at", clock.instant().toString()),
+            "catalog-v1",
+            null
+        );
+        assertThat(service.checkpointStatusForJob("instrument-catalog-sync"))
+            .isEqualTo("SUCCEEDED");
+
+        store.saveCheckpoint(
+            "UPSTOX+BSE",
+            MarketDataPipelineDataset.INSTRUMENT_CATALOG,
+            "SUCCEEDED",
+            mapper.createObjectNode().put("running", false),
+            "catalog-v2",
+            null
+        );
+        assertThat(service.checkpointStatusForJob("instrument-catalog-sync"))
+            .isEqualTo("INCOMPLETE");
+
+        store.saveCheckpoint(
+            "UPSTOX+BSE",
+            MarketDataPipelineDataset.INSTRUMENT_CATALOG,
+            "FAILED",
+            mapper.createObjectNode().put("running", true),
+            null,
+            null
+        );
+        assertThat(service.checkpointStatusForJob("instrument-catalog-sync"))
+            .isEqualTo("FAILED");
+    }
+
+    @Test
     void quoteSyncExcludesOnlyConfirmedClosedExchangeInstruments() {
         Clock sessionClock = Clock.fixed(
             Instant.parse("2026-01-06T04:00:00Z"),

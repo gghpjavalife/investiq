@@ -10,6 +10,7 @@ import com.investiq.marketdata.service.MarketDataCache;
 import com.investiq.marketdata.service.MarketDataCache.Kind;
 import com.investiq.marketdata.service.MarketDataPipelineStore;
 import com.investiq.portfolio.repository.HttpTursoResearchRepository;
+import java.io.IOException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -506,7 +507,9 @@ public class TursoEquityPublicationStore implements EquityPublicationStore {
     public JsonNode loadPublicationHashes(String universeKey, String publicationId) {
         JsonNode rows = turso.executeScheduledJobStatement(
             "SELECT s.instrument_key, s.content_hash AS summary_hash, "
-                + "d.content_hash AS decision_hash "
+                + "d.content_hash AS decision_hash, "
+                + "json_extract(s.input_hashes_json, '$.market_regime') "
+                + "AS market_regime_hash "
                 + "FROM investiq_equity_summary s "
                 + "JOIN investiq_equity_decisions d "
                 + "ON d.universe_key = s.universe_key "
@@ -1517,7 +1520,7 @@ public class TursoEquityPublicationStore implements EquityPublicationStore {
             args.add(text(decision, "source_updated_at"));
             args.add(now);
         }
-        turso.executeScheduledJobStatement(sql, args);
+        executePublicationUpsertWithSingleRetry(sql, args);
     }
 
     private void writeSummaries(
@@ -1585,7 +1588,37 @@ public class TursoEquityPublicationStore implements EquityPublicationStore {
             args.add(text(summary, "source_updated_at"));
             args.add(now);
         }
-        turso.executeScheduledJobStatement(sql, args);
+        executePublicationUpsertWithSingleRetry(sql, args);
+    }
+
+    private void executePublicationUpsertWithSingleRetry(
+        String sql,
+        List<Object> args
+    ) {
+        try {
+            turso.executeScheduledJobStatement(sql, args);
+        } catch (RuntimeException failure) {
+            if (Thread.currentThread().isInterrupted() || !hasTransportFailure(failure)) {
+                throw failure;
+            }
+            try {
+                turso.executeScheduledJobStatement(sql, args);
+            } catch (RuntimeException retryFailure) {
+                if (retryFailure != failure) {
+                    retryFailure.addSuppressed(failure);
+                }
+                throw retryFailure;
+            }
+        }
+    }
+
+    private boolean hasTransportFailure(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof IOException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private String insertSql(

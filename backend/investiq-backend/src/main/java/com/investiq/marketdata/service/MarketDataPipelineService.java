@@ -264,6 +264,42 @@ public class MarketDataPipelineService {
         return execute(jobKey, "market-quotes-sync".equals(jobKey));
     }
 
+    public String checkpointStatusForJob(String jobKey) {
+        MarketDataPipelineDataset dataset = datasetForJob(jobKey);
+        Set<String> checkpointSources = sourcesForJob(jobKey, dataset);
+        if (checkpointSources.isEmpty()) {
+            return "NOT_STARTED";
+        }
+        for (String checkpointSource : checkpointSources) {
+            String status = store.loadCheckpointStatus(checkpointSource, dataset);
+            if (!"SUCCEEDED".equals(status)) {
+                return status == null || status.isBlank() ? "NOT_STARTED" : status;
+            }
+            JsonNode checkpoint = store.loadCheckpoint(checkpointSource, dataset);
+            Instant completedAt = checkpoint == null
+                ? null
+                : parseCheckpointInstant(checkpoint.path("completed_at"));
+            if (checkpoint == null
+                || checkpoint.path("running").asBoolean(true)
+                || completedAt == null
+                || completedAt.isAfter(clock.instant())) {
+                return "INCOMPLETE";
+            }
+        }
+        return "SUCCEEDED";
+    }
+
+    private Instant parseCheckpointInstant(JsonNode value) {
+        if (value == null || value.isNull() || value.asText().isBlank()) {
+            return null;
+        }
+        try {
+            return Instant.parse(value.asText());
+        } catch (java.time.format.DateTimeParseException ignored) {
+            return null;
+        }
+    }
+
     public int executeScheduled(String jobKey, List<String> instrumentKeys) {
         if (instrumentKeys == null) {
             return executeScheduled(jobKey);

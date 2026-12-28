@@ -46,6 +46,7 @@ class InvestiqEquityReadServiceTests {
     private static final String LEGACY_PUBLICATION = "legacy-import-fixture";
     private static final String INSTRUMENT = "XNSE|ISIN:INE000SYN0001";
     private static final Instant NOW = Instant.parse("2026-01-01T12:00:00Z");
+    private static final String MARKET_REGIME_HASH = "e".repeat(64);
 
     private final ObjectMapper mapper = new ObjectMapper();
 
@@ -87,6 +88,62 @@ class InvestiqEquityReadServiceTests {
             eq(UNIVERSE), eq(PUBLICATION), eq("all"), eq(10), eq(0),
             eq("signal"), eq("desc"), any(JsonNode.class)
         );
+    }
+
+    @Test
+    void verifiesWriterHashParityForAnExistingReadyPublication() throws Exception {
+        EquityPublicationStore store = mock(EquityPublicationStore.class);
+        stubValidPublication(store);
+        when(store.loadSummaryPage(
+            eq(UNIVERSE), eq(PUBLICATION), eq("all"), eq(10), eq(0),
+            eq("signal"), eq("desc"), any(JsonNode.class)
+        )).thenReturn(summaryPage());
+
+        var result = service(store, "investiq")
+            .summaries("all", 1, 10, "signal", "desc", null);
+
+        assertThat(result.publicationId()).isEqualTo(PUBLICATION);
+        verify(store).loadActivePublication(UNIVERSE);
+        verify(store).validateActivePublication(UNIVERSE, PUBLICATION);
+        verify(store).loadPublicationHashes(UNIVERSE, PUBLICATION);
+    }
+
+    @Test
+    void rejectsTamperedPublicationRowHash() throws Exception {
+        EquityPublicationStore store = mock(EquityPublicationStore.class);
+        ObjectNode publication = validPublication();
+        ArrayNode rows = validPublicationHashRows();
+        ((ObjectNode) rows.get(0)).put("decision_hash", "tampered-decision-hash");
+        when(store.loadActivePublication(UNIVERSE)).thenReturn(
+            mapper.createObjectNode().put("publication_id", PUBLICATION)
+        );
+        when(store.validateActivePublication(UNIVERSE, PUBLICATION)).thenReturn(publication);
+        when(store.loadPublicationHashes(UNIVERSE, PUBLICATION)).thenReturn(rows);
+
+        assertThatThrownBy(() -> service(store, "investiq")
+            .summaries("all", 1, 10, "signal", "desc", null))
+            .isInstanceOf(EquityReadPathException.class)
+            .hasMessageContaining("content hash does not match");
+    }
+
+    @Test
+    void rejectsMissingSnapshotVersionMetadata() throws Exception {
+        EquityPublicationStore store = mock(EquityPublicationStore.class);
+        ObjectNode publication = validPublication();
+        ObjectNode stats = (ObjectNode) mapper.readTree(publication.path("stats_json").asText());
+        stats.remove("catalog_source_version");
+        publication.put("stats_json", mapper.writeValueAsString(stats));
+        when(store.loadActivePublication(UNIVERSE)).thenReturn(
+            mapper.createObjectNode().put("publication_id", PUBLICATION)
+        );
+        when(store.validateActivePublication(UNIVERSE, PUBLICATION)).thenReturn(publication);
+        when(store.loadPublicationHashes(UNIVERSE, PUBLICATION))
+            .thenReturn(validPublicationHashRows());
+
+        assertThatThrownBy(() -> service(store, "investiq")
+            .summaries("all", 1, 10, "signal", "desc", null))
+            .isInstanceOf(EquityReadPathException.class)
+            .hasMessageContaining("incomplete content-hash version metadata");
     }
 
     @Test
@@ -157,6 +214,7 @@ class InvestiqEquityReadServiceTests {
             .put("history", fingerprint)
             .put("history_mode", "CANONICAL_ATTESTATION");
         publication.put("stats_json", mapper.writeValueAsString(stats));
+        refreshSnapshotHash(publication);
         publication.put("catalog_source_version", catalogSourceVersion);
         publication.put("history_attestation_status", "SUCCEEDED");
         publication.put("history_attestation_source_version", fingerprint);
@@ -183,7 +241,8 @@ class InvestiqEquityReadServiceTests {
             mapper.createArrayNode().add(mapper.createObjectNode()
                 .put("instrument_key", INSTRUMENT)
                 .put("decision_hash", "decision-hash")
-                .put("summary_hash", "summary-hash"))
+                .put("summary_hash", "summary-hash")
+                .put("market_regime_hash", MARKET_REGIME_HASH))
         );
         when(store.loadSummaryPage(
             eq(UNIVERSE), eq(PUBLICATION), eq("all"), eq(10), eq(0),
@@ -219,6 +278,7 @@ class InvestiqEquityReadServiceTests {
             .put("history_freshness_status", "DEGRADED")
             .put("history_missing_required_trading_date_count", 1);
         publication.put("stats_json", mapper.writeValueAsString(stats));
+        refreshSnapshotHash(publication);
         publication.put("catalog_source_version", catalogSourceVersion);
         publication.put("history_attestation_status", "SUCCEEDED");
         publication.put("history_attestation_source_version", fingerprint);
@@ -247,7 +307,8 @@ class InvestiqEquityReadServiceTests {
             mapper.createArrayNode().add(mapper.createObjectNode()
                 .put("instrument_key", INSTRUMENT)
                 .put("decision_hash", "decision-hash")
-                .put("summary_hash", "summary-hash"))
+                .put("summary_hash", "summary-hash")
+                .put("market_regime_hash", MARKET_REGIME_HASH))
         );
         ObjectNode catalogRow = mapper.createObjectNode()
             .put("ticker", "SYNTHETIC")
@@ -607,16 +668,13 @@ class InvestiqEquityReadServiceTests {
         );
         when(store.validateActivePublication(UNIVERSE, PUBLICATION))
             .thenReturn(validPublication());
-        ObjectNode hashes = mapper.createObjectNode()
-            .put("instrument_key", INSTRUMENT)
-            .put("decision_hash", "decision-hash")
-            .put("summary_hash", "summary-hash");
-        ArrayNode hashRows = mapper.createArrayNode().add(hashes);
-        when(store.loadPublicationHashes(UNIVERSE, PUBLICATION)).thenReturn(hashRows);
+        when(store.loadPublicationHashes(UNIVERSE, PUBLICATION))
+            .thenReturn(validPublicationHashRows());
     }
 
     private ObjectNode validPublication() throws Exception {
         String completed = NOW.minusSeconds(60).toString();
+        String catalogSourceVersion = "UPSTOX_NSE_FO_MASTER_V1";
         ObjectNode sourceVersions = mapper.createObjectNode()
             .put("catalog", completed)
             .put("history", completed)
@@ -628,6 +686,7 @@ class InvestiqEquityReadServiceTests {
             .put("total_symbols", 1)
             .put("calculation_version", "jev-stage2-v1")
             .put("configuration_hash", configurationHash)
+            .put("catalog_source_version", catalogSourceVersion)
             .set("source_versions", sourceVersions);
         String statsJson = mapper.writeValueAsString(stats);
         return mapper.createObjectNode()
@@ -637,7 +696,13 @@ class InvestiqEquityReadServiceTests {
             .put("total_symbols", 1)
             .put("stats_json", statsJson)
             .put("status", "READY")
-            .put("content_hash", snapshotHash())
+            .put("content_hash", snapshotHash(
+                completed,
+                catalogSourceVersion,
+                completed,
+                completed,
+                completed
+            ))
             .put("source_version", "jev-stage2-v1")
             .put("summaries_count", 1)
             .put("decisions_count", 1)
@@ -667,9 +732,11 @@ class InvestiqEquityReadServiceTests {
         publication.put("catalog_last_succeeded_at", completed);
         ObjectNode stats = (ObjectNode) mapper.readTree(publication.path("stats_json").asText());
         ((ObjectNode) stats.path("source_versions")).put("catalog", completed);
+        stats.put("catalog_source_version", "UPSTOX_FNO_MASTER_WITH_INCOMPLETE_BSE_CATALOG");
         stats.put("catalog_completeness", "DEGRADED_BSE");
         stats.putArray("warnings").add("BSE catalog is incomplete.");
         publication.put("stats_json", mapper.writeValueAsString(stats));
+        refreshSnapshotHash(publication);
         when(store.loadActivePublication(UNIVERSE)).thenReturn(
             mapper.createObjectNode().put("publication_id", PUBLICATION)
         );
@@ -686,7 +753,8 @@ class InvestiqEquityReadServiceTests {
         ObjectNode hashes = mapper.createObjectNode()
             .put("instrument_key", INSTRUMENT)
             .put("decision_hash", "decision-hash")
-            .put("summary_hash", "summary-hash");
+            .put("summary_hash", "summary-hash")
+            .put("market_regime_hash", MARKET_REGIME_HASH);
         when(store.loadPublicationHashes(UNIVERSE, PUBLICATION))
             .thenReturn(mapper.createArrayNode().add(hashes));
 
@@ -707,6 +775,7 @@ class InvestiqEquityReadServiceTests {
         ObjectNode stats = (ObjectNode) mapper.readTree(publication.path("stats_json").asText());
         ((ObjectNode) stats.path("source_versions")).put("catalog", stale);
         publication.put("stats_json", mapper.writeValueAsString(stats));
+        refreshSnapshotHash(publication);
         when(store.loadActivePublication(UNIVERSE)).thenReturn(
             mapper.createObjectNode().put("publication_id", PUBLICATION)
         );
@@ -723,7 +792,8 @@ class InvestiqEquityReadServiceTests {
         ObjectNode hashes = mapper.createObjectNode()
             .put("instrument_key", INSTRUMENT)
             .put("decision_hash", "decision-hash")
-            .put("summary_hash", "summary-hash");
+            .put("summary_hash", "summary-hash")
+            .put("market_regime_hash", MARKET_REGIME_HASH);
         when(store.loadPublicationHashes(UNIVERSE, PUBLICATION))
             .thenReturn(mapper.createArrayNode().add(hashes));
 
@@ -748,6 +818,7 @@ class InvestiqEquityReadServiceTests {
             publication.put(source + "_last_succeeded_at", stale);
         }
         publication.put("stats_json", mapper.writeValueAsString(stats));
+        refreshSnapshotHash(publication);
         when(store.loadActivePublication(UNIVERSE)).thenReturn(
             mapper.createObjectNode().put("publication_id", PUBLICATION)
         );
@@ -764,7 +835,8 @@ class InvestiqEquityReadServiceTests {
         ObjectNode hashes = mapper.createObjectNode()
             .put("instrument_key", INSTRUMENT)
             .put("decision_hash", "decision-hash")
-            .put("summary_hash", "summary-hash");
+            .put("summary_hash", "summary-hash")
+            .put("market_regime_hash", MARKET_REGIME_HASH);
         when(store.loadPublicationHashes(UNIVERSE, PUBLICATION))
             .thenReturn(mapper.createArrayNode().add(hashes));
 
@@ -788,6 +860,7 @@ class InvestiqEquityReadServiceTests {
         ((ObjectNode) stats.path("source_versions"))
             .put("catalog", NOW.minusSeconds(120).toString());
         publication.put("stats_json", mapper.writeValueAsString(stats));
+        refreshSnapshotHash(publication);
         when(store.loadActivePublication(UNIVERSE)).thenReturn(
             mapper.createObjectNode().put("publication_id", PUBLICATION)
         );
@@ -820,6 +893,7 @@ class InvestiqEquityReadServiceTests {
         ObjectNode stats = (ObjectNode) mapper.readTree(publication.path("stats_json").asText());
         ((ObjectNode) stats.path("source_versions")).put("quotes", stale);
         publication.put("stats_json", mapper.writeValueAsString(stats));
+        refreshSnapshotHash(publication);
         publication.put("quotes_source_version", stale);
         publication.put("quotes_last_succeeded_at", stale);
         when(store.loadActivePublication(UNIVERSE)).thenReturn(
@@ -838,7 +912,8 @@ class InvestiqEquityReadServiceTests {
         ObjectNode hashes = mapper.createObjectNode()
             .put("instrument_key", INSTRUMENT)
             .put("decision_hash", "decision-hash")
-            .put("summary_hash", "summary-hash");
+            .put("summary_hash", "summary-hash")
+            .put("market_regime_hash", MARKET_REGIME_HASH);
         when(store.loadPublicationHashes(UNIVERSE, PUBLICATION))
             .thenReturn(mapper.createArrayNode().add(hashes));
 
@@ -858,6 +933,7 @@ class InvestiqEquityReadServiceTests {
         ObjectNode stats = (ObjectNode) mapper.readTree(publication.path("stats_json").asText());
         ((ObjectNode) stats.path("source_versions")).put("quotes", capturedVersion);
         publication.put("stats_json", mapper.writeValueAsString(stats));
+        refreshSnapshotHash(publication);
         publication.put("quotes_source_version", currentVersion);
         publication.put("quotes_last_succeeded_at", lastSucceededAt);
         publication.put("quotes_status", "RUNNING");
@@ -877,7 +953,8 @@ class InvestiqEquityReadServiceTests {
         ObjectNode hashes = mapper.createObjectNode()
             .put("instrument_key", INSTRUMENT)
             .put("decision_hash", "decision-hash")
-            .put("summary_hash", "summary-hash");
+            .put("summary_hash", "summary-hash")
+            .put("market_regime_hash", MARKET_REGIME_HASH);
         when(store.loadPublicationHashes(UNIVERSE, PUBLICATION))
             .thenReturn(mapper.createArrayNode().add(hashes));
 
@@ -918,7 +995,21 @@ class InvestiqEquityReadServiceTests {
         verify(store, never()).loadPublishedCatalog(anyString(), anyString());
     }
 
-    private String snapshotHash() throws Exception {
+    private ArrayNode validPublicationHashRows() {
+        return mapper.createArrayNode().add(mapper.createObjectNode()
+            .put("instrument_key", INSTRUMENT)
+            .put("decision_hash", "decision-hash")
+            .put("summary_hash", "summary-hash")
+            .put("market_regime_hash", MARKET_REGIME_HASH));
+    }
+
+    private String snapshotHash(
+        String catalogVersion,
+        String catalogSourceVersion,
+        String historyVersion,
+        String quoteVersion,
+        String fundamentalsVersion
+    ) throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         digest.update(INSTRUMENT.getBytes(StandardCharsets.UTF_8));
         digest.update((byte) 0);
@@ -926,7 +1017,29 @@ class InvestiqEquityReadServiceTests {
         digest.update((byte) 0);
         digest.update("summary-hash".getBytes(StandardCharsets.UTF_8));
         digest.update((byte) '\n');
+        ArrayNode snapshotVersionInputs = mapper.createArrayNode()
+            .add(catalogVersion)
+            .add(catalogSourceVersion)
+            .add(historyVersion)
+            .add(quoteVersion)
+            .add(fundamentalsVersion)
+            .add(MARKET_REGIME_HASH);
+        byte[] snapshotVersion = MessageDigest.getInstance("SHA-256")
+            .digest(snapshotVersionInputs.toString().getBytes(StandardCharsets.UTF_8));
+        digest.update(HexFormat.of().formatHex(snapshotVersion).getBytes(StandardCharsets.UTF_8));
         return HexFormat.of().formatHex(digest.digest());
+    }
+
+    private void refreshSnapshotHash(ObjectNode publication) throws Exception {
+        ObjectNode stats = (ObjectNode) mapper.readTree(publication.path("stats_json").asText());
+        JsonNode versions = stats.path("source_versions");
+        publication.put("content_hash", snapshotHash(
+            versions.path("catalog").asText(),
+            stats.path("catalog_source_version").asText(),
+            versions.path("history").asText(),
+            versions.path("quotes").asText(),
+            versions.path("fundamentals").asText()
+        ));
     }
 
     private ObjectNode summaryPage() {

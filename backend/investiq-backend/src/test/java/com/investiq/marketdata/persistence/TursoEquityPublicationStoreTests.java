@@ -4,7 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -13,6 +16,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.investiq.portfolio.repository.HttpTursoResearchRepository;
+import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -22,10 +27,10 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
-import java.nio.charset.StandardCharsets;
-import org.mockito.ArgumentCaptor;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.datasource.init.ScriptUtils;
 
@@ -34,6 +39,112 @@ class TursoEquityPublicationStoreTests {
 
     @TempDir
     Path temporaryDirectory;
+
+    @Test
+    void successfulPublicationUpsertsAreNotRetried() {
+        HttpTursoResearchRepository turso = mock(HttpTursoResearchRepository.class);
+        when(turso.executeScheduledJobStatement(anyString(), anyList()))
+            .thenReturn(mapper.createArrayNode());
+        TursoEquityPublicationStore store =
+            new TursoEquityPublicationStore(turso, mapper);
+
+        store.writeRows("NSE", "publication-1", List.of(publicationRow("hash-1")));
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(turso, times(2)).executeScheduledJobStatement(sql.capture(), anyList());
+        assertThat(sql.getAllValues().get(0))
+            .contains("INSERT INTO investiq_equity_decisions");
+        assertThat(sql.getAllValues().get(1))
+            .contains("INSERT INTO investiq_equity_summary");
+    }
+
+    @Test
+    void retriesDecisionUpsertWithIdenticalSqlAndArgsAfterTimeoutFollowingCommit()
+        throws Exception {
+        try (Connection connection = DriverManager.getConnection(
+            "jdbc:sqlite:" + temporaryDirectory.resolve("publication-write-retry.sqlite")
+        )) {
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("PRAGMA foreign_keys = ON");
+            }
+            ScriptUtils.executeSqlScript(
+                connection,
+                new ClassPathResource("db/turso-migration/V001__investiq_market_data.sql")
+            );
+            insertInstrument(connection);
+
+            AtomicInteger decisionAttempts = new AtomicInteger();
+            HttpTursoResearchRepository turso = mock(HttpTursoResearchRepository.class);
+            when(turso.executeScheduledJobStatement(anyString(), anyList()))
+                .thenAnswer(invocation -> {
+                    String sql = invocation.getArgument(0);
+                    List<Object> args = invocation.getArgument(1);
+                    ArrayNode result = executeSql(connection, sql, args);
+                    if (sql.contains("INSERT INTO investiq_equity_decisions")
+                        && decisionAttempts.getAndIncrement() == 0) {
+                        throw new IllegalStateException(
+                            "Turso scheduled-job statement failed: HTTP_TIMEOUT",
+                            new HttpTimeoutException("synthetic timeout after commit")
+                        );
+                    }
+                    return result;
+                });
+            TursoEquityPublicationStore store =
+                new TursoEquityPublicationStore(turso, mapper);
+
+            store.createStagingPublication(
+                "NSE", "publication-1", 1, "hash-1", mapper.createObjectNode()
+            );
+            org.mockito.Mockito.clearInvocations(turso);
+            store.writeRows("NSE", "publication-1", List.of(publicationRow("hash-1")));
+
+            ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<List<Object>> args = ArgumentCaptor.forClass(List.class);
+            verify(turso, times(3)).executeScheduledJobStatement(sql.capture(), args.capture());
+
+            assertThat(sql.getAllValues().get(0))
+                .contains("INSERT INTO investiq_equity_decisions")
+                .isEqualTo(sql.getAllValues().get(1));
+            assertThat(args.getAllValues().get(0)).isEqualTo(args.getAllValues().get(1));
+            assertThat(sql.getAllValues().get(2))
+                .contains("INSERT INTO investiq_equity_summary");
+            assertThat(countRows(connection, "investiq_equity_decisions")).isEqualTo(1);
+            assertThat(countRows(connection, "investiq_equity_summary")).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void repeatedDecisionUpsertTimeoutFailsAfterOneRetry() {
+        HttpTursoResearchRepository turso = mock(HttpTursoResearchRepository.class);
+        when(turso.executeScheduledJobStatement(anyString(), anyList()))
+            .thenAnswer(invocation -> {
+                String sql = invocation.getArgument(0);
+                if (sql.contains("INSERT INTO investiq_equity_decisions")) {
+                    throw new IllegalStateException(
+                        "Turso scheduled-job statement failed: HTTP_TIMEOUT",
+                        new HttpTimeoutException("synthetic timeout")
+                    );
+                }
+                return mapper.createArrayNode();
+            });
+        TursoEquityPublicationStore store =
+            new TursoEquityPublicationStore(turso, mapper);
+
+        assertThatThrownBy(() ->
+            store.writeRows("NSE", "publication-1", List.of(publicationRow("hash-1")))
+        ).isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("HTTP_TIMEOUT");
+
+        verify(turso, times(2)).executeScheduledJobStatement(
+            contains("INSERT INTO investiq_equity_decisions"),
+            anyList()
+        );
+        verify(turso, never()).executeScheduledJobStatement(
+            contains("INSERT INTO investiq_equity_summary"),
+            anyList()
+        );
+    }
 
     @Test
     void projectsQuoteCheckpointStatusForSourceVersionDiagnostics() {

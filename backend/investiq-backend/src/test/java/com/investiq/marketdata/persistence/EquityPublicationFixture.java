@@ -51,6 +51,7 @@ public final class EquityPublicationFixture {
         payload.put("fund_grade_label", "A");
         payload.put("history_bars", 220);
         payload.put("fixture_detail", fixture.hash());
+        payload.putObject("market_regime").put("regime", "bull");
 
         ObjectNode decision = mapper.createObjectNode();
         decision.put("calculation_version", "jev-stage2-v1");
@@ -77,7 +78,8 @@ public final class EquityPublicationFixture {
         summary.put("configuration_hash", "fixture-config");
         summary.put("sector", "Technology");
         summary.set("indicators", indicators);
-        summary.set("input_hashes", mapper.createObjectNode());
+        summary.set("input_hashes", mapper.createObjectNode()
+            .put("market_regime", marketRegimeHash()));
         summary.put("calculated_at", "2026-01-01T00:00:00Z");
         summary.put("score", fixture.score());
         summary.put("verdict", fixture.verdict());
@@ -135,7 +137,30 @@ public final class EquityPublicationFixture {
         }
     }
 
-    public static String snapshotHash(List<Row> rows) {
+    public static String marketRegimeHash() {
+        return sha256("{\"regime\":\"bull\"}");
+    }
+
+    public static String snapshotVersion(
+        ObjectMapper mapper,
+        String catalogVersion,
+        String catalogSourceVersion,
+        String historyVersion,
+        String quoteVersion,
+        String fundamentalsVersion,
+        String marketRegimeHash
+    ) {
+        ArrayNode inputs = mapper.createArrayNode()
+            .add(catalogVersion)
+            .add(catalogSourceVersion)
+            .add(historyVersion)
+            .add(quoteVersion)
+            .add(fundamentalsVersion)
+            .add(marketRegimeHash);
+        return sha256(inputs.toString());
+    }
+
+    public static String snapshotHash(List<Row> rows, String snapshotVersion) {
         List<Row> sorted = rows.stream()
             .sorted(java.util.Comparator.comparing(Row::instrumentKey))
             .toList();
@@ -149,7 +174,19 @@ public final class EquityPublicationFixture {
                 digest.update(("summary-" + row.hash()).getBytes(StandardCharsets.UTF_8));
                 digest.update((byte) '\n');
             }
+            digest.update(snapshotVersion.getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("SHA-256 is unavailable.", exception);
+        }
+    }
+
+    private static String sha256(String value) {
+        try {
+            return HexFormat.of().formatHex(
+                MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(StandardCharsets.UTF_8))
+            );
         } catch (NoSuchAlgorithmException exception) {
             throw new IllegalStateException("SHA-256 is unavailable.", exception);
         }

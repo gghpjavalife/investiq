@@ -141,7 +141,7 @@
                 <p>Last completed {{ job.lastFinishedAt | date:'medium' }}; attempt {{ job.lastAttempt }}.</p>
               }
               @if (job.lastErrorCode) {
-                <p class="error-code">Last failure: {{ job.lastErrorCode }}</p>
+                <p class="error-code">Last result: {{ job.lastErrorCode }}</p>
               }
             </section>
           }

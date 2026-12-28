@@ -5,6 +5,7 @@ import com.investiq.scheduling.model.JobExecutionState;
 import com.investiq.scheduling.model.JobStatusResponse;
 import com.investiq.scheduling.model.ScheduledJobDefinition;
 import com.investiq.scheduling.model.SchedulerStatusResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.Duration;
@@ -15,6 +16,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -32,9 +34,19 @@ public class JobExecutionCoordinator {
     public static final String LEGACY_DATA_MIGRATION_JOB_KEY = "legacy-data-migration";
     public static final String LEGACY_HISTORY_RECONCILIATION_JOB_KEY =
         "legacy-instrument-history-reconciliation";
+    public static final String SCHEDULED_PIPELINE_LEASE_KEY =
+        "investiq-scheduled-market-data-pipeline";
+    public static final String SCHEDULED_MACRO_LEASE_KEY =
+        "investiq-scheduled-macro-context";
 
     private static final Duration LEASE_DURATION = Duration.ofHours(1);
     private static final Duration LEASE_HEARTBEAT_INTERVAL = Duration.ofMinutes(15);
+    private static final Set<JobExecutionState> SCHEDULER_SKIP_STATES = Set.of(
+        JobExecutionState.SKIPPED_OVERLAP,
+        JobExecutionState.SKIPPED_MARKET_CLOSED,
+        JobExecutionState.SKIPPED_CALENDAR_UNKNOWN,
+        JobExecutionState.SKIPPED_DEPENDENCY
+    );
     private static final Set<String> MANUAL_ONLY_JOB_KEYS =
         Set.of(
             LEGACY_HISTORY_RECONCILIATION_JOB_KEY,
@@ -85,6 +97,18 @@ public class JobExecutionCoordinator {
     );
 
     private record JobSpec(String key, String description, String defaultCron) { }
+
+    public record ExecutionGate(
+        JobExecutionState skippedState,
+        String errorCode
+    ) {
+        public ExecutionGate {
+            if (skippedState == null || !SCHEDULER_SKIP_STATES.contains(skippedState)
+                || errorCode == null || errorCode.isBlank()) {
+                throw new IllegalArgumentException("A valid scheduler skip gate is required.");
+            }
+        }
+    }
 
     public static final class DuplicateExecutionException extends IllegalStateException {
         public DuplicateExecutionException(String jobKey) {
@@ -245,6 +269,108 @@ public class JobExecutionCoordinator {
         return execute(jobKey, idempotencyKey, task, false, false);
     }
 
+    public JobExecution executeScheduled(
+        String jobKey,
+        String idempotencyKey,
+        List<String> conflictLeaseKeys,
+        Supplier<ExecutionGate> gate,
+        JobTask task
+    ) {
+        ScheduledJobDefinition definition = definition(jobKey);
+        if (!schedulerEnabled || !definition.enabled()
+            || NON_EXECUTABLE_JOB_KEYS.contains(jobKey)) {
+            return terminal(
+                definition,
+                idempotencyKey,
+                JobExecutionState.DISABLED,
+                0,
+                null,
+                null
+            );
+        }
+        if (idempotencyKey == null || idempotencyKey.isBlank()
+            || conflictLeaseKeys == null || conflictLeaseKeys.isEmpty()
+            || conflictLeaseKeys.stream().anyMatch(key -> key == null || key.isBlank())
+            || gate == null || task == null) {
+            throw new IllegalArgumentException(
+                "A scheduled execution requires an idempotency key, conflict leases, "
+                    + "gate, and task."
+            );
+        }
+
+        repository.recoverExpiredRunningExecutions(jobKey, clock.instant());
+        Optional<JobExecution> previous =
+            repository.findByIdempotencyKey(jobKey, idempotencyKey);
+        if (previous.isPresent()) {
+            return previous.get();
+        }
+
+        List<DurableJobLease> acquiredLeases = new ArrayList<>();
+        try {
+            for (String leaseKey : conflictLeaseKeys.stream().distinct().sorted().toList()) {
+                Optional<DurableJobLease> acquiredLease = DurableJobLease.tryAcquire(
+                    repository,
+                    clock,
+                    leaseKey,
+                    UUID.randomUUID().toString(),
+                    LEASE_DURATION,
+                    LEASE_HEARTBEAT_INTERVAL,
+                    Thread.currentThread()
+                );
+                if (acquiredLease.isEmpty()) {
+                    return skipScheduled(
+                        jobKey,
+                        skippedIdempotencyKey(
+                            idempotencyKey,
+                            "CONFLICTING_PIPELINE_JOB_ACTIVE"
+                        ),
+                        JobExecutionState.SKIPPED_OVERLAP,
+                        "CONFLICTING_PIPELINE_JOB_ACTIVE"
+                    );
+                }
+                acquiredLeases.add(acquiredLease.get());
+            }
+            assertLeasesOwned(acquiredLeases);
+            repository.recoverExpiredRunningExecutions(jobKey, clock.instant());
+            Optional<JobExecution> existing =
+                repository.findByIdempotencyKey(jobKey, idempotencyKey);
+            if (existing.isPresent()) {
+                return existing.get();
+            }
+            ExecutionGate blocked = gate.get();
+            if (blocked != null) {
+                assertLeasesOwned(acquiredLeases);
+                return skipScheduled(
+                    jobKey,
+                    skippedIdempotencyKey(idempotencyKey, blocked.errorCode()),
+                    blocked.skippedState(),
+                    blocked.errorCode()
+                );
+            }
+            assertLeasesOwned(acquiredLeases);
+            JobExecution execution = execute(jobKey, idempotencyKey, task, false, false);
+            assertLeasesOwned(acquiredLeases);
+            return execution;
+        } finally {
+            for (int index = acquiredLeases.size() - 1; index >= 0; index--) {
+                acquiredLeases.get(index).close();
+            }
+        }
+    }
+
+    private void assertLeasesOwned(List<DurableJobLease> leases) {
+        for (DurableJobLease lease : leases) {
+            lease.assertOwned();
+        }
+    }
+
+    private String skippedIdempotencyKey(String idempotencyKey, String reason) {
+        String reasonKey = UUID.nameUUIDFromBytes(
+            reason.getBytes(StandardCharsets.UTF_8)
+        ).toString();
+        return idempotencyKey + "-skipped-" + reasonKey;
+    }
+
     JobExecution executeManually(
         String jobKey,
         String idempotencyKey,
@@ -278,9 +404,27 @@ public class JobExecutionCoordinator {
     }
 
     public JobExecution skipMarketClosed(String jobKey, String idempotencyKey) {
+        return skipScheduled(
+            jobKey,
+            idempotencyKey,
+            JobExecutionState.SKIPPED_MARKET_CLOSED,
+            "MARKET_CLOSED"
+        );
+    }
+
+    public JobExecution skipScheduled(
+        String jobKey,
+        String idempotencyKey,
+        JobExecutionState skippedState,
+        String errorCode
+    ) {
         ScheduledJobDefinition definition = definition(jobKey);
-        if (idempotencyKey == null || idempotencyKey.isBlank()) {
-            throw new IllegalArgumentException("A non-empty idempotency key is required.");
+        if (idempotencyKey == null || idempotencyKey.isBlank()
+            || !SCHEDULER_SKIP_STATES.contains(skippedState)
+            || errorCode == null || errorCode.isBlank()) {
+            throw new IllegalArgumentException(
+                "A scheduler skip requires a key, skip state, and reason."
+            );
         }
         Optional<JobExecution> existing =
             repository.findByIdempotencyKey(jobKey, idempotencyKey);
@@ -309,7 +453,7 @@ public class JobExecutionCoordinator {
                 JobExecutionState.SKIPPED_OVERLAP,
                 0,
                 null,
-                null,
+                "ACTIVE_JOB_EXECUTION",
                 executionId
             );
             repository.save(overlap);
@@ -325,10 +469,10 @@ public class JobExecutionCoordinator {
             JobExecution skipped = terminal(
                 definition,
                 idempotencyKey,
-                JobExecutionState.SKIPPED_MARKET_CLOSED,
+                skippedState,
                 0,
                 null,
-                "MARKET_CLOSED",
+                errorCode,
                 executionId
             );
             repository.save(skipped);

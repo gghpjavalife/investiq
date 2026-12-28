@@ -5,12 +5,14 @@ import com.investiq.marketdata.service.EquitySummaryPublicationService;
 import com.investiq.marketdata.service.MarketExchange;
 import com.investiq.marketdata.service.MarketSegment;
 import com.investiq.marketdata.service.MarketTradingCalendarService;
+import com.investiq.marketdata.service.MarketTradingCalendarStatus;
 import com.investiq.marketdata.service.PriorityStage3EnrichmentService;
 import com.investiq.marketdata.service.RetryableMarketDataException;
 import com.investiq.scheduling.model.JobExecution;
 import com.investiq.scheduling.model.JobExecutionState;
 import com.investiq.scheduling.model.JobStatusResponse;
 import com.investiq.scheduling.service.JobExecutionCoordinator;
+import com.investiq.scheduling.service.JobExecutionCoordinator.ExecutionGate;
 import com.investiq.scheduling.service.RetryableJobException;
 import java.time.Clock;
 import java.time.Duration;
@@ -18,6 +20,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -47,6 +50,26 @@ public class MarketDataPipelineScheduler implements SchedulingConfigurer {
         "yahoo-research-enrichment-sync",
         "equity-priority-stage3-enrichment",
         "equity-summary-publication"
+    );
+    private static final Map<String, List<String>> JOB_DEPENDENCIES = Map.of(
+        "equity-fundamentals-sync", List.of("instrument-catalog-sync"),
+        "equity-history-sync", List.of(
+            "instrument-catalog-sync",
+            "equity-fundamentals-sync"
+        ),
+        "market-quotes-sync", List.of(
+            "instrument-catalog-sync",
+            "equity-fundamentals-sync",
+            "equity-history-sync"
+        ),
+        "upstox-options-enrichment-sync", List.of("instrument-catalog-sync"),
+        "yahoo-research-enrichment-sync", List.of("instrument-catalog-sync"),
+        "equity-summary-publication", List.of(
+            "instrument-catalog-sync",
+            "equity-fundamentals-sync",
+            "equity-history-sync",
+            "market-quotes-sync"
+        )
     );
 
     private final JobExecutionCoordinator coordinator;
@@ -125,23 +148,11 @@ public class MarketDataPipelineScheduler implements SchedulingConfigurer {
 
     private void execute(JobStatusResponse job) {
         String idempotencyKey = idempotencyKey(job);
-        if (isTradingSessionDependent(job.jobKey())
-            && allSupportedEquityMarketsConfirmedClosed()) {
-            JobExecution skipped = coordinator.skipMarketClosed(
-                job.jobKey(),
-                idempotencyKey
-            );
-            LOGGER.info(
-                "Skipped scheduled job {} because NSE and BSE equity sessions are confirmed "
-                    + "closed; execution state is {}.",
-                job.jobKey(),
-                skipped.state()
-            );
-            return;
-        }
-        JobExecution execution = coordinator.execute(
+        JobExecution execution = coordinator.executeScheduled(
             job.jobKey(),
             idempotencyKey,
+            conflictLeaseKeys(job.jobKey()),
+            () -> executionGate(job.jobKey()),
             () -> {
                 if (job.jobKey().equals("equity-summary-publication")) {
                     publication.publish();
@@ -154,12 +165,65 @@ public class MarketDataPipelineScheduler implements SchedulingConfigurer {
         );
         if (job.jobKey().equals("market-quotes-sync")
             && execution.state() == JobExecutionState.SUCCEEDED) {
-            coordinator.execute(
+            coordinator.executeScheduled(
                 "equity-summary-publication",
                 "quote-" + idempotencyKey,
+                conflictLeaseKeys("equity-summary-publication"),
+                () -> executionGate("equity-summary-publication"),
                 publication::publish
             );
         }
+    }
+
+    private ExecutionGate executionGate(String jobKey) {
+        if (isTradingSessionDependent(jobKey)) {
+            Instant now = clock.instant();
+            List<MarketTradingCalendarStatus> marketStatuses =
+                java.util.Arrays.stream(MarketExchange.values())
+                    .map(exchange -> tradingCalendar.status(
+                        exchange,
+                        MarketSegment.EQUITY_CASH,
+                        now
+                    ))
+                    .toList();
+            List<MarketExchange> unknownMarkets = marketStatuses.stream()
+                .filter(status ->
+                    status.state() == MarketTradingCalendarStatus.State.UNKNOWN
+                )
+                .map(MarketTradingCalendarStatus::exchange)
+                .toList();
+            if (!unknownMarkets.isEmpty()) {
+                return new ExecutionGate(
+                    JobExecutionState.SKIPPED_CALENDAR_UNKNOWN,
+                    "TRADING_CALENDAR_UNKNOWN:" + String.join(
+                        ",",
+                        unknownMarkets.stream().map(Enum::name).toList()
+                    )
+                );
+            }
+            boolean allMarketsClosed = marketStatuses.stream()
+                .allMatch(status ->
+                    status.state() == MarketTradingCalendarStatus.State.CLOSED
+                );
+            if (allMarketsClosed) {
+                return new ExecutionGate(
+                    JobExecutionState.SKIPPED_MARKET_CLOSED,
+                    "MARKET_CLOSED"
+                );
+            }
+        }
+
+        for (String upstreamJob : JOB_DEPENDENCIES.getOrDefault(jobKey, List.of())) {
+            String checkpointStatus = pipeline.checkpointStatusForJob(upstreamJob);
+            if (!"SUCCEEDED".equals(checkpointStatus)) {
+                return new ExecutionGate(
+                    JobExecutionState.SKIPPED_DEPENDENCY,
+                    "UPSTREAM_CHECKPOINT_NOT_SUCCEEDED:"
+                        + upstreamJob + ":" + checkpointStatus
+                );
+            }
+        }
+        return null;
     }
 
     private boolean isTradingSessionDependent(String jobKey) {
@@ -167,14 +231,18 @@ public class MarketDataPipelineScheduler implements SchedulingConfigurer {
             || jobKey.equals("equity-priority-stage3-enrichment");
     }
 
-    private boolean allSupportedEquityMarketsConfirmedClosed() {
-        Instant now = clock.instant();
-        return java.util.Arrays.stream(MarketExchange.values())
-            .allMatch(exchange -> tradingCalendar.isConfirmedClosed(
-                exchange,
-                MarketSegment.EQUITY_CASH,
-                now
-            ));
+    private List<String> conflictLeaseKeys(String jobKey) {
+        if (jobKey.equals("macro-context-sync")) {
+            return List.of(JobExecutionCoordinator.SCHEDULED_MACRO_LEASE_KEY);
+        }
+        if (jobKey.equals("equity-summary-publication")
+            || jobKey.equals("equity-priority-stage3-enrichment")) {
+            return List.of(
+                JobExecutionCoordinator.SCHEDULED_PIPELINE_LEASE_KEY,
+                JobExecutionCoordinator.SCHEDULED_MACRO_LEASE_KEY
+            );
+        }
+        return List.of(JobExecutionCoordinator.SCHEDULED_PIPELINE_LEASE_KEY);
     }
 
     private void executePriorityStage3(String idempotencyKey) {
